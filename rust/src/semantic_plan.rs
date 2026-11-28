@@ -27,7 +27,9 @@
 //! cannot be read, stops the plan.
 
 use crate::api::search_engine::{semantic_texts, TextStatus, LINE_TEXT_VERSION};
-use crate::semantic_keys::{keyed_chunkings, pardes_chunking, production_chunking};
+use crate::semantic_keys::{
+    berel_qa387_chunking, keyed_chunkings, pardes_chunking, production_chunking,
+};
 use anyhow::{Context, Result};
 use otzaria_semantic_search::distribution::ledger::{split, Ledger};
 use otzaria_semantic_search::distribution::plan::{
@@ -834,7 +836,7 @@ fn chunking_of(identity: u64) -> Result<ChunkerConfig> {
     let pardes = pardes_chunking();
     let supported: Vec<ChunkerConfig> = keyed_chunkings()
         .into_iter()
-        .chain([pardes.anchor()])
+        .chain([pardes.anchor(), berel_qa387_chunking()])
         .collect();
     supported
         .iter()

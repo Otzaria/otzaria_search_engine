@@ -1,0 +1,21 @@
+{
+  "family_id": "otzaria/BEREL-QA387-native768",
+  "tokenizer_checksum": "ad4573ad3076ecb58509d044a79578d05fa695f7ef32fcb287327e3586bff94b",
+  "embedding_dim": 768,
+  "pooling": "in-graph",
+  "max_tokens": 512,
+  "query_max_tokens": 128,
+  "embedding_text_version": 5,
+  "normalization_version": 3,
+  "chunking_identity": 14986947946731269408,
+  "query_packages": [
+    {
+      "checksum": "1f77a76e9dd94c054441468a7ffbb8f64fcbfcd36855a2b3ec4b48f9f6efc5f5",
+      "quantization": "int8"
+    },
+    {
+      "checksum": "d99d06edc2064ff75d7ebdfd9d0900b6fc610edc23b734547c456bca9eb5e7f3",
+      "quantization": "fp32"
+    }
+  ]
+}

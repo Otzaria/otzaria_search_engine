@@ -511,6 +511,7 @@ impl<'a> LiveResolver<'a> {
         if geometry != production_chunking()
             && geometry != production_chunking().anchor()
             && chunking != crate::semantic_keys::next_production_chunking()
+            && chunking != crate::semantic_keys::berel_qa387_chunking()
         {
             return Err(index_error(
                 "live resolver does not support this chunk geometry",

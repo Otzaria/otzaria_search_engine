@@ -83,6 +83,16 @@ pub fn next_production_chunking() -> ChunkerConfig {
     }
 }
 
+/// Offline BEREL-QA387 native768 recipe. Registration for planning/validation does
+/// not change the application's default recipe or live model selection.
+pub fn berel_qa387_chunking() -> ChunkerConfig {
+    ChunkerConfig {
+        embedding_text_version: 5,
+        normalization_version: 3,
+        ..next_production_chunking()
+    }
+}
+
 /// Every recipe currently supported by the application's live resolver. Keep this
 /// closed independently of offline build recipes: registering a plan does not prove
 /// that the interactive resolver can recompute that recipe's keys on a device.
