@@ -95,11 +95,15 @@ fn library(dir: &Path, without_column: bool) -> PathBuf {
         let schema: tantivy::schema::Schema =
             serde_json::from_value(meta["schema"].clone()).unwrap();
         tantivy::Index::create_in_dir(&index, schema).unwrap();
+        let index_metadata: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(probe.path().join("otzaria_index_meta.json")).unwrap(),
+        )
+        .unwrap();
         std::fs::write(
             index.join("otzaria_index_meta.json"),
             serde_json::json!({
                 "format": "otzaria-search-index",
-                "schema_version": 11,
+                "schema_version": index_metadata["schema_version"],
                 "engine_version": "0.9.0",
                 "tantivy_version": "0.26.2",
                 "created_at_unix_seconds": 0
