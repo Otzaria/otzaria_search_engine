@@ -7,11 +7,21 @@ import '../frb_generated.dart';
 import 'library_indexing.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `accumulate_section_counts`, `acronym_alternatives`, `add_entry`, `add_pdf_pages`, `add_stored_text`, `add_text_book_impl`, `add`, `admit_indexing_preparation`, `advanced_highlight_plan_for_scope`, `advanced_highlight_plan`, `all_fields`, `apply_advanced_negative_query`, `automaton_highlight_terms_complete`, `automaton_highlight_terms`, `automaton_terms_in_field`, `automaton_terms`, `book_fingerprint`, `book_number`, `bounded_display_snippet`, `bounded_plain_snippet`, `bounded_snippet_source`, `build_advanced_query_ranked`, `build_advanced_query`, `build_automaton_highlight_query`, `build_exact_query_vocalized`, `build_exact_query_with`, `build_exact_query`, `build_fuzzy_count_query`, `build_fuzzy_highlight_query`, `build_fuzzy_highlight`, `build_fuzzy_query_from_terms`, `build_fuzzy_query_vocalized`, `build_fuzzy_query`, `build_fuzzy_search_query`, `build_grouped_results_with_generator`, `build_grouped_results`, `build_lexical_fuzzy_highlight_query`, `build_lexical_fuzzy_query`, `build_query_from_patterns`, `build_query`, `build_results_with_generator`, `build_results`, `build_smart_exact_query`, `build_smart_fuzzy_alternatives`, `build_smart_fuzzy_query`, `build_vocalized_exact_patterns`, `can_reclaim_segment`, `cancelled`, `check_index_compatibility_path`, `check_legacy_tantivy_metadata`, `check_sidecar_metadata`, `chunk_key_recipe`, `claim_reclaim`, `clear`, `collect_garbage_after_optimize`, `collect_grouped`, `collect_ranked`, `combine_fingerprint`, `compatibility`, `compute_index_fuzzy_highlight_pattern`, `compute_index_highlight_pattern`, `compute_index_smart_highlight_pattern`, `content_fingerprint`, `convert_highlight_matches`, `count_on`, `count_smart_exact`, `count_smart_fuzzy`, `crop_around_first_occurrence`, `cross_line_next_lines`, `cross_line_snippet_html`, `current_schema`, `default`, `display_notes`, `document_at`, `enqueue`, `ensure_current_index_metadata`, `ensure_write_access`, `ensure_writer`, `estimated_deleted_bytes`, `exact_highlight_plan`, `exact_phrase_boost`, `exact_phrase`, `exact_rank_clauses`, `facet_filter_query`, `feed_field`, `feed_metadata`, `feed`, `feed`, `fetch_merged_sibling`, `finalize_grouped`, `finish`, `finish`, `first`, `flush`, `from_api`, `from_library_row`, `from_read_only_index`, `fuzzy_automaton`, `fuzzy_highlight_plan`, `get`, `glued_punctuation`, `group_cache_key`, `group_sort`, `has_pdf_layout_markers`, `id_base`, `index_metadata_path`, `index_metadata`, `index_schema_of_version`, `index_schema`, `index_token_texts_with`, `index_token_texts`, `indexed_texts`, `inferred_legacy_schema_version`, `init_engine_logger`, `insert_capped`, `insert_group`, `is_delete_heavy`, `layout_line_starts`, `layout_lines_as_spaces`, `lenient`, `lexical_fuzzy_phrase_query`, `lexical_fuzzy_phrase_terms`, `lexical_phrase_per_word_terms`, `library_preparation_policy`, `library_storage_or_fallback`, `line_count`, `line_dedup_hash`, `line_source_book`, `live_chunk_key_field`, `make_snippet_generator`, `materialize_term_set`, `metadata_fingerprint`, `min_words`, `new_index_settings`, `new`, `new`, `new`, `new`, `new`, `new`, `none`, `normal_fast_preparation`, `of`, `of`, `open_or_create_index`, `open_semantic_artifact_impl`, `open_with`, `open_writer_no_merge`, `open_writer`, `optimize_committed_segments`, `order_epoch`, `order_sort`, `order_tables`, `paint_ranges`, `pdf_page_snippet_html`, `pdf_pages_fingerprint`, `pdf_pages_from_bytes`, `phrase_exceeds_max_expansions`, `phrase_filtered_snippet`, `phrase_occurrences_in_layout`, `phrase_occurrences_with_layout`, `phrase_occurrences`, `phrase_per_word_terms`, `phrase_query_with_degrade`, `preparation_directory`, `prepare_text_book_buffer`, `prepare_text_book_fast`, `prepare_text_book_reader`, `prepare_text_book`, `push_limited_unique`, `push`, `put`, `query_word_ranges`, `quoted_phrase_token_groups`, `quoteless_variant`, `ranked_page`, `ranked_term_query`, `read_index_metadata`, `read`, `readable_schema_version`, `refresh_book_order`, `refuse_library_storage`, `register_hebrew_tokenizers_with`, `require_library_book_id`, `resolve_highlight`, `resolve_hit_texts`, `resolve`, `restore_writer`, `result_chunks`, `result_for_document`, `run_count_by_book`, `run_count`, `run_facet_counts`, `run_search_and_count`, `run_search_stream_with_counts`, `run_search_stream`, `run_search`, `schema_of_version`, `scoped_words_query`, `search_and_count_smart_exact`, `search_and_count_smart_fuzzy`, `search_executor_threads`, `search_semantic_in_session`, `search_text_field`, `segment_disk_bytes`, `select_deleted_to_reclaim`, `select_level_to_compact`, `select_segments_to_compact`, `select_smallest_level`, `semantic_closed_status`, `semantic_disabled_diff`, `semantic_disabled_status`, `semantic_lexical_fallback_response`, `semantic_not_in_build`, `semantic_texts`, `set_chunk_key`, `set_economy_indexing_with_reload`, `set_search_executor`, `single_input`, `single_regex_term_query`, `size_aware_merge_policy`, `size_levels`, `sized_segment_metas`, `slice`, `smart_exact_highlight_plan`, `smart_fuzzy_highlight_plan`, `snippet_html`, `snippet_pieces`, `sorted_by_size`, `stamp_book`, `stored_schema_mismatch`, `stored_text_fields`, `surface_stream_error`, `take_from_level`, `take_hits`, `take_writer`, `term_list_phrase_query`, `terms_query_from_word_sets`, `text_index_analyzer`, `to_api`, `translation_alternatives`, `unavailable`, `update_reference_trail`, `user_regex_checked`, `user_regex_line_outcome`, `user_regex_line_search`, `user_regex_stream_into`, `user_regex_term_query`, `user_regex_term_stream`, `user_regex`, `variants`, `vocalized_variant_branches`, `whole_query_quoted`, `with_cross_line`, `with_exact_phrase_boost`, `with_field`, `with_pdf_layout`, `word_end_after`, `word_start_before`, `write_index_metadata`, `write_inputs_with`, `write_inputs`, `writer_merge_policy`, `writer_mut`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveReclaim`, `BookCountCollector`, `BookCountSegmentCollector`, `BookFingerprintCollector`, `BookFingerprintSegmentCollector`, `BookOrderState`, `BoundedGroups`, `CachedOrderTables`, `CachedTermSet`, `CallbackSink`, `Fnv`, `GroupAcc`, `GroupCache`, `GroupCollector`, `GroupKeyColumn`, `GroupSegmentCollector`, `GroupSort`, `GroupedHits`, `GroupedPage`, `GroupedRep`, `HighlightPlan`, `HitRendering`, `HitText`, `Ids`, `IndexMetadata`, `IndexedText`, `LineDedupHasher`, `PageCounts`, `PdfPageText`, `PhraseHighlight`, `PreparedTextBook`, `RankedPage`, `SharedGroupedAcc`, `SiblingFields`, `SingleBookFingerprintCollector`, `SingleBookFingerprintSegmentCollector`, `SizeAwareMergePolicy`, `StampFields`, `Stamping`, `Stamps`, `TermCacheKey`, `TextBookMeta`, `WordMatch`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `collect`, `collect`, `collect`, `collect`, `compute_merge_candidates`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `for_segment`, `for_segment`, `for_segment`, `for_segment`, `from`, `from`, `harvest`, `harvest`, `harvest`, `harvest`, `hash`, `hash`, `hash`, `hash`, `merge_fruits`, `merge_fruits`, `merge_fruits`, `merge_fruits`, `partial_cmp`, `requires_scoring`, `requires_scoring`, `requires_scoring`, `requires_scoring`
+// These functions are ignored because they are not marked as `pub`: `accumulate_section_counts`, `acronym_alternatives`, `add_entry`, `add_pdf_pages`, `add_stored_text`, `add_text_book_impl`, `add`, `admit_indexing_preparation`, `advanced_highlight_plan_for_scope`, `advanced_highlight_plan`, `all_fields`, `apply_advanced_negative_query`, `automaton_highlight_terms_complete`, `automaton_highlight_terms`, `automaton_terms_in_field`, `automaton_terms`, `bold_indexer`, `bold_snippet_html`, `book_fingerprint`, `book_number`, `bounded_display_snippet`, `bounded_plain_snippet`, `bounded_snippet_source`, `build_advanced_query_ranked`, `build_advanced_query`, `build_automaton_highlight_query`, `build_exact_query_vocalized`, `build_exact_query_with`, `build_exact_query`, `build_fuzzy_count_query`, `build_fuzzy_highlight_query`, `build_fuzzy_highlight`, `build_fuzzy_query_from_terms`, `build_fuzzy_query_vocalized`, `build_fuzzy_query`, `build_fuzzy_search_query`, `build_grouped_results_with_generator`, `build_grouped_results`, `build_lexical_fuzzy_highlight_query`, `build_lexical_fuzzy_query`, `build_query_from_patterns`, `build_query`, `build_results_with_generator`, `build_results`, `build_smart_exact_query`, `build_smart_fuzzy_alternatives`, `build_smart_fuzzy_query`, `build_vocalized_exact_patterns`, `can_reclaim_segment`, `cancelled`, `check_index_compatibility_path`, `check_legacy_tantivy_metadata`, `check_sidecar_metadata`, `checked_source_bold_ranges`, `chunk_key_recipe`, `claim_reclaim`, `clear`, `collect_garbage_after_optimize`, `collect_grouped`, `collect_ranked`, `combine_fingerprint`, `compatibility`, `compute_index_fuzzy_highlight_pattern`, `compute_index_highlight_pattern`, `compute_index_smart_highlight_pattern`, `content_fingerprint`, `convert_highlight_matches`, `count_on`, `count_smart_exact`, `count_smart_fuzzy`, `crop_around_first_occurrence`, `cross_line_next_lines`, `cross_line_snippet_html`, `current_schema`, `default`, `display_notes`, `document_at`, `enqueue`, `ensure_current_index_metadata`, `ensure_write_access`, `ensure_writer`, `estimated_deleted_bytes`, `exact_highlight_plan`, `exact_phrase_boost`, `exact_phrase`, `exact_rank_clauses`, `facet_filter_query`, `feed_field`, `feed_metadata`, `feed`, `feed`, `fetch_merged_sibling`, `finalize_grouped`, `finish`, `finish`, `first`, `flush`, `from_api`, `from_library_row`, `from_read_only_index`, `fuzzy_automaton`, `fuzzy_highlight_plan`, `get`, `glued_punctuation`, `group_cache_key`, `group_sort`, `has_pdf_layout_markers`, `id_base`, `in_bold`, `index_metadata_path`, `index_metadata`, `index_schema_of_version`, `index_schema`, `index_token_texts_with`, `index_token_texts`, `indexed_texts`, `inferred_legacy_schema_version`, `init_engine_logger`, `insert_capped`, `insert_group`, `is_delete_heavy`, `layout_line_starts`, `layout_lines_as_spaces`, `lenient`, `lexical_fuzzy_phrase_query`, `lexical_fuzzy_phrase_terms`, `lexical_phrase_per_word_terms`, `library_preparation_policy`, `library_storage_or_fallback`, `line_count`, `line_dedup_hash`, `line_source_book`, `live_chunk_key_field`, `make_snippet_generator`, `materialize_term_set`, `metadata_fingerprint`, `min_words`, `new_index_settings`, `new`, `new`, `new`, `new`, `new`, `new`, `new`, `none`, `normal_fast_preparation`, `of`, `of`, `open_or_create_index`, `open_semantic_artifact_impl`, `open_with`, `open_writer_no_merge`, `open_writer`, `optimize_committed_segments`, `or`, `order_epoch`, `order_sort`, `order_tables`, `paint_ranges`, `pdf_page_snippet_html`, `pdf_pages_fingerprint`, `pdf_pages_from_bytes`, `phrase_exceeds_max_expansions`, `phrase_filtered_snippet`, `phrase_occurrences_in_layout`, `phrase_occurrences_in_scope`, `phrase_occurrences_with_layout`, `phrase_occurrences`, `phrase_per_word_terms`, `phrase_query_with_degrade`, `plain`, `preparation_directory`, `prepare_text_book_buffer`, `prepare_text_book_fast`, `prepare_text_book_reader`, `prepare_text_book`, `push_limited_unique`, `push`, `put`, `query_word_ranges`, `quoted_phrase_token_groups`, `quoteless_variant`, `ranked_page`, `ranked_term_query`, `read_index_metadata`, `read`, `readable_schema_version`, `refresh_book_order`, `refuse_library_storage`, `register_hebrew_tokenizers_with`, `require_library_book_id`, `resolve_highlight`, `resolve_hit_texts`, `resolve`, `restore_writer`, `result_chunks`, `result_for_document`, `run_count_by_book`, `run_count`, `run_facet_counts`, `run_search_and_count`, `run_search_stream_with_counts`, `run_search_stream`, `run_search`, `schema_of_version`, `scoped_words_query`, `search_and_count_smart_exact`, `search_and_count_smart_fuzzy`, `search_executor_threads`, `search_semantic_in_session`, `search_text_field`, `segment_disk_bytes`, `select_deleted_to_reclaim`, `select_level_to_compact`, `select_segments_to_compact`, `select_smallest_level`, `semantic_closed_status`, `semantic_disabled_diff`, `semantic_disabled_status`, `semantic_lexical_fallback_response`, `semantic_not_in_build`, `semantic_texts`, `set_chunk_key`, `set_economy_indexing_with_reload`, `set_search_executor`, `single_input`, `single_regex_term_query`, `size_aware_merge_policy`, `size_levels`, `sized_segment_metas`, `slice`, `smart_exact_highlight_plan`, `smart_fuzzy_highlight_plan`, `snippet_html`, `snippet_pieces`, `sorted_by_size`, `stamp_book`, `stored_schema_mismatch`, `stored_text_fields`, `surface_stream_error`, `take_from_level`, `take_hits`, `take_writer`, `term_list_phrase_query`, `terms_query_from_word_sets`, `text_index_analyzer`, `to_api`, `translation_alternatives`, `unavailable`, `update_reference_trail`, `user_regex_checked`, `user_regex_line_outcome`, `user_regex_line_search`, `user_regex_stream_into`, `user_regex_term_query`, `user_regex_term_stream`, `user_regex`, `variants`, `vocalized_variant_branches`, `whole_query_quoted`, `with_cross_line`, `with_exact_phrase_boost`, `with_field`, `with_pdf_layout`, `word_end_after`, `word_start_before`, `write_index_metadata`, `write_inputs_with`, `write_inputs`, `writer_merge_policy`, `writer_mut`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveReclaim`, `BookCountCollector`, `BookCountSegmentCollector`, `BookFingerprintCollector`, `BookFingerprintSegmentCollector`, `BookOrderState`, `BoundedGroups`, `CachedOrderTables`, `CachedTermSet`, `CallbackSink`, `Fnv`, `GroupAcc`, `GroupCache`, `GroupCollector`, `GroupKeyColumn`, `GroupSegmentCollector`, `GroupSort`, `GroupedHits`, `GroupedPage`, `GroupedRep`, `HighlightPlan`, `HitRendering`, `HitText`, `Ids`, `IndexMetadata`, `IndexedText`, `LineDedupHasher`, `NextLine`, `PageCounts`, `PdfPageText`, `PhraseHighlight`, `PreparedTextBook`, `RankedPage`, `SearchText`, `SharedGroupedAcc`, `SiblingFields`, `SingleBookFingerprintCollector`, `SingleBookFingerprintSegmentCollector`, `SizeAwareMergePolicy`, `SnippetGenerator`, `StampFields`, `Stamping`, `Stamps`, `TermCacheKey`, `TextBookMeta`, `WordMatch`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `collect`, `collect`, `collect`, `collect`, `compute_merge_candidates`, `deref`, `deref`, `deref`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `for_segment`, `for_segment`, `for_segment`, `for_segment`, `from`, `from`, `harvest`, `harvest`, `harvest`, `harvest`, `hash`, `hash`, `hash`, `hash`, `merge_fruits`, `merge_fruits`, `merge_fruits`, `merge_fruits`, `partial_cmp`, `requires_scoring`, `requires_scoring`, `requires_scoring`, `requires_scoring`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`, `default`, `default`, `open_read_only`, `refresh_line_source`, `refresh_reader`, `search_semantic_voted`, `search_semantic`, `semantic_nearest`
-// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
+
+/// Source-bold UTF-16 ranges for each original book line. Markup state is carried
+/// across lines only within this call. Compute once for a content revision; after
+/// display transformations, map ranges through that transformation's source offsets
+/// before supplying them to a scoped matcher. This does not modify any search state.
+Future<List<List<HighlightRange>>> sourceBoldRangesForLines({
+  required List<String> lines,
+}) => RustLib.instance.api.crateApiSearchEngineSourceBoldRangesForLines(
+  lines: lines,
+);
 
 /// Deliberately **not** `#[frb(sync)]` — this reads the index metadata file, and a
 /// synchronous binding blocks the calling Dart isolate on disk I/O.
@@ -326,6 +336,14 @@ abstract class HighlightMatcher implements RustOpaqueInterface {
     required List<bool> requireTokenBoundaries,
   });
 
+  /// The same phrase matcher restricted to source-bold tokens in the original
+  /// HTML. Original positions and UTF-16 offsets are retained.
+  List<HighlightMatch> findMatchesInBold({
+    required String data,
+    required List<bool> requireTokenBoundaries,
+    List<HighlightRange>? sourceRanges,
+  });
+
   /// On a plain-text PDF page, paints words on complete matching layout lines.
   /// When the word threshold is met only across lines, paints the page's matches.
   List<HighlightMatch> findPdfWordMatches({
@@ -338,6 +356,12 @@ abstract class HighlightMatcher implements RustOpaqueInterface {
   List<HighlightMatch> findWordMatches({
     required String data,
     required List<bool> requireTokenBoundaries,
+  });
+
+  List<HighlightMatch> findWordMatchesInBold({
+    required String data,
+    required List<bool> requireTokenBoundaries,
+    List<HighlightRange>? sourceRanges,
   });
 }
 
@@ -642,6 +666,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::count_advanced`] but also reports single-word truncation.
@@ -665,6 +690,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Per-book hit counts. Drops the truncation flag — see [`Self::count`];
@@ -698,6 +724,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::count_by_book_advanced`] but also reports truncation.
@@ -721,6 +748,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Exact-mode per-book counts. Drops the truncation flag — see
@@ -731,6 +759,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::count_by_book_exact`] but also reports whether the
@@ -741,6 +770,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Fuzzy-mode per-book counts. Drops the truncation flag — see
@@ -752,6 +782,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::count_by_book_fuzzy`] but also reports whether the
@@ -763,6 +794,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Lines a `/…/` query matches per `filePath`. A cancelled call is an error.
@@ -770,6 +802,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String raw,
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
+    bool? boldOnly,
   });
 
   /// Like [`Self::count_by_book`] but also reports single-word truncation.
@@ -799,6 +832,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::count_exact`] but also reports whether the vocalized
@@ -809,6 +843,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Fuzzy-mode hit count. Drops the truncation flag: the mark-free path
@@ -822,6 +857,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::count_fuzzy`] but also reports whether the vocalized
@@ -833,6 +869,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Lines a `/…/` query matches. A cancelled call is an error.
@@ -840,6 +877,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String raw,
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
+    bool? boldOnly,
   });
 
   /// Like [`Self::count`] but also reports whether single-word collection
@@ -887,6 +925,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String query,
     required int maxDistance,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Builds display-highlight patterns from the index terms this query
@@ -911,6 +950,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required Map<String, Map<String, bool>> searchOptions,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Display matching for smart lexical results: literal quotations stay grouped,
@@ -920,6 +960,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required SemanticLexicalMode lexicalMode,
     required int maxDistance,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Content fingerprint per distinct `filePath`, read columnar from the
@@ -1007,6 +1048,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     WordMatchMode? wordMatchMode,
     int? wordMatchCount,
     bool? anyOrder,
+    bool? boldOnly,
   });
 
   /// Like [`Self::get_facet_counts_advanced`] but also reports truncation.
@@ -1030,6 +1072,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     WordMatchMode? wordMatchMode,
     int? wordMatchCount,
     bool? anyOrder,
+    bool? boldOnly,
   });
 
   /// Exact-mode facet counts. Drops the truncation flag — see
@@ -1041,6 +1084,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String facetPrefix,
     required bool matchNikud,
     required bool matchTaamim,
+    bool? boldOnly,
   });
 
   /// Like [`Self::get_facet_counts_exact`] but also reports whether the
@@ -1051,6 +1095,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String facetPrefix,
     required bool matchNikud,
     required bool matchTaamim,
+    bool? boldOnly,
   });
 
   /// Fuzzy-mode facet counts. Drops the truncation flag — see
@@ -1063,6 +1108,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int maxDistance,
     required bool matchNikud,
     required bool matchTaamim,
+    bool? boldOnly,
   });
 
   /// Like [`Self::get_facet_counts_fuzzy`] but also reports whether the
@@ -1074,6 +1120,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int maxDistance,
     required bool matchNikud,
     required bool matchTaamim,
+    bool? boldOnly,
   });
 
   /// Per-child facet counts under `facet_prefix` of a `/…/` query (see
@@ -1084,6 +1131,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required List<String> facets,
     required String facetPrefix,
     required UserRegexCancellationToken cancellation,
+    bool? boldOnly,
   });
 
   /// Like [`Self::get_facet_counts`] but also reports single-word truncation.
@@ -1324,6 +1372,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Advanced-query result stream. Drops the single-word truncation flag —
@@ -1355,6 +1404,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::search_advanced_stream`] but the first event also carries
@@ -1386,6 +1436,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Search and return total hit count alongside paged results in one call.
@@ -1426,6 +1477,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   Future<SearchPageResult> searchAndCountExact({
@@ -1438,6 +1490,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchTaamim,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   Future<SearchPageResult> searchAndCountFuzzy({
@@ -1451,6 +1504,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchTaamim,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   Future<List<SearchResult>> searchExact({
@@ -1463,6 +1517,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchTaamim,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   Stream<List<SearchResult>> searchExactStream({
@@ -1476,6 +1531,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int chunkSize,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::search_exact_stream`] but the first event also carries
@@ -1493,6 +1549,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int chunkSize,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   Future<List<SearchResult>> searchFuzzy({
@@ -1506,6 +1563,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchTaamim,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   Stream<List<SearchResult>> searchFuzzyStream({
@@ -1520,6 +1578,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int chunkSize,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Like [`Self::search_fuzzy_stream`] but the first event also carries
@@ -1538,6 +1597,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int chunkSize,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Fuzzy (Levenshtein) search on pre-tokenized plain-text terms.
@@ -1630,6 +1690,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// מזהה אטום של התוכן, המיון, המילונים ומקורות הטקסט לחיפוש הנוכחי.
@@ -1672,6 +1733,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required ResultsOrder order,
     required int chunkSize,
     required UserRegexCancellationToken cancellation,
+    bool? boldOnly,
   });
 
   /// How much of the open index the set at `vectors_dir` covers: the live lines the
@@ -1831,6 +1893,10 @@ abstract class SearchEngine implements RustOpaqueInterface {
   /// האפליקציה, שיכולה לקרוא לזה ללא תנאי באתחול).
   Future<bool> setTranslationDictionaryPath({required String path});
 
+  /// האם האינדקס נבנה עם נתוני עיצוב המקור. אינדקס 10/11 דורש בנייה מחדש
+  /// לבקשת המשתמש; פתיחה או הוספת ספרים אינן משדרגות אותו באופן חלקי.
+  Future<bool> supportsBoldTextSearch();
+
   /// Delete then re-insert a single line, by the id [`Self::add_document`] composes for
   /// it. Does not commit.
   Future<void> upsertDocument({
@@ -1910,6 +1976,13 @@ abstract class UserRegexMatcher implements RustOpaqueInterface {
   /// Every match in `data` (one line of the book, HTML as shown), in UTF-16 units, with
   /// one word range per word of a `WordSequence`.
   List<HighlightMatch> findMatches({required String data});
+
+  /// Restricts this call to source emphasis while retaining full-line anchors
+  /// and original HTML UTF-16 offsets.
+  List<HighlightMatch> findMatchesInBold({
+    required String data,
+    List<HighlightRange>? sourceRanges,
+  });
 }
 
 /// State of the attached database `slug`'s line source.

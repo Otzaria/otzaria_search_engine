@@ -35,7 +35,7 @@ fn fixture() -> (TempDir, SearchEngine) {
     let metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.path().join("otzaria_index_meta.json")).unwrap())
             .unwrap();
-    assert_eq!(metadata["schema_version"], 11);
+    assert_eq!(metadata["schema_version"], 12);
     (dir, writer)
 }
 
@@ -49,6 +49,7 @@ fn results(engine: &SearchEngine, order: ResultsOrder) -> Vec<SearchResult> {
             order,
             false,
             false,
+            None,
             None,
             None,
         )
@@ -133,6 +134,7 @@ fn schema_11_read_only_search_retains_note_provenance_and_highlights() {
                     ResultsOrder::Catalogue,
                     false,
                     false,
+                    None,
                     None,
                     None,
                 )

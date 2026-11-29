@@ -175,6 +175,7 @@ fn measure_search_during_indexing() {
                 false,
                 None,
                 None,
+                None,
             )
             .unwrap()
             .into_iter()

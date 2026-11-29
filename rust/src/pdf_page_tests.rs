@@ -155,6 +155,7 @@ fn advanced(e: &SearchEngine, query: &str, s: &Search) -> Vec<SearchResult> {
         s.count,
         Some(s.any_order),
         None,
+        None,
     )
     .unwrap()
 }
@@ -180,6 +181,7 @@ fn count(e: &SearchEngine, query: &str, s: &Search) -> u32 {
         s.count,
         Some(s.any_order),
         None,
+        None,
     )
     .unwrap()
 }
@@ -193,6 +195,7 @@ fn exact(e: &SearchEngine, query: &str) -> Vec<SearchResult> {
         ResultsOrder::Catalogue,
         false,
         false,
+        None,
         None,
         None,
     )
@@ -287,7 +290,8 @@ fn layout_marker_phrases_apply_to_negative_queries_and_facets() {
             false,
             false,
             None,
-            None
+            None,
+            None,
         )
         .unwrap()
         .is_empty());

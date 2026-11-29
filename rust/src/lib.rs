@@ -1,4 +1,6 @@
 pub mod api;
+// Source emphasis, with the original token positions retained for scoped searches.
+mod bold_text;
 // מספרי הספרים וסדר הקטלוג/הדורות — מחוץ ל-crate::api כדי ש-FRB לא ינסה לגזור לו bindings.
 mod book_order;
 #[cfg(test)]

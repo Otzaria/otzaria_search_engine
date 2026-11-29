@@ -2,6 +2,9 @@
 use crate::frb_generated::StreamSink;
 
 #[cfg(test)]
+#[path = "../bold_search_tests.rs"]
+mod bold_search_tests;
+#[cfg(test)]
 #[path = "../note_snippet_tests.rs"]
 mod note_snippet_tests;
 use anyhow::{Context, Result};
@@ -30,7 +33,7 @@ use tantivy::query::{
 };
 use tantivy::query::{Query, RegexPhraseQuery};
 use tantivy::schema::Value;
-use tantivy::snippet::SnippetGenerator;
+use tantivy::snippet::SnippetGenerator as TantivySnippetGenerator;
 use tantivy::tokenizer::{LowerCaser, RemoveLongFilter, TextAnalyzer, TokenStream};
 use tantivy::{doc, DocAddress, IndexReader, IndexWriter, Order, ReloadPolicy, Score, Searcher};
 use tantivy::{schema::*, Index};
@@ -40,6 +43,7 @@ use tantivy_fst::Automaton;
 use crate::api::library_indexing::{
     IndexingCancellationToken, LibraryBookInput, LibraryBookResult,
 };
+use crate::bold_text;
 use crate::book_order::{
     self, numbers_in_segments, order_file_stamp, BookNumbers, BookOrderColumn, BookOrderSort,
     BookPlace, OrderKind, OrderMapping, OrderTables,
@@ -75,6 +79,75 @@ use crate::semantic_keys::{self, ChunkKeyRecipe};
 use crate::smart_query;
 use crate::term_automaton::{self, TermDfa};
 use otzaria_semantic_search::semantic::chunk_key::LineRef;
+
+/// בחירת שדה שייכת לבקשה בלבד; אין מצב עיצוב משותף בין חיפושים מקבילים.
+/// דגלי הניקוד נשארים בלתי תלויים בסינון העיצוב ובאפשרויות פר־מילה.
+#[frb(ignore)]
+#[derive(Clone, Copy, Default)]
+struct SearchText {
+    vocalized: VocalizedFlags,
+    bold_only: bool,
+}
+
+impl SearchText {
+    fn new(nikud: bool, taamim: bool) -> Self {
+        Self {
+            vocalized: VocalizedFlags::new(nikud, taamim),
+            bold_only: false,
+        }
+    }
+
+    fn in_bold(mut self, bold_only: Option<bool>) -> Self {
+        self.bold_only = bold_only.unwrap_or(false);
+        self
+    }
+
+    fn or(mut self, flags: VocalizedFlags) -> Self {
+        self.vocalized = self.vocalized.or(flags);
+        self
+    }
+
+    fn plain(mut self) -> Self {
+        self.vocalized = VocalizedFlags::default();
+        self
+    }
+}
+
+impl std::ops::Deref for SearchText {
+    type Target = VocalizedFlags;
+
+    fn deref(&self) -> &Self::Target {
+        &self.vocalized
+    }
+}
+
+struct SnippetGenerator {
+    inner: TantivySnippetGenerator,
+    bold_terms: HashSet<String>,
+    analyzer: &'static str,
+}
+
+impl std::ops::Deref for SnippetGenerator {
+    type Target = TantivySnippetGenerator;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+#[derive(Clone)]
+struct NextLine {
+    text: DisplayText,
+    bold: bold_text::BoldSpans,
+}
+
+impl std::ops::Deref for NextLine {
+    type Target = DisplayText;
+
+    fn deref(&self) -> &Self::Target {
+        &self.text
+    }
+}
 
 #[cfg(feature = "semantic-integration")]
 use crate::semantic_errors::{self, SidecarCall};
@@ -3370,6 +3443,58 @@ pub struct HighlightRange {
     pub end: u32,
 }
 
+/// Source-bold UTF-16 ranges for each original book line. Markup state is carried
+/// across lines only within this call. Compute once for a content revision; after
+/// display transformations, map ranges through that transformation's source offsets
+/// before supplying them to a scoped matcher. This does not modify any search state.
+pub fn source_bold_ranges_for_lines(lines: Vec<String>) -> Vec<Vec<HighlightRange>> {
+    let mut parser = bold_text::SourceParser::default();
+    lines
+        .iter()
+        .map(|line| {
+            let source = parser.line(line);
+            bold_text::source_utf16_ranges_from(line, &source)
+                .into_iter()
+                .map(|range| {
+                    Some(HighlightRange {
+                        start: u32::try_from(range.start).ok()?,
+                        end: u32::try_from(range.end).ok()?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn checked_source_bold_ranges(data: &str, supplied: Vec<HighlightRange>) -> Vec<Range<usize>> {
+    let mut end = 0;
+    let mut ranges = Vec::with_capacity(supplied.len());
+    let mut boundaries = HashSet::new();
+    for range in supplied {
+        let (start, next) = (range.start as usize, range.end as usize);
+        if start < end || start >= next {
+            return Vec::new();
+        }
+        ranges.push(start..next);
+        boundaries.insert(start);
+        boundaries.insert(next);
+        end = next;
+    }
+    let mut units = 0;
+    for character in data.chars() {
+        if character.len_utf16() == 2 && boundaries.contains(&(units + 1)) {
+            return Vec::new();
+        }
+        units += character.len_utf16();
+    }
+    if end > units {
+        Vec::new()
+    } else {
+        ranges
+    }
+}
+
 pub struct HighlightMatch {
     pub start: u32,
     pub end: u32,
@@ -3410,6 +3535,48 @@ impl HighlightMatcher {
             self.plan
                 .find_word_matches(&data, &require_token_boundaries),
         )
+    }
+
+    /// The same phrase matcher restricted to source-bold tokens in the original
+    /// HTML. Original positions and UTF-16 offsets are retained.
+    #[frb(sync)]
+    pub fn find_matches_in_bold(
+        &self,
+        data: String,
+        require_token_boundaries: Vec<bool>,
+        source_ranges: Option<Vec<HighlightRange>>,
+    ) -> Vec<HighlightMatch> {
+        let matches = match source_ranges {
+            None => self
+                .plan
+                .find_matches_in_bold(&data, &require_token_boundaries),
+            Some(ranges) => self.plan.find_matches_in_ranges(
+                &data,
+                &require_token_boundaries,
+                Some(&checked_source_bold_ranges(&data, ranges)),
+            ),
+        };
+        convert_highlight_matches(matches)
+    }
+
+    #[frb(sync)]
+    pub fn find_word_matches_in_bold(
+        &self,
+        data: String,
+        require_token_boundaries: Vec<bool>,
+        source_ranges: Option<Vec<HighlightRange>>,
+    ) -> Vec<HighlightMatch> {
+        let matches = match source_ranges {
+            None => self
+                .plan
+                .find_word_matches_in_bold(&data, &require_token_boundaries),
+            Some(ranges) => self.plan.find_word_matches_in_ranges(
+                &data,
+                &require_token_boundaries,
+                Some(&checked_source_bold_ranges(&data, ranges)),
+            ),
+        };
+        convert_highlight_matches(matches)
     }
 
     /// On a plain-text PDF page, paints words on complete matching layout lines.
@@ -3579,7 +3746,9 @@ const INDEX_FORMAT: &str = "otzaria-search-index";
 // and zero-width controls, without treating a stray mark as a preceding letter.
 // v11 adds only stored note provenance. Version 10's normalization and chunk-key
 // recipe are unchanged, and its indexes stay readable and writable in place.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 11;
+// v12 מוסיפה שדות לעיצוב המקור, עם אותם מיקומי מילים כמו הטקסט המלא.
+// 10/11 נשארות קריאות וכתיבות, אך אינן תומכות בסינון מודגש עד בנייה מחדש.
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 12;
 /// The oldest schema version this engine opens, searches and writes to as it was built.
 /// Every version from it to [`INDEX_SCHEMA_VERSION`] is one this engine reads, each with
 /// the one schema [`schema_of_version`] gives it; an older one is `rebuild_required`.
@@ -5081,7 +5250,8 @@ fn current_schema() -> Schema {
 /// The one schema an index of `version` has, for the versions this engine reads.
 fn schema_of_version(version: u32) -> Option<Schema> {
     match version {
-        10 => Some(index_schema_of_version(false)),
+        10 => Some(index_schema_of_version(false, false)),
+        11 => Some(index_schema_of_version(true, false)),
         INDEX_SCHEMA_VERSION => Some(index_schema()),
         _ => None,
     }
@@ -5089,10 +5259,10 @@ fn schema_of_version(version: u32) -> Option<Schema> {
 
 /// The schema of version [`INDEX_SCHEMA_VERSION`].
 fn index_schema() -> Schema {
-    index_schema_of_version(true)
+    index_schema_of_version(true, true)
 }
 
-fn index_schema_of_version(notes: bool) -> Schema {
+fn index_schema_of_version(notes: bool, bold: bool) -> Schema {
     let mut schema_builder = Schema::builder();
     // Deliberately NOT fast: a text fast field stores every raw line in a
     // columnar dictionary — a second full copy of the corpus — and nothing
@@ -5203,6 +5373,31 @@ fn index_schema_of_version(notes: bool) -> Schema {
     // column, fieldnorm or tokenizer: note boundaries affect display only.
     if notes {
         schema_builder.add_text_field(note_spans::FIELD, STORED);
+    }
+    if bold {
+        for (name, tokenizer) in [
+            (bold_text::TEXT_FIELD, "hebrew"),
+            (bold_text::VOCALIZED_FIELD, "hebrew_vocalized"),
+        ] {
+            schema_builder.add_text_field(
+                name,
+                TextOptions::default().set_indexing_options(
+                    TextFieldIndexing::default()
+                        .set_tokenizer(tokenizer)
+                        .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+                ),
+            );
+        }
+        schema_builder.add_text_field(bold_text::SPANS_FIELD, STORED);
+        schema_builder.add_text_field(
+            bold_text::EDGE_FIELD,
+            TextOptions::default().set_indexing_options(
+                TextFieldIndexing::default()
+                    .set_tokenizer("raw")
+                    .set_fieldnorms(false)
+                    .set_index_option(IndexRecordOption::Basic),
+            ),
+        );
     }
     schema_builder.build()
 }
@@ -10108,6 +10303,7 @@ impl SearchEngine {
             }
         }
         let mut stamped: HashMap<String, Stamps> = HashMap::new();
+        let mut bold_indexer = self.bold_indexer()?;
         let writer = self.writer_mut()?;
         for (id, doc) in docs {
             let base = id & !0xFFFF_FFFF;
@@ -10164,6 +10360,16 @@ impl SearchEngine {
                 .as_deref()
                 .filter(|vocalized| !vocalized.is_empty())
                 .map(hebrew_query::normalize_vocalized_text_for_indexing);
+            if let Some(indexer) = bold_indexer.as_mut().filter(|_| !doc.is_pdf) {
+                if let Some(prepared) = indexer.prepare(
+                    &doc.text,
+                    doc.text_vocalized.as_deref().unwrap_or(&doc.text),
+                    &normalized_text,
+                    vocalized.as_deref(),
+                ) {
+                    indexer.add(&mut document, prepared, None);
+                }
+            }
             if let Some(field) = note_field {
                 let notes = NoteSpans::from_renderings(
                     &doc.text,
@@ -10517,6 +10723,7 @@ impl SearchEngine {
         // writer.add_document (queue push; grows only when tantivy's indexing
         // threads apply backpressure).
         let prepare_started = Instant::now();
+        let bold_indexer = self.bold_indexer()?;
 
         // Sequential cheap pass: the reference trail is stateful across
         // lines, so resolve each line to its reference index first. The
@@ -10524,7 +10731,16 @@ impl SearchEngine {
         let mut trail: Vec<&str> = Vec::new();
         let mut references: Vec<String> = vec![String::new()];
         let mut reference_of_line: Vec<u32> = Vec::with_capacity(lines.len());
+        let mut bold_source = bold_text::SourceParser::default();
+        let mut bold_ranges = Vec::with_capacity(if bold_indexer.is_some() {
+            lines.len()
+        } else {
+            0
+        });
         for raw_line in &lines {
+            if bold_indexer.is_some() {
+                bold_ranges.push(bold_source.line(raw_line));
+            }
             if raw_line.starts_with("<h") {
                 update_reference_trail(&mut trail, raw_line);
                 // כיווץ אחרי ההסרה: תג הכותרת עצמו (תג שבירה) הופך לרווח.
@@ -10552,6 +10768,7 @@ impl SearchEngine {
             Option<u32>,
             Option<cross_line::LineEdges>,
             Option<String>,
+            Option<bold_text::Prepared>,
         );
         anyhow::ensure!(!stop(), "indexing preparation interrupted");
         let mut source_notes = note_spans::BookNotes::new(&self.index_path);
@@ -10572,8 +10789,8 @@ impl SearchEngine {
                     .par_iter()
                     .enumerate()
                     .map_init(
-                        || edge_analyzer.clone(),
-                        |analyzer, (segment, raw_line)| {
+                        || (edge_analyzer.clone(), bold_indexer.clone()),
+                        |(analyzer, bold), (segment, raw_line)| {
                             let (plain, vocalized) =
                                 hebrew_query::normalize_line_for_indexing(raw_line);
                             let line_hash = line_dedup_hash(&plain);
@@ -10590,7 +10807,15 @@ impl SearchEngine {
                                         .encode()
                                 })
                                 .flatten();
-                            (plain, vocalized, line_hash, line_check, edges, notes)
+                            let bold = bold.as_mut().and_then(|indexer| {
+                                indexer.prepare_source_line(
+                                    raw_line,
+                                    &bold_ranges[segment],
+                                    &plain,
+                                    vocalized.as_deref(),
+                                )
+                            });
+                            (plain, vocalized, line_hash, line_check, edges, notes, bold)
                         },
                     )
                     .collect()
@@ -10609,7 +10834,7 @@ impl SearchEngine {
                     let lines: Vec<_> = normalized
                         .iter()
                         .zip(&reference_of_line)
-                        .map(|((plain, _, _, _, _, _), section)| LineRef {
+                        .map(|((plain, _, _, _, _, _, _), section)| LineRef {
                             text: plain,
                             section: u64::from(*section),
                         })
@@ -10620,7 +10845,7 @@ impl SearchEngine {
                     let semantic: Vec<_> = normalized
                         .iter()
                         .enumerate()
-                        .map(|(index, (plain, _, _, _, _, _))| {
+                        .map(|(index, (plain, _, _, _, _, _, _))| {
                             if semantic_keys::production_chunking().embedding_text_version == 4 {
                                 line_notes[index]
                                     .normalize(lines[index], plain, None)
@@ -10650,8 +10875,10 @@ impl SearchEngine {
         let mut spooled_documents: Option<crate::indexing_buffers::DocumentSpool> = None;
         let mut buffered_documents = crate::indexing_diagnostics::BufferedBytes::default();
         let mut document_bytes = 0usize;
-        for (segment, (normalized_line, vocalized_line, line_hash, line_check, edges, notes)) in
-            normalized.into_iter().enumerate()
+        for (
+            segment,
+            (normalized_line, vocalized_line, line_hash, line_check, edges, notes, bold),
+        ) in normalized.into_iter().enumerate()
         {
             anyhow::ensure!(!stop(), "indexing preparation interrupted");
             let reference = references[reference_of_line[segment] as usize].as_str();
@@ -10685,6 +10912,9 @@ impl SearchEngine {
             }
             if let Some(edges) = &edges {
                 edge_fields.add(&mut document, edges, true, true);
+            }
+            if let (Some(indexer), Some(prepared)) = (&bold_indexer, bold) {
+                indexer.add(&mut document, prepared, edges.as_ref());
             }
             if let (Some(field), Some(notes)) = (note_field, notes) {
                 document.add_text(field, notes);
@@ -10762,6 +10992,7 @@ impl SearchEngine {
             check: Option<u32>,
             edges: Option<cross_line::LineEdges>,
             notes: Option<String>,
+            bold: Option<bold_text::Prepared>,
             reference: Arc<String>,
             section: u32,
             ordinal: usize,
@@ -10803,6 +11034,8 @@ impl SearchEngine {
         let edge_fields = cross_line::EdgeFields::from_schema(&self.schema)?;
         let edge_analyzer = self.text_index_analyzer()?;
         let mut next_stored = stored_lines.next().transpose()?;
+        let bold_indexer = self.bold_indexer()?;
+        let mut bold_source = bold_text::SourceParser::default();
         let mut documents = Vec::new();
         let mut spooled_documents: Option<crate::indexing_buffers::DocumentSpool> = None;
         let mut buffered_documents = crate::indexing_diagnostics::BufferedBytes::default();
@@ -10853,23 +11086,44 @@ impl SearchEngine {
                 let stores_text =
                     text_storage != TextStorage::LibraryDb || next_stored == Some(ordinal as u32);
                 let notes = note_reader.line(source_offset, raw.len())?;
+                let bold = if bold_indexer.is_some() {
+                    bold_source.line(&raw)
+                } else {
+                    Vec::new()
+                };
                 source_offset += read;
                 raw_bytes += raw.len();
-                raw_lines.push((raw, reference.clone(), section, ordinal, stores_text, notes));
+                raw_lines.push((
+                    raw,
+                    reference.clone(),
+                    section,
+                    ordinal,
+                    stores_text,
+                    notes,
+                    bold,
+                ));
                 ordinal += 1;
                 if read == 0 {
                     finished = true;
                 }
             }
             anyhow::ensure!(!stop(), "indexing preparation interrupted");
-            let normalized: Vec<Line> = crate::indexing_buffers::preparation_cpu(
-                policy.cpu_threads,
-                || {
+            let normalized: Vec<Line> =
+                crate::indexing_buffers::preparation_cpu(policy.cpu_threads, || {
                     raw_lines
                         .par_iter()
                         .map_init(
-                            || edge_analyzer.clone(),
-                            |analyzer, (raw, reference, section, ordinal, stores_text, source_notes)| {
+                            || (edge_analyzer.clone(), bold_indexer.clone()),
+                            |(analyzer, bold),
+                             (
+                                raw,
+                                reference,
+                                section,
+                                ordinal,
+                                stores_text,
+                                source_notes,
+                                source_bold,
+                            )| {
                                 let (plain, vocalized) =
                                     hebrew_query::normalize_line_for_indexing(raw);
                                 let hash = line_dedup_hash(&plain);
@@ -10880,14 +11134,30 @@ impl SearchEngine {
                                     .flatten();
                                 let notes = (note_field.is_some() && *stores_text)
                                     .then(|| {
-                                        source_notes.normalize(raw, &plain, vocalized.as_deref())
+                                        source_notes
+                                            .normalize(raw, &plain, vocalized.as_deref())
                                             .encode()
                                     })
                                     .flatten();
-                                let (semantic, semantic_notes) = if semantic_keys::production_chunking().embedding_text_version == 4 {
-                                    let (main, notes) = source_notes.normalize(raw, &plain, None).semantic_parts(&plain);
-                                    (Some(main), notes)
-                                } else { (None, Vec::new()) };
+                                let (semantic, semantic_notes) =
+                                    if semantic_keys::production_chunking().embedding_text_version
+                                        == 4
+                                    {
+                                        let (main, notes) = source_notes
+                                            .normalize(raw, &plain, None)
+                                            .semantic_parts(&plain);
+                                        (Some(main), notes)
+                                    } else {
+                                        (None, Vec::new())
+                                    };
+                                let bold = bold.as_mut().and_then(|indexer| {
+                                    indexer.prepare_source_line(
+                                        raw,
+                                        source_bold,
+                                        &plain,
+                                        vocalized.as_deref(),
+                                    )
+                                });
                                 Line {
                                     plain,
                                     semantic,
@@ -10897,6 +11167,7 @@ impl SearchEngine {
                                     check,
                                     edges,
                                     notes,
+                                    bold,
                                     reference: reference.clone(),
                                     section: *section,
                                     ordinal: *ordinal,
@@ -10904,8 +11175,7 @@ impl SearchEngine {
                             },
                         )
                         .collect()
-                },
-            )?;
+                })?;
             drop(raw_lines);
             window.extend(normalized);
             let end = if finished {
@@ -10933,7 +11203,7 @@ impl SearchEngine {
                 Vec::new()
             };
             keys_time += keys_started.elapsed();
-            for (offset, line) in window.iter().enumerate().take(end).skip(previous) {
+            for (offset, line) in window.iter_mut().enumerate().take(end).skip(previous) {
                 anyhow::ensure!(!stop(), "indexing preparation interrupted");
                 let segment = line.ordinal;
                 let id = id_base + segment as u64 + 1;
@@ -10961,6 +11231,9 @@ impl SearchEngine {
                 }
                 if let Some(edges) = &line.edges {
                     edge_fields.add(&mut document, edges, true, true);
+                }
+                if let (Some(indexer), Some(prepared)) = (&bold_indexer, line.bold.take()) {
+                    indexer.add(&mut document, prepared, line.edges.as_ref());
                 }
                 if let (Some(field), Some(notes)) = (note_field, &line.notes) {
                     document.add_text(field, notes);
@@ -12049,6 +12322,12 @@ impl SearchEngine {
         self.index_reader.searcher().num_docs()
     }
 
+    /// האם האינדקס נבנה עם נתוני עיצוב המקור. אינדקס 10/11 דורש בנייה מחדש
+    /// לבקשת המשתמש; פתיחה או הוספת ספרים אינן משדרגות אותו באופן חלקי.
+    pub fn supports_bold_text_search(&self) -> bool {
+        self.schema.get_field(bold_text::TEXT_FIELD).is_ok()
+    }
+
     pub fn get_segment_count(&self) -> Result<u32> {
         Ok(self.index.searchable_segment_ids()?.len() as u32)
     }
@@ -12447,11 +12726,26 @@ impl SearchEngine {
         highlight: Option<HighlightConfig>,
     ) -> Result<Vec<SearchResult>> {
         let rank = matches!(order, ResultsOrder::Relevance);
-        let query = self.build_fuzzy_search_query(&terms, &[], &facets, max_distance, rank)?;
+        let query = self.build_fuzzy_search_query(
+            &terms,
+            &[],
+            &facets,
+            max_distance,
+            rank,
+            self.schema.get_field("text")?,
+        )?;
         let hl = highlight.unwrap_or_else(HighlightConfig::default);
         self.run_search(
             query,
-            |s| self.fuzzy_highlight_plan(s, &terms, &[], max_distance),
+            |s| {
+                self.fuzzy_highlight_plan(
+                    s,
+                    &terms,
+                    &[],
+                    max_distance,
+                    self.schema.get_field("text")?,
+                )
+            },
             self.schema.get_field("text")?,
             limit,
             offset,
@@ -12533,6 +12827,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
@@ -12540,7 +12835,8 @@ impl SearchEngine {
             if limit == 0 {
                 return Ok(Vec::new());
             }
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let exact = matches!(lexical_mode, SemanticLexicalMode::Exact)
                 || self.whole_query_quoted(&query)?;
             let (search_query, _) = if exact {
@@ -12585,10 +12881,12 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let (q, _) = self.build_exact_query(&query, &facets, &voc)?;
             self.run_search(
                 q,
@@ -12615,10 +12913,12 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<SearchPageResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
             self.run_search_and_count(
                 q,
@@ -12644,7 +12944,7 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
     ) -> Result<SearchPageResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (q, truncated) = self.build_smart_exact_query(query, facets, &voc, true)?;
         self.run_search_and_count(
             q,
@@ -12666,7 +12966,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
     ) -> Result<CountResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (query, truncated) = self.build_smart_exact_query(query, facets, &voc, true)?;
         Ok(CountResult {
             count: self.run_count(query)?,
@@ -12689,7 +12989,7 @@ impl SearchEngine {
         match_taamim: bool,
         with_highlight: bool,
     ) -> Result<SemanticLexicalPhase> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) = self.build_smart_exact_query(query, facets, &voc, false)?;
         if !with_highlight {
             return self.semantic_candidates_from_query(
@@ -12706,7 +13006,7 @@ impl SearchEngine {
         // indexes and hydration reads back, so a vocalized highlight query would
         // expose no terms for it and leave every line unpainted. Facets are
         // dropped here — they filter documents, never highlights.
-        let plain = VocalizedFlags::new(false, false);
+        let plain = SearchText::new(false, false);
         let (display_query, _) = self.build_smart_exact_query(query, &[], &plain, false)?;
         let HighlightPlan {
             query: plan_query,
@@ -12739,7 +13039,7 @@ impl SearchEngine {
         match_taamim: bool,
         with_highlight: bool,
     ) -> Result<SemanticLexicalPhase> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
             self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true)?;
 
@@ -12760,12 +13060,7 @@ impl SearchEngine {
             query: plan_query,
             phrase,
         } = Self::resolve_highlight(searcher, |s| {
-            self.smart_fuzzy_highlight_plan(
-                s,
-                query,
-                max_distance,
-                &VocalizedFlags::new(false, false),
-            )
+            self.smart_fuzzy_highlight_plan(s, query, max_distance, &SearchText::new(false, false))
         });
         let highlight = plan_query.map(|query| SemanticHighlight { query, phrase });
         self.semantic_candidates_from_query(searcher, search_query, limit, truncated, highlight)
@@ -12931,11 +13226,13 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
+        bold_only: Option<bool>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let (q, _) = self.build_exact_query(&query, &facets, &voc)?;
             self.run_search_stream(
                 q,
@@ -12973,11 +13270,13 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
+        bold_only: Option<bool>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             // The mark-free exact path never degrades under a collection
             // budget; the vocalized single-word path can (its term set is
             // materialized like an advanced word).
@@ -13014,7 +13313,7 @@ impl SearchEngine {
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(false, false);
+            let voc = SearchText::new(false, false);
             let (query_built, truncated) = self.build_exact_query(&query, &[], &voc)?;
             self.run_search_stream_with_counts(
                 query_built,
@@ -13044,9 +13343,17 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<u32> {
         Ok(self
-            .count_exact_with_status(query, facets, match_nikud, match_taamim, cancel_request_id)?
+            .count_exact_with_status(
+                query,
+                facets,
+                match_nikud,
+                match_taamim,
+                cancel_request_id,
+                bold_only,
+            )?
             .count)
     }
 
@@ -13059,11 +13366,13 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<CountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
@@ -13080,6 +13389,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_exact_with_status(
@@ -13088,6 +13398,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 cancel_request_id,
+                bold_only,
             )?
             .counts)
     }
@@ -13101,11 +13412,13 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<BookCountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
@@ -13123,6 +13436,7 @@ impl SearchEngine {
         facet_prefix: String,
         match_nikud: bool,
         match_taamim: bool,
+        bold_only: Option<bool>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_exact_with_status(
@@ -13131,6 +13445,7 @@ impl SearchEngine {
                 facet_prefix,
                 match_nikud,
                 match_taamim,
+                bold_only,
             )?
             .counts)
     }
@@ -13144,8 +13459,10 @@ impl SearchEngine {
         facet_prefix: String,
         match_nikud: bool,
         match_taamim: bool,
+        bold_only: Option<bool>,
     ) -> Result<FacetCountsResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
@@ -13180,10 +13497,12 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             // מצב-שדה: הדגלים הגלובליים או אפשרות "ניקוד"/"טעמים" פר-מילה —
             // בחירת השדה וה-analyzer של ההדגשה, בעוד הדרישה פר-תו נגזרת פר-מילה
@@ -13264,10 +13583,12 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<SearchPageResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
             let (q, regex_terms, proximity, truncated, acronym_alts) = self
@@ -13353,11 +13674,13 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
+        bold_only: Option<bool>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
             let (q, regex_terms, proximity, truncated, acronym_alts) = self
@@ -13447,11 +13770,13 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
+        bold_only: Option<bool>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
             let (q, regex_terms, proximity, truncated, acronym_alts) = self
@@ -13533,6 +13858,7 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<u32> {
         Ok(self
             .count_advanced_with_status(
@@ -13555,6 +13881,7 @@ impl SearchEngine {
                 word_match_count,
                 any_order,
                 cancel_request_id,
+                bold_only,
             )?
             .count)
     }
@@ -13582,11 +13909,13 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<CountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, _, _, truncated, _) = self.build_advanced_query(
             &query,
             distance,
@@ -13642,6 +13971,7 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_advanced_with_status(
@@ -13664,6 +13994,7 @@ impl SearchEngine {
                 word_match_count,
                 any_order,
                 cancel_request_id,
+                bold_only,
             )?
             .counts)
     }
@@ -13691,11 +14022,13 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<BookCountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, _, _, truncated, _) = self.build_advanced_query(
             &query,
             distance,
@@ -13752,6 +14085,7 @@ impl SearchEngine {
         word_match_mode: Option<WordMatchMode>,
         word_match_count: Option<u32>,
         any_order: Option<bool>,
+        bold_only: Option<bool>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_advanced_with_status(
@@ -13774,6 +14108,7 @@ impl SearchEngine {
                 word_match_mode,
                 word_match_count,
                 any_order,
+                bold_only,
             )?
             .counts)
     }
@@ -13801,8 +14136,10 @@ impl SearchEngine {
         word_match_mode: Option<WordMatchMode>,
         word_match_count: Option<u32>,
         any_order: Option<bool>,
+        bold_only: Option<bool>,
     ) -> Result<FacetCountsResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, _, _, truncated, _) = self.build_advanced_query(
             &query,
             distance,
@@ -13849,10 +14186,12 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             if voc.any() {
                 // The vocalized query is a materialized TermSetQuery per token —
                 // it exposes its terms to the snippet generator by itself.
@@ -13872,12 +14211,26 @@ impl SearchEngine {
             let token_texts = self.index_token_texts(&query)?;
             let phrases = self.quoted_phrase_token_groups(&query)?;
             let rank = matches!(order, ResultsOrder::Relevance);
-            let q =
-                self.build_fuzzy_search_query(&token_texts, &phrases, &facets, max_distance, rank)?;
+            let q = self.build_fuzzy_search_query(
+                &token_texts,
+                &phrases,
+                &facets,
+                max_distance,
+                rank,
+                self.search_text_field(&voc)?,
+            )?;
             self.run_search(
                 q,
-                |s| self.fuzzy_highlight_plan(s, &token_texts, &phrases, max_distance),
-                self.schema.get_field("text")?,
+                |s| {
+                    self.fuzzy_highlight_plan(
+                        s,
+                        &token_texts,
+                        &phrases,
+                        max_distance,
+                        self.search_text_field(&voc)?,
+                    )
+                },
+                self.search_text_field(&voc)?,
                 limit,
                 offset,
                 &order,
@@ -13900,10 +14253,12 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<SearchPageResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, truncated) =
                     self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
@@ -13922,12 +14277,26 @@ impl SearchEngine {
             let token_texts = self.index_token_texts(&query)?;
             let phrases = self.quoted_phrase_token_groups(&query)?;
             let rank = matches!(order, ResultsOrder::Relevance);
-            let q =
-                self.build_fuzzy_search_query(&token_texts, &phrases, &facets, max_distance, rank)?;
+            let q = self.build_fuzzy_search_query(
+                &token_texts,
+                &phrases,
+                &facets,
+                max_distance,
+                rank,
+                self.search_text_field(&voc)?,
+            )?;
             self.run_search_and_count(
                 q,
-                |s| self.fuzzy_highlight_plan(s, &token_texts, &phrases, max_distance),
-                self.schema.get_field("text")?,
+                |s| {
+                    self.fuzzy_highlight_plan(
+                        s,
+                        &token_texts,
+                        &phrases,
+                        max_distance,
+                        self.search_text_field(&voc)?,
+                    )
+                },
+                self.search_text_field(&voc)?,
                 limit,
                 offset,
                 &order,
@@ -13954,11 +14323,13 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
+        bold_only: Option<bool>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, _) =
                     self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
@@ -13979,12 +14350,26 @@ impl SearchEngine {
             let token_texts = self.index_token_texts(&query)?;
             let phrases = self.quoted_phrase_token_groups(&query)?;
             let rank = matches!(order, ResultsOrder::Relevance);
-            let q =
-                self.build_fuzzy_search_query(&token_texts, &phrases, &facets, max_distance, rank)?;
+            let q = self.build_fuzzy_search_query(
+                &token_texts,
+                &phrases,
+                &facets,
+                max_distance,
+                rank,
+                self.search_text_field(&voc)?,
+            )?;
             self.run_search_stream(
                 q,
-                |s| self.fuzzy_highlight_plan(s, &token_texts, &phrases, max_distance),
-                self.schema.get_field("text")?,
+                |s| {
+                    self.fuzzy_highlight_plan(
+                        s,
+                        &token_texts,
+                        &phrases,
+                        max_distance,
+                        self.search_text_field(&voc)?,
+                    )
+                },
+                self.search_text_field(&voc)?,
                 limit,
                 offset,
                 &order,
@@ -14018,11 +14403,13 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
+        bold_only: Option<bool>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, truncated) =
                     self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
@@ -14044,12 +14431,26 @@ impl SearchEngine {
             let token_texts = self.index_token_texts(&query)?;
             let phrases = self.quoted_phrase_token_groups(&query)?;
             let rank = matches!(order, ResultsOrder::Relevance);
-            let q =
-                self.build_fuzzy_search_query(&token_texts, &phrases, &facets, max_distance, rank)?;
+            let q = self.build_fuzzy_search_query(
+                &token_texts,
+                &phrases,
+                &facets,
+                max_distance,
+                rank,
+                self.search_text_field(&voc)?,
+            )?;
             self.run_search_stream_with_counts(
                 q,
-                |s| self.fuzzy_highlight_plan(s, &token_texts, &phrases, max_distance),
-                self.schema.get_field("text")?,
+                |s| {
+                    self.fuzzy_highlight_plan(
+                        s,
+                        &token_texts,
+                        &phrases,
+                        max_distance,
+                        self.search_text_field(&voc)?,
+                    )
+                },
+                self.search_text_field(&voc)?,
                 limit,
                 offset,
                 &order,
@@ -14074,12 +14475,15 @@ impl SearchEngine {
         query: &str,
         facets: &[String],
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<(Box<dyn Query>, bool)> {
         if voc.any() {
             self.build_fuzzy_query_vocalized(query, facets, max_distance, voc)
         } else {
-            Ok((self.build_fuzzy_query(query, facets, max_distance)?, false))
+            Ok((
+                self.build_fuzzy_query(query, facets, max_distance, self.search_text_field(voc)?)?,
+                false,
+            ))
         }
     }
 
@@ -14095,6 +14499,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<u32> {
         Ok(self
             .count_fuzzy_with_status(
@@ -14104,6 +14509,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 cancel_request_id,
+                bold_only,
             )?
             .count)
     }
@@ -14118,11 +14524,13 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<CountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
@@ -14140,6 +14548,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_fuzzy_with_status(
@@ -14149,6 +14558,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 cancel_request_id,
+                bold_only,
             )?
             .counts)
     }
@@ -14163,11 +14573,13 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<BookCountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
@@ -14186,6 +14598,7 @@ impl SearchEngine {
         max_distance: u8,
         match_nikud: bool,
         match_taamim: bool,
+        bold_only: Option<bool>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_fuzzy_with_status(
@@ -14195,6 +14608,7 @@ impl SearchEngine {
                 max_distance,
                 match_nikud,
                 match_taamim,
+                bold_only,
             )?
             .counts)
     }
@@ -14209,8 +14623,10 @@ impl SearchEngine {
         max_distance: u8,
         match_nikud: bool,
         match_taamim: bool,
+        bold_only: Option<bool>,
     ) -> Result<FacetCountsResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
         let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
@@ -14265,7 +14681,7 @@ impl SearchEngine {
         cross_line: bool,
         facets: &[String],
     ) -> Box<dyn Query> {
-        let plain = VocalizedFlags::new(false, false);
+        let plain = SearchText::new(false, false);
         match distance {
             None => {
                 self.build_exact_query_with(query, facets, &plain, cross_line)
@@ -14305,6 +14721,23 @@ impl SearchEngine {
         Ok((
             self.schema.get_field(TEXT_STORED_FIELD)?,
             self.schema.get_field(TEXT_VOCALIZED_STORED_FIELD)?,
+        ))
+    }
+
+    fn bold_indexer(&self) -> Result<Option<bold_text::Indexer>> {
+        if !self.supports_bold_text_search() {
+            return Ok(None);
+        }
+        let analyzer = |name| {
+            self.index
+                .tokenizers()
+                .get(name)
+                .with_context(|| format!("{name} tokenizer not registered"))
+        };
+        Ok(bold_text::Indexer::new(
+            &self.schema,
+            analyzer("hebrew")?,
+            analyzer("hebrew_vocalized")?,
         ))
     }
 
@@ -14504,7 +14937,7 @@ impl SearchEngine {
         negative_custom_spacing: &HashMap<String, String>,
         negative_alternative_words: &HashMap<u32, Vec<String>>,
         negative_search_options: &HashMap<String, HashMap<String, bool>>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         negative_scope: &SearchScope,
         any_order: bool,
     ) -> Result<(Box<dyn Query>, bool)> {
@@ -15364,13 +15797,22 @@ impl SearchEngine {
         Ok(out)
     }
 
-    /// The stored/indexed text field a search reads: `textVocalized` when a
-    /// vocalized flag is on, the plain `text` field otherwise.
-    fn search_text_field(&self, voc: &VocalizedFlags) -> Result<Field> {
-        if voc.any() {
-            Ok(self.schema.get_field("textVocalized")?)
+    /// Select the request's text field. Source emphasis and vocalization are
+    /// independent; an older index never silently broadens an emphasized request.
+    fn search_text_field(&self, voc: &SearchText) -> Result<Field> {
+        let name = match (voc.bold_only, voc.any()) {
+            (false, false) => "text",
+            (false, true) => "textVocalized",
+            (true, false) => bold_text::TEXT_FIELD,
+            (true, true) => bold_text::VOCALIZED_FIELD,
+        };
+        let field = self.schema.get_field(name);
+        if voc.bold_only {
+            field.context(
+                "bold_text_search_requires_rebuild: this index has no source-emphasis data; rebuild the index to search bold text",
+            )
         } else {
-            Ok(self.schema.get_field("text")?)
+            Ok(field?)
         }
     }
 
@@ -15425,7 +15867,7 @@ impl SearchEngine {
         &self,
         query_str: &str,
         facets: &[String],
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<(Box<dyn Query>, bool)> {
         self.build_exact_query_with(query_str, facets, voc, true)
     }
@@ -15435,7 +15877,7 @@ impl SearchEngine {
         &self,
         query_str: &str,
         facets: &[String],
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         cross_line: bool,
     ) -> Result<(Box<dyn Query>, bool)> {
         if voc.any() {
@@ -15444,7 +15886,7 @@ impl SearchEngine {
         let facets_query = (!facets.is_empty())
             .then(|| self.facet_filter_query(facets))
             .transpose()?;
-        let text_f = self.schema.get_field("text")?;
+        let text_f = self.search_text_field(voc)?;
         let token_texts = self.index_token_texts(query_str)?;
         let searcher = self.index_reader.searcher();
         let main_query: Box<dyn Query> = match token_texts.len() {
@@ -15491,7 +15933,7 @@ impl SearchEngine {
         &self,
         query: &str,
         facets: &[String],
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         cross_line: bool,
     ) -> Result<(Box<dyn Query>, bool)> {
         if !smart_query::has_alternatives(query) {
@@ -15503,7 +15945,11 @@ impl SearchEngine {
                 .iter()
                 .map(|token| smart_query::vocalized_pattern(token, voc))
                 .collect::<Vec<_>>();
-            return self.build_vocalized_exact_patterns(&patterns, facets);
+            return self.build_vocalized_exact_patterns(
+                &patterns,
+                facets,
+                self.search_text_field(voc)?,
+            );
         }
         let alternatives = self
             .index_token_texts(query)?
@@ -15511,7 +15957,7 @@ impl SearchEngine {
             .map(|token| smart_query::alternatives(token))
             .collect::<Vec<_>>();
         let searcher = self.index_reader.searcher();
-        let field = self.schema.get_field("text")?;
+        let field = self.search_text_field(voc)?;
         let filter = (!facets.is_empty())
             .then(|| self.facet_filter_query(facets))
             .transpose()?;
@@ -15572,7 +16018,9 @@ impl SearchEngine {
         gaps: &[u32],
         facets_query: Option<&dyn Query>,
     ) -> Result<Box<dyn Query>> {
-        if text_field != self.schema.get_field("text")? {
+        if text_field != self.schema.get_field("text")?
+            && self.schema.get_field(bold_text::TEXT_FIELD).ok() != Some(text_field)
+        {
             return Ok(inline);
         }
         Ok(
@@ -15633,22 +16081,23 @@ impl SearchEngine {
         &self,
         query_str: &str,
         facets: &[String],
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<(Box<dyn Query>, bool)> {
         let tokens = self.index_token_texts_with("hebrew_vocalized_query", query_str)?;
         let patterns: Vec<String> = tokens
             .iter()
             .map(|t| hebrew_query::vocalized_token_pattern(t, voc))
             .collect();
-        self.build_vocalized_exact_patterns(&patterns, facets)
+        self.build_vocalized_exact_patterns(&patterns, facets, self.search_text_field(voc)?)
     }
 
     fn build_vocalized_exact_patterns(
         &self,
         patterns: &[String],
         facets: &[String],
+        text_f: Field,
     ) -> Result<(Box<dyn Query>, bool)> {
-        let voc_field = self.schema.get_field("textVocalized")?;
+        let voc_field = text_f;
         let (main_query, truncated): (Box<dyn Query>, bool) = match patterns.len() {
             0 => (Box::new(EmptyQuery), false),
             1 => self.single_regex_term_query(
@@ -15704,11 +16153,12 @@ impl SearchEngine {
         bases: &[String],
         distance: u8,
         seen: &mut HashSet<String>,
+        text_f: Field,
     ) -> Result<Vec<String>> {
         if bases.is_empty() || distance == 0 {
             return Ok(Vec::new());
         }
-        let plain_field = self.schema.get_field("text")?;
+        let plain_field = text_f;
         let mut branches = Vec::new();
         for base in bases {
             let automaton = self.fuzzy_automaton(base, distance)?;
@@ -15747,7 +16197,7 @@ impl SearchEngine {
         query_str: &str,
         facets: &[String],
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<(Box<dyn Query>, bool)> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -15757,7 +16207,7 @@ impl SearchEngine {
         if tokens.is_empty() {
             return Ok((Box::new(EmptyQuery), false));
         }
-        let voc_field = self.schema.get_field("textVocalized")?;
+        let voc_field = self.search_text_field(voc)?;
         let searcher = self.index_reader.searcher();
         let mut truncated = false;
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(tokens.len() + 1);
@@ -15783,6 +16233,7 @@ impl SearchEngine {
                     std::slice::from_ref(&base),
                     max_distance,
                     &mut seen,
+                    self.search_text_field(&voc.plain())?,
                 )?);
             }
             let (token_query, token_truncated) =
@@ -15852,6 +16303,7 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         rank: bool,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         // Tantivy only rejects distances above 2 when the query executes
         // (InvalidArgument from FuzzyTermQuery's weight); validate upfront so
@@ -15866,7 +16318,7 @@ impl SearchEngine {
         if term_texts.is_empty() {
             return Ok(Box::new(EmptyQuery));
         }
-        let text_f = self.schema.get_field("text")?;
+
         let searcher = self.index_reader.searcher();
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = term_texts
             .iter()
@@ -15975,7 +16427,7 @@ impl SearchEngine {
         query: &str,
         facets: &[String],
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         rank: bool,
     ) -> Result<(Box<dyn Query>, bool)> {
         let (fuzzy, mut truncated) = if smart_query::has_alternatives(query) {
@@ -15985,7 +16437,14 @@ impl SearchEngine {
         } else {
             let words = self.index_token_texts(query)?;
             (
-                self.build_fuzzy_search_query(&words, &[], facets, max_distance, rank)?,
+                self.build_fuzzy_search_query(
+                    &words,
+                    &[],
+                    facets,
+                    max_distance,
+                    rank,
+                    self.search_text_field(voc)?,
+                )?,
                 false,
             )
         };
@@ -16010,7 +16469,7 @@ impl SearchEngine {
         query: &str,
         facets: &[String],
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         rank: bool,
     ) -> Result<(Box<dyn Query>, bool)> {
         anyhow::ensure!(
@@ -16045,6 +16504,7 @@ impl SearchEngine {
                             &[],
                             max_distance,
                             rank,
+                            self.search_text_field(voc)?,
                         )?,
                         false,
                     )
@@ -16059,7 +16519,7 @@ impl SearchEngine {
         }
         if rank && !voc.any() && words.len() >= 2 {
             let searcher = self.index_reader.searcher();
-            let field = self.schema.get_field("text")?;
+            let field = self.search_text_field(voc)?;
             let exact = quote_expansion::alternatives_phrase_query(
                 &searcher,
                 field,
@@ -16076,7 +16536,12 @@ impl SearchEngine {
                         .iter()
                         .map(|alternatives| {
                             let forms = self
-                                .lexical_fuzzy_phrase_terms(dict, alternatives, max_distance)?
+                                .lexical_fuzzy_phrase_terms(
+                                    dict,
+                                    alternatives,
+                                    max_distance,
+                                    self.search_text_field(voc)?,
+                                )?
                                 .into_iter()
                                 .flatten()
                                 .collect::<Vec<_>>();
@@ -16112,7 +16577,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
     ) -> Result<CountResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (query, truncated) =
             self.build_smart_fuzzy_query(query, facets, max_distance, &voc, false)?;
         Ok(CountResult {
@@ -16132,7 +16597,7 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
     ) -> Result<SearchPageResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
             self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true)?;
         self.run_search_and_count(
@@ -16190,10 +16655,11 @@ impl SearchEngine {
         query: &str,
         facets: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         let token_texts = self.index_token_texts(query)?;
         let phrases = self.quoted_phrase_token_groups(query)?;
-        self.build_fuzzy_search_query(&token_texts, &phrases, facets, max_distance, false)
+        self.build_fuzzy_search_query(&token_texts, &phrases, facets, max_distance, false, text_f)
     }
 
     /// Approximate (`fuzzy`) recall query. Routes through the lexical builder
@@ -16213,11 +16679,12 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         rank: bool,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         if self.magic_dict.is_some() {
-            self.build_lexical_fuzzy_query(term_texts, phrases, facets, max_distance, rank)
+            self.build_lexical_fuzzy_query(term_texts, phrases, facets, max_distance, rank, text_f)
         } else {
-            self.build_fuzzy_query_from_terms(term_texts, facets, max_distance, rank)
+            self.build_fuzzy_query_from_terms(term_texts, facets, max_distance, rank, text_f)
         }
     }
 
@@ -16235,6 +16702,7 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         rank: bool,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -16247,14 +16715,14 @@ impl SearchEngine {
             .magic_dict
             .as_ref()
             .context("lexical fuzzy query requires a loaded magic dictionary")?;
-        let text_f = self.schema.get_field("text")?;
+
         let searcher = self.index_reader.searcher();
 
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(term_texts.len() + 3);
         for phrase in phrases.iter().filter(|p| p.len() >= 2) {
             clauses.push((
                 Occur::Must,
-                self.lexical_fuzzy_phrase_query(dict, phrase, max_distance)?,
+                self.lexical_fuzzy_phrase_query(dict, phrase, max_distance, text_f)?,
             ));
             if rank {
                 clauses.extend(
@@ -16355,7 +16823,8 @@ impl SearchEngine {
         if rank {
             clauses.extend(Self::exact_phrase_boost(&searcher, text_f, term_texts)?);
             if LEXICAL_FUZZY_EXPANDED_PHRASE_BOOST && term_texts.len() >= 2 {
-                let expanded = self.lexical_fuzzy_phrase_query(dict, term_texts, max_distance)?;
+                let expanded =
+                    self.lexical_fuzzy_phrase_query(dict, term_texts, max_distance, text_f)?;
                 clauses.push((
                     Occur::Should,
                     Box::new(ConstScoreQuery::new(expanded, FUZZY_BOOST_LEXICAL)),
@@ -16376,11 +16845,11 @@ impl SearchEngine {
         dict: &MagicDictionary,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
-        let text_f = self.schema.get_field("text")?;
         let searcher = self.index_reader.searcher();
         let position_terms = self
-            .lexical_fuzzy_phrase_terms(dict, term_texts, max_distance)?
+            .lexical_fuzzy_phrase_terms(dict, term_texts, max_distance, text_f)?
             .into_iter()
             .map(|terms| quote_expansion::spelling_terms(&searcher, text_f, &terms))
             .collect::<tantivy::Result<_>>()?;
@@ -16397,6 +16866,7 @@ impl SearchEngine {
         dict: &MagicDictionary,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Vec<Vec<String>>> {
         // Query-time enumeration (not highlight) — no search-scoped searcher
         // exists yet, so take a fresh one like the other query builders do.
@@ -16435,7 +16905,9 @@ impl SearchEngine {
                 let remaining = MAX_LEXICAL_PHRASE_TERMS_PER_TOKEN.saturating_sub(terms.len());
                 if remaining > 0 && max_distance > 0 {
                     let automaton = self.fuzzy_automaton(token, max_distance)?;
-                    for fuzzy_term in self.automaton_terms(&searcher, &automaton, remaining)? {
+                    for fuzzy_term in
+                        self.automaton_terms(&searcher, &automaton, remaining, text_f)?
+                    {
                         Self::push_limited_unique(
                             &mut terms,
                             &mut seen,
@@ -16476,7 +16948,7 @@ impl SearchEngine {
         alternative_words: &HashMap<u32, Vec<String>>,
         search_options: &HashMap<String, HashMap<String, bool>>,
         facets: Vec<String>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         scope: &SearchScope,
         match_mode: &WordMatch,
         cross_line: bool,
@@ -16510,7 +16982,7 @@ impl SearchEngine {
         alternative_words: &HashMap<u32, Vec<String>>,
         search_options: &HashMap<String, HashMap<String, bool>>,
         facets: Vec<String>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         scope: &SearchScope,
         match_mode: &WordMatch,
         cross_line: bool,
@@ -16554,8 +17026,13 @@ impl SearchEngine {
         if voc_mode.any() && !prepared.typo_tokens.is_empty() {
             let searcher = self.index_reader.searcher();
             let mut seen: HashSet<String> = prepared.typo_tokens.iter().cloned().collect();
-            let extra =
-                self.vocalized_variant_branches(&searcher, &prepared.typo_tokens, 1, &mut seen)?;
+            let extra = self.vocalized_variant_branches(
+                &searcher,
+                &prepared.typo_tokens,
+                1,
+                &mut seen,
+                self.search_text_field(&voc.plain())?,
+            )?;
             prepared.typo_tokens = Vec::new();
             if let Some(first) = prepared.regex_terms.pop() {
                 prepared.regex_terms.push(first.with_extra_branches(extra));
@@ -16674,7 +17151,7 @@ impl SearchEngine {
         &self,
         query: &str,
         search_options: &HashMap<String, HashMap<String, bool>>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         facets: Vec<String>,
         max_expansions: u32,
         text_field: Field,
@@ -16761,7 +17238,7 @@ impl SearchEngine {
         query: &str,
         alternative_words: &HashMap<u32, Vec<String>>,
         search_options: &HashMap<String, HashMap<String, bool>>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Option<HashMap<u32, Vec<String>>> {
         let dict = self.translation_dict.as_ref()?;
         if search_options.is_empty() {
@@ -17624,12 +18101,15 @@ impl SearchEngine {
         search_options: HashMap<String, HashMap<String, bool>>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Option<HighlightPattern>> {
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(bold_only))?;
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let searcher = self.index_reader.searcher();
             let key = format!(
-                "advanced {query:?} {distance} {:?} {:?} {:?} {any_order:?}",
+                "advanced {query:?} {distance} {:?} {:?} {:?} {any_order:?} {text_field:?}",
                 custom_spacing.iter().collect::<BTreeMap<_, _>>(),
                 alternative_words.iter().collect::<BTreeMap<_, _>>(),
                 search_options
@@ -17648,6 +18128,7 @@ impl SearchEngine {
                             &alternative_words,
                             &search_options,
                             any_order,
+                            text_field,
                         )
                     })?;
             Ok(pattern.map(|pattern| pattern.to_api()))
@@ -17664,6 +18145,7 @@ impl SearchEngine {
         alternative_words: &HashMap<u32, Vec<String>>,
         search_options: &HashMap<String, HashMap<String, bool>>,
         any_order: Option<bool>,
+        text_field: Field,
     ) -> Result<Option<DisplayPattern>> {
         let advanced = hebrew_query::prepare_advanced_query(
             query,
@@ -17678,7 +18160,7 @@ impl SearchEngine {
         // query, which keep a superset of the scoped paths' ranked prefix) —
         // so every form a result was found by is painted. A word whose
         // branches fail to compile paints the query shape instead.
-        let text_field = self.schema.get_field("text")?;
+
         let single = advanced.regex_terms.len() == 1;
         let (max_terms, postings_budget) = if single {
             (advanced.max_expansions, SINGLE_WORD_POSTINGS_BUDGET)
@@ -17733,7 +18215,10 @@ impl SearchEngine {
         query: String,
         max_distance: u8,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Option<HighlightPattern>> {
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(bold_only))?;
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             anyhow::ensure!(
@@ -17743,8 +18228,15 @@ impl SearchEngine {
             let searcher = self.index_reader.searcher();
             let pattern = self.highlight_cache.pattern(
                 searcher.generation().generation_id(),
-                format!("fuzzy {query:?} {max_distance}"),
-                || self.compute_index_fuzzy_highlight_pattern(&searcher, &query, max_distance),
+                format!("fuzzy {query:?} {max_distance} {text_field:?}"),
+                || {
+                    self.compute_index_fuzzy_highlight_pattern(
+                        &searcher,
+                        &query,
+                        max_distance,
+                        text_field,
+                    )
+                },
             )?;
             Ok(pattern.map(|pattern| pattern.to_api()))
         })
@@ -17758,7 +18250,10 @@ impl SearchEngine {
         lexical_mode: SemanticLexicalMode,
         max_distance: u8,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Option<HighlightPattern>> {
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(bold_only))?;
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let searcher = self.index_reader.searcher();
@@ -17772,13 +18267,14 @@ impl SearchEngine {
             }
             let pattern = self.highlight_cache.pattern(
                 searcher.generation().generation_id(),
-                format!("smart {query:?} {exact} {max_distance}"),
+                format!("smart {query:?} {exact} {max_distance} {text_field:?}"),
                 || {
                     self.compute_index_smart_highlight_pattern(
                         &searcher,
                         &query,
                         exact,
                         max_distance,
+                        text_field,
                     )
                 },
             )?;
@@ -17792,10 +18288,11 @@ impl SearchEngine {
         query: &str,
         exact: bool,
         max_distance: u8,
+        text_field: Field,
     ) -> Result<Option<DisplayPattern>> {
         smart_query::display_pattern(query, exact, |alternatives| {
             Ok(self
-                .lexical_phrase_per_word_terms(searcher, alternatives, max_distance)?
+                .lexical_phrase_per_word_terms(searcher, alternatives, max_distance, text_field)?
                 .into_iter()
                 .flatten()
                 .collect::<HashSet<_>>()
@@ -17809,6 +18306,7 @@ impl SearchEngine {
         searcher: &Searcher,
         query: &str,
         max_distance: u8,
+        text_field: Field,
     ) -> Result<Option<DisplayPattern>> {
         let tokens = self.index_token_texts(query)?;
         // `build_display_highlight_from_terms` walks `split_query_words`;
@@ -17827,6 +18325,7 @@ impl SearchEngine {
                     self.automaton_highlight_terms(
                         searcher,
                         &[self.fuzzy_automaton(token, max_distance)?],
+                        text_field,
                     )?
                 };
                 matched.insert(token.clone());
@@ -17938,7 +18437,7 @@ impl SearchEngine {
         searcher: &Searcher,
         regex_terms: &[String],
         proximity: &Proximity,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         scope: &SearchScope,
         match_mode: &WordMatch,
         acronym_alts: &[Vec<String>],
@@ -17973,7 +18472,7 @@ impl SearchEngine {
         searcher: &Searcher,
         regex_terms: &[String],
         proximity: &Proximity,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         acronym_alts: &[Vec<String>],
     ) -> Result<HighlightPlan> {
         if regex_terms.len() < 2 && acronym_alts.is_empty() {
@@ -18029,7 +18528,7 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         query_str: &str,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<HighlightPlan> {
         if voc.any() {
             let tokens = self.index_token_texts_with("hebrew_vocalized_query", query_str)?;
@@ -18040,7 +18539,7 @@ impl SearchEngine {
                 .iter()
                 .map(|t| hebrew_query::vocalized_token_pattern(t, voc))
                 .collect();
-            let field = self.schema.get_field("textVocalized")?;
+            let field = self.search_text_field(voc)?;
             let per_word_terms = self.phrase_per_word_terms(searcher, &patterns, field)?;
             let query = self.terms_query_from_word_sets(&per_word_terms, field)?;
             return Ok(HighlightPlan {
@@ -18078,7 +18577,7 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         query: &str,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<HighlightPlan> {
         if !smart_query::has_alternatives(query) {
             return self.exact_highlight_plan(searcher, query, voc);
@@ -18125,7 +18624,7 @@ impl SearchEngine {
         searcher: &Searcher,
         query: &str,
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<HighlightPlan> {
         let expand_aliases = smart_query::has_alternatives(query);
         let alternatives = |token: &str, expand: bool| {
@@ -18149,6 +18648,7 @@ impl SearchEngine {
                         .collect::<Vec<_>>(),
                     &[],
                     max_distance,
+                    self.search_text_field(voc)?,
                 )
             };
         }
@@ -18234,6 +18734,7 @@ impl SearchEngine {
                         std::slice::from_ref(&base),
                         max_distance,
                         &mut seen,
+                        self.search_text_field(&voc.plain())?,
                     )?);
                 }
                 patterns.push(
@@ -18246,7 +18747,12 @@ impl SearchEngine {
             }
             self.phrase_per_word_terms(searcher, &patterns, field)?
         } else {
-            self.lexical_phrase_per_word_terms(searcher, &outside, max_distance)?
+            self.lexical_phrase_per_word_terms(
+                searcher,
+                &outside,
+                max_distance,
+                self.search_text_field(voc)?,
+            )?
         };
         for terms in outside_sets {
             all_word_sets.push(terms.clone());
@@ -18281,14 +18787,15 @@ impl SearchEngine {
         term_texts: &[String],
         phrases: &[Vec<String>],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<HighlightPlan> {
         let query = self
-            .build_fuzzy_highlight(searcher, term_texts, max_distance)
+            .build_fuzzy_highlight(searcher, term_texts, max_distance, text_f)
             .ok();
         let whole_query_quoted = term_texts.len() >= 2 && phrases.iter().any(|p| p == term_texts);
         let phrase = if whole_query_quoted && self.magic_dict.is_some() {
             let per_word_terms =
-                self.lexical_phrase_per_word_terms(searcher, term_texts, max_distance)?;
+                self.lexical_phrase_per_word_terms(searcher, term_texts, max_distance, text_f)?;
             let gaps = vec![LEXICAL_FUZZY_PHRASE_SLOP; per_word_terms.len().saturating_sub(1)];
             Some(PhraseHighlight {
                 per_word_terms,
@@ -18314,6 +18821,7 @@ impl SearchEngine {
         searcher: &Searcher,
         tokens: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Vec<HashSet<String>>> {
         tokens
             .iter()
@@ -18324,6 +18832,7 @@ impl SearchEngine {
                     self.automaton_highlight_terms(
                         searcher,
                         &[self.fuzzy_automaton(token, max_distance)?],
+                        text_f,
                     )?
                 };
                 matched.insert(token.clone());
@@ -18350,6 +18859,7 @@ impl SearchEngine {
         searcher: &Searcher,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         // FuzzyTermQuery itself rejects distances above 2.
         anyhow::ensure!(
@@ -18360,7 +18870,7 @@ impl SearchEngine {
             .iter()
             .map(|t| self.fuzzy_automaton(t, max_distance))
             .collect::<Result<Vec<_>>>()?;
-        self.build_automaton_highlight_query(searcher, &automatons)
+        self.build_automaton_highlight_query(searcher, &automatons, text_f)
     }
 
     /// Highlight query for the approximate (`fuzzy`) path, branching on whether
@@ -18372,11 +18882,12 @@ impl SearchEngine {
         searcher: &Searcher,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         if self.magic_dict.is_some() {
-            self.build_lexical_fuzzy_highlight_query(searcher, term_texts, max_distance)
+            self.build_lexical_fuzzy_highlight_query(searcher, term_texts, max_distance, text_f)
         } else {
-            self.build_fuzzy_highlight_query(searcher, term_texts, max_distance)
+            self.build_fuzzy_highlight_query(searcher, term_texts, max_distance, text_f)
         }
     }
 
@@ -18389,6 +18900,7 @@ impl SearchEngine {
         searcher: &Searcher,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -18398,7 +18910,6 @@ impl SearchEngine {
             .magic_dict
             .as_ref()
             .context("lexical fuzzy highlight requires a loaded magic dictionary")?;
-        let text_f = self.schema.get_field("text")?;
 
         // Start from the edit-distance terms (same automatons as search)...
         let (fuzzy_terms, complete) = if max_distance == 0 {
@@ -18408,7 +18919,7 @@ impl SearchEngine {
                 .iter()
                 .map(|t| self.fuzzy_automaton(t, max_distance))
                 .collect::<Result<Vec<_>>>()?;
-            self.automaton_highlight_terms_complete(searcher, &automatons)?
+            self.automaton_highlight_terms_complete(searcher, &automatons, text_f)?
         };
 
         // ...then add the literal tokens and the (blacklist-filtered) lexical
@@ -18440,13 +18951,13 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         automatons: &[A],
+        text_f: Field,
     ) -> Result<Box<dyn Query>>
     where
         A: Automaton,
         A::State: Clone,
     {
-        let text_f = self.schema.get_field("text")?;
-        let matched = self.automaton_highlight_terms(searcher, automatons)?;
+        let matched = self.automaton_highlight_terms(searcher, automatons, text_f)?;
         let terms: Vec<Term> = matched
             .into_iter()
             .map(|t| Term::from_field_text(text_f, &t))
@@ -18468,13 +18979,14 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         automatons: &[A],
+        text_f: Field,
     ) -> Result<HashSet<String>>
     where
         A: Automaton,
         A::State: Clone,
     {
         Ok(self
-            .automaton_highlight_terms_complete(searcher, automatons)?
+            .automaton_highlight_terms_complete(searcher, automatons, text_f)?
             .0)
     }
 
@@ -18484,6 +18996,7 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         automatons: &[A],
+        text_f: Field,
     ) -> Result<(HashSet<String>, bool)>
     where
         A: Automaton,
@@ -18496,7 +19009,7 @@ impl SearchEngine {
         // words with no highlighting at all.
         let per_automaton_cap = (MAX_HIGHLIGHT_TERMS / automatons.len().max(1)).max(1);
         for automaton in automatons {
-            let terms = self.automaton_terms(searcher, automaton, per_automaton_cap)?;
+            let terms = self.automaton_terms(searcher, automaton, per_automaton_cap, text_f)?;
             complete &= terms.len() < per_automaton_cap;
             matched.extend(terms);
         }
@@ -18508,12 +19021,12 @@ impl SearchEngine {
         searcher: &Searcher,
         automaton: &A,
         cap: usize,
+        text_f: Field,
     ) -> Result<Vec<String>>
     where
         A: Automaton,
         A::State: Clone,
     {
-        let text_f = self.schema.get_field("text")?;
         self.automaton_terms_in_field(searcher, text_f, automaton, cap)
     }
 
@@ -18586,7 +19099,7 @@ impl SearchEngine {
                 terms_text.insert(text, 1.0 / (1.0 + doc_freq as Score));
             }
         }
-        let vocalized = text_field == searcher.schema().get_field("textVocalized")?;
+        let vocalized = bold_text::is_vocalized_field(searcher.schema(), text_field);
         let analyzer = if vocalized {
             VOCALIZED_DISPLAY_ANALYZER
         } else {
@@ -18597,12 +19110,21 @@ impl SearchEngine {
             .tokenizers()
             .get(analyzer)
             .with_context(|| format!("{analyzer} is not registered"))?;
-        Ok(SnippetGenerator::new(
-            terms_text,
-            tokenizer,
-            text_field,
-            hl.max_chars as usize,
-        ))
+        let bold_terms = if bold_text::is_bold_field(searcher.schema(), text_field) {
+            terms_text.keys().cloned().collect()
+        } else {
+            HashSet::new()
+        };
+        Ok(SnippetGenerator {
+            inner: TantivySnippetGenerator::new(
+                terms_text,
+                tokenizer,
+                text_field,
+                hl.max_chars as usize,
+            ),
+            bold_terms,
+            analyzer,
+        })
     }
 
     /// Re-derives a snippet's highlight markup so only complete phrase
@@ -18695,6 +19217,16 @@ impl SearchEngine {
         phrase: &PhraseHighlight,
         layout: &crate::pdf_layout::LayoutMap,
     ) -> Option<Vec<(usize, usize)>> {
+        Self::phrase_occurrences_in_scope(searcher, fragment, phrase, layout, None)
+    }
+
+    fn phrase_occurrences_in_scope(
+        searcher: &Searcher,
+        fragment: &str,
+        phrase: &PhraseHighlight,
+        layout: &crate::pdf_layout::LayoutMap,
+        allowed: Option<&[Range<usize>]>,
+    ) -> Option<Vec<(usize, usize)>> {
         let word_count = phrase.per_word_terms.len();
         if word_count == 0 {
             return None;
@@ -18713,6 +19245,11 @@ impl SearchEngine {
         let mut by_word = vec![Vec::new(); word_count];
         let mut stream = analyzer.token_stream(fragment);
         while let Some(token) = stream.next() {
+            if allowed.is_some_and(|ranges| {
+                !bold_text::contains(ranges, token.offset_from, token.offset_to)
+            }) {
+                continue;
+            }
             let ci = candidates.len();
             let mut matched = false;
             for (set, word_candidates) in phrase.per_word_terms.iter().zip(&mut by_word) {
@@ -19021,6 +19558,7 @@ impl SearchEngine {
     /// The snippet of a hit whose phrase continues onto the next line: the end of
     /// `line` and the start of `next`, joined at [`cross_line::SNIPPET_LINE_BREAK`] and
     /// painted. `None` when no phrase occurrence crosses the break.
+    #[allow(clippy::too_many_arguments)]
     fn cross_line_snippet_html(
         searcher: &Searcher,
         line: &DisplayText,
@@ -19028,6 +19566,7 @@ impl SearchEngine {
         phrase: &PhraseHighlight,
         hl: &HighlightConfig,
         is_pdf: bool,
+        bold: Option<(&bold_text::BoldSpans, &bold_text::BoldSpans)>,
     ) -> Option<String> {
         if !phrase.variants().any(|variant| variant.cross_line) {
             return None;
@@ -19043,6 +19582,15 @@ impl SearchEngine {
         let mut joined = DisplayText::join(&[&left, &right], cross_line::SNIPPET_LINE_BREAK);
         let line_break = left.len()..left.len() + cross_line::SNIPPET_LINE_BREAK.len();
         debug_assert_eq!(joined.text, cross_line::joined_lines(line, next).0);
+        let allowed = bold.map(|(line_bold, next_bold)| {
+            let mut ranges = bold_text::sliced(line_bold.ranges(line, false), 0..left_end, 0);
+            ranges.extend(bold_text::sliced(
+                next_bold.ranges(next, false),
+                right_start..next.len(),
+                line_break.end,
+            ));
+            ranges
+        });
         let layout = if is_pdf {
             crate::pdf_layout::LayoutMap::from_markers(&crate::pdf_layout::LayoutMarkers::of(
                 &joined,
@@ -19064,8 +19612,17 @@ impl SearchEngine {
                 if word_count < 2 {
                     return None;
                 }
-                let ranges =
-                    Self::phrase_occurrences_with_layout(searcher, &joined, &layout, variant)?;
+                let ranges = if let Some(allowed) = &allowed {
+                    Self::phrase_occurrences_in_scope(
+                        searcher,
+                        &joined,
+                        variant,
+                        &layout,
+                        Some(allowed),
+                    )?
+                } else {
+                    Self::phrase_occurrences_with_layout(searcher, &joined, &layout, variant)?
+                };
                 let crossing = ranges.chunks_exact(word_count).position(|occurrence| {
                     occurrence[0].0 < line_break.start
                         && occurrence[word_count - 1].1 > line_break.end
@@ -19131,7 +19688,8 @@ impl SearchEngine {
         let title_field = schema.get_field("title")?;
         let reference_field = schema.get_field("reference")?;
         // המסלול המנוקד מציג את העותק המנוקד; לשורה בלי עותק כזה — הטקסט הרגיל.
-        let vocalized_field = text_field == schema.get_field("textVocalized")?;
+        let vocalized_field = bold_text::is_vocalized_field(schema, text_field);
+        let bold_only = bold_text::is_bold_field(schema, text_field);
         let id_field = schema.get_field("id")?;
         let segment_field = schema.get_field("segment")?;
         let is_pdf_field = schema.get_field("isPdf")?;
@@ -19168,7 +19726,7 @@ impl SearchEngine {
         cancellation.check()?;
         let next_lines = match phrase {
             Some(pf) if pf.cross_line && !vocalized_field => {
-                Self::cross_line_next_lines(schema, searcher, &documents, &texts, pf)?
+                Self::cross_line_next_lines(schema, searcher, &documents, &texts, pf, bold_only)?
             }
             _ => Vec::new(),
         };
@@ -19234,6 +19792,11 @@ impl SearchEngine {
                         .to_string();
 
                     let text_status = hit_text.status;
+                    let bold = if bold_only {
+                        bold_text::BoldSpans::from_document(schema, retrieved_doc)
+                    } else {
+                        bold_text::BoldSpans::default()
+                    };
                     let (text, shown_vocalized) = match rendering {
                         HitRendering::PlainAndVocalized => {
                             let vocalized = hit_text
@@ -19244,9 +19807,15 @@ impl SearchEngine {
                         _ => (hit_text.display_notes(vocalized_field), None),
                     };
                     let cross_line_html = match (next_lines.get(slot), phrase) {
-                        (Some(Some(next)), Some(pf)) => {
-                            Self::cross_line_snippet_html(searcher, &text, next, pf, hl, is_pdf)
-                        }
+                        (Some(Some(next)), Some(pf)) => Self::cross_line_snippet_html(
+                            searcher,
+                            &text,
+                            &next.text,
+                            pf,
+                            hl,
+                            is_pdf,
+                            bold_only.then_some((&bold, &next.bold)),
+                        ),
                         _ => None,
                     };
                     // Derive matching metadata before flattening layout breaks for display.
@@ -19288,13 +19857,25 @@ impl SearchEngine {
                             if let Some(html) = page_html {
                                 html
                             } else {
-                                match Self::snippet_html(
-                                    searcher,
-                                    snippet_generator,
-                                    &text,
-                                    hl,
-                                    phrase,
-                                ) {
+                                let snippet = if bold_only {
+                                    Self::bold_snippet_html(
+                                        searcher,
+                                        snippet_generator,
+                                        &text,
+                                        hl,
+                                        phrase,
+                                        bold.ranges(&text, vocalized_field),
+                                    )
+                                } else {
+                                    Self::snippet_html(
+                                        searcher,
+                                        snippet_generator,
+                                        &text,
+                                        hl,
+                                        phrase,
+                                    )
+                                };
+                                match snippet {
                                     Some((offset, html)) => {
                                         let html = text.annotate(
                                             html,
@@ -19359,7 +19940,8 @@ impl SearchEngine {
         documents: &[(DocAddress, TantivyDocument)],
         texts: &[HitText],
         phrase: &PhraseHighlight,
-    ) -> Result<Vec<Option<DisplayText>>> {
+        bold_only: bool,
+    ) -> Result<Vec<Option<NextLine>>> {
         let id_field = schema.get_field("id")?;
         let file_path_field = schema.get_field("filePath")?;
         let mut out = vec![None; documents.len()];
@@ -19367,9 +19949,17 @@ impl SearchEngine {
         let mut loader = DocumentLoader::new(searcher);
         let mut slots = Vec::new();
         for (slot, ((address, document), text)) in documents.iter().zip(texts).enumerate() {
+            let bold = bold_only.then(|| bold_text::BoldSpans::from_document(schema, document));
             if text.status != TextStatus::Ok
                 || phrase.variants().any(|variant| {
-                    Self::phrase_occurrences(searcher, &text.plain, variant).is_some()
+                    Self::phrase_occurrences_in_scope(
+                        searcher,
+                        &text.plain,
+                        variant,
+                        &crate::pdf_layout::LayoutMap::default(),
+                        bold.as_ref().map(|spans| spans.ranges(&text.plain, false)),
+                    )
+                    .is_some()
                 })
             {
                 continue;
@@ -19441,9 +20031,16 @@ impl SearchEngine {
         }
         let next_texts =
             Self::resolve_hit_texts(schema, searcher, &next_documents, HitRendering::Plain)?;
-        for (slot, text) in slots.into_iter().zip(next_texts) {
+        for ((slot, text), (_, document)) in slots.into_iter().zip(next_texts).zip(next_documents) {
             if text.status == TextStatus::Ok {
-                out[slot] = Some(text.display_notes(false));
+                out[slot] = Some(NextLine {
+                    text: text.display_notes(false),
+                    bold: if bold_only {
+                        bold_text::BoldSpans::from_document(schema, &document)
+                    } else {
+                        bold_text::BoldSpans::default()
+                    },
+                });
             }
         }
         Ok(out)
@@ -19493,6 +20090,82 @@ impl SearchEngine {
             None => term_html(),
         };
         (!snippet_html.is_empty()).then_some((offset, snippet_html))
+    }
+
+    /// גם בחירת המקטע וגם הצביעה נגזרות מהמופע המודגש. מופע זהה רגיל
+    /// בתחילת השורה אינו רשאי להסתיר או להחליף את ההתאמה שבאינדקס.
+    fn bold_snippet_html(
+        searcher: &Searcher,
+        generator: &SnippetGenerator,
+        text: &str,
+        hl: &HighlightConfig,
+        phrase: Option<&PhraseHighlight>,
+        allowed: &[Range<usize>],
+    ) -> Option<(usize, String)> {
+        if allowed.is_empty() {
+            return None;
+        }
+        let layout = crate::pdf_layout::LayoutMap::default();
+        if let Some(phrase) = phrase {
+            for variant in phrase.variants() {
+                let Some(ranges) = Self::phrase_occurrences_in_scope(
+                    searcher,
+                    text,
+                    variant,
+                    &layout,
+                    Some(allowed),
+                ) else {
+                    continue;
+                };
+                let Some((fragment, mut painted)) = crop_around_first_occurrence(
+                    text,
+                    &ranges,
+                    variant.per_word_terms.len(),
+                    hl.max_chars as usize,
+                ) else {
+                    continue;
+                };
+                let offset = fragment.as_ptr() as usize - text.as_ptr() as usize;
+                for alternative in phrase.variants() {
+                    if let Some(ranges) = Self::phrase_occurrences_in_scope(
+                        searcher,
+                        text,
+                        alternative,
+                        &layout,
+                        Some(allowed),
+                    ) {
+                        painted.extend(
+                            ranges
+                                .into_iter()
+                                .filter(|(start, end)| {
+                                    *start >= offset && *end <= offset + fragment.len()
+                                })
+                                .map(|(start, end)| (start - offset, end - offset)),
+                        );
+                    }
+                }
+                return Some((offset, Self::paint_ranges(fragment, painted, hl)));
+            }
+            if !phrase.allow_term_fallback {
+                return None;
+            }
+        }
+        let mut analyzer = searcher.index().tokenizers().get(generator.analyzer)?;
+        let mut stream = analyzer.token_stream(text);
+        let mut ranges = Vec::new();
+        while let Some(token) = stream.next() {
+            if generator.bold_terms.contains(&token.text)
+                && bold_text::contains(allowed, token.offset_from, token.offset_to)
+            {
+                ranges.push((token.offset_from, token.offset_to));
+            }
+        }
+        ranges.sort_unstable();
+        ranges.dedup();
+        let (fragment, painted) =
+            crop_around_first_occurrence(text, &ranges, 1, hl.max_chars as usize)?;
+        let offset = fragment.as_ptr() as usize - text.as_ptr() as usize;
+        Some((offset, Self::paint_ranges(fragment, painted, hl)))
     }
 
     /// The display text of each document, in order: the stored copy for
@@ -19922,6 +20595,23 @@ impl UserRegexMatcher {
     pub fn find_matches(&self, data: String) -> Vec<HighlightMatch> {
         convert_highlight_matches(self.inner.find(&data))
     }
+
+    /// Restricts this call to source emphasis while retaining full-line anchors
+    /// and original HTML UTF-16 offsets.
+    #[frb(sync)]
+    pub fn find_matches_in_bold(
+        &self,
+        data: String,
+        source_ranges: Option<Vec<HighlightRange>>,
+    ) -> Vec<HighlightMatch> {
+        let matches = match source_ranges {
+            None => self.inner.find_in_bold(&data),
+            Some(ranges) => self
+                .inner
+                .find_in_ranges(&data, &checked_source_bold_ranges(&data, ranges)),
+        };
+        convert_highlight_matches(matches)
+    }
 }
 
 /// The book-view matcher of a `/…/` query, compiled once; `None` when it is `Invalid`.
@@ -20022,6 +20712,7 @@ impl SearchEngine {
         chunk_size: u32,
         cancellation: &UserRegexCancellationToken,
         sink: StreamSink<UserRegexStreamUpdate>,
+        bold_only: Option<bool>,
     ) -> Result<()> {
         let mut emit = |update: UserRegexStreamUpdate| sink.add(update).is_ok();
         let result = self.user_regex_stream_into(
@@ -20033,6 +20724,7 @@ impl SearchEngine {
             chunk_size,
             &cancellation.flag,
             &mut emit,
+            bold_only.unwrap_or(false),
         );
         Self::surface_stream_error(&sink, result)
     }
@@ -20051,11 +20743,12 @@ impl SearchEngine {
         chunk_size: u32,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         emit: &mut dyn FnMut(UserRegexStreamUpdate) -> bool,
+        bold_only: bool,
     ) -> Result<()> {
         let regex = Self::user_regex(raw)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
-            let ctx = self.user_regex_line_search(&searcher, facets, cancel)?;
+            let ctx = self.user_regex_line_search(&searcher, facets, cancel, bold_only)?;
             let hl = HighlightConfig::default();
             let page = crate::user_regex::Page {
                 offset,
@@ -20069,7 +20762,7 @@ impl SearchEngine {
             return Ok(());
         }
         self.user_regex_term_stream(
-            &searcher, &regex, facets, limit, offset, order, chunk_size, cancel, emit,
+            &searcher, &regex, facets, limit, offset, order, chunk_size, cancel, emit, bold_only,
         )
     }
 
@@ -20079,18 +20772,30 @@ impl SearchEngine {
         raw: String,
         facets: Vec<String>,
         cancellation: &UserRegexCancellationToken,
+        bold_only: Option<bool>,
     ) -> Result<CountResult> {
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
-            let outcome = self.user_regex_line_outcome(&searcher, &regex, &facets, cancellation)?;
+            let outcome = self.user_regex_line_outcome(
+                &searcher,
+                &regex,
+                &facets,
+                cancellation,
+                bold_only.unwrap_or(false),
+            )?;
             return Ok(CountResult {
                 count: outcome.count(),
                 truncated: outcome.truncated,
             });
         }
-        let (query, truncated, _) =
-            self.user_regex_term_query(&searcher, &regex, &facets, &cancellation.flag)?;
+        let (query, truncated, _) = self.user_regex_term_query(
+            &searcher,
+            &regex,
+            &facets,
+            &cancellation.flag,
+            bold_only.unwrap_or(false),
+        )?;
         let count = Self::user_regex_checked(&cancellation.flag, searcher.search(&*query, &Count))?;
         Ok(CountResult {
             count: count as u32,
@@ -20104,18 +20809,30 @@ impl SearchEngine {
         raw: String,
         facets: Vec<String>,
         cancellation: &UserRegexCancellationToken,
+        bold_only: Option<bool>,
     ) -> Result<BookCountResult> {
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
-            let outcome = self.user_regex_line_outcome(&searcher, &regex, &facets, cancellation)?;
+            let outcome = self.user_regex_line_outcome(
+                &searcher,
+                &regex,
+                &facets,
+                cancellation,
+                bold_only.unwrap_or(false),
+            )?;
             return Ok(BookCountResult {
                 counts: outcome.book_counts.clone(),
                 truncated: outcome.truncated,
             });
         }
-        let (query, truncated, _) =
-            self.user_regex_term_query(&searcher, &regex, &facets, &cancellation.flag)?;
+        let (query, truncated, _) = self.user_regex_term_query(
+            &searcher,
+            &regex,
+            &facets,
+            &cancellation.flag,
+            bold_only.unwrap_or(false),
+        )?;
         let counts = Self::user_regex_checked(
             &cancellation.flag,
             searcher.search(&*query, &BookCountCollector),
@@ -20132,22 +20849,33 @@ impl SearchEngine {
         facets: Vec<String>,
         facet_prefix: String,
         cancellation: &UserRegexCancellationToken,
+        bold_only: Option<bool>,
     ) -> Result<FacetCountsResult> {
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
-        let (query, truncated): (Box<dyn Query>, bool) = if regex.kind
-            == crate::user_regex::RegexKind::Line
-        {
-            let outcome = self.user_regex_line_outcome(&searcher, &regex, &facets, cancellation)?;
-            (
-                Box::new(crate::user_regex::HitSetQuery::new(&searcher, &outcome)),
-                outcome.truncated,
-            )
-        } else {
-            let (query, truncated, _) =
-                self.user_regex_term_query(&searcher, &regex, &facets, &cancellation.flag)?;
-            (query, truncated)
-        };
+        let (query, truncated): (Box<dyn Query>, bool) =
+            if regex.kind == crate::user_regex::RegexKind::Line {
+                let outcome = self.user_regex_line_outcome(
+                    &searcher,
+                    &regex,
+                    &facets,
+                    cancellation,
+                    bold_only.unwrap_or(false),
+                )?;
+                (
+                    Box::new(crate::user_regex::HitSetQuery::new(&searcher, &outcome)),
+                    outcome.truncated,
+                )
+            } else {
+                let (query, truncated, _) = self.user_regex_term_query(
+                    &searcher,
+                    &regex,
+                    &facets,
+                    &cancellation.flag,
+                    bold_only.unwrap_or(false),
+                )?;
+                (query, truncated)
+            };
         let mut collector = FacetCollector::for_field("topics");
         collector.add_facet(&facet_prefix);
         let counts =
@@ -20185,7 +20913,9 @@ impl SearchEngine {
         searcher: &'a Searcher,
         facets: &[String],
         cancel: &'a std::sync::atomic::AtomicBool,
+        bold_only: bool,
     ) -> Result<crate::user_regex::LineSearch<'a>> {
+        self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
         let (order_epoch, order) = self.order_tables()?;
         Ok(crate::user_regex::LineSearch {
             searcher,
@@ -20198,6 +20928,7 @@ impl SearchEngine {
             max_hits: crate::user_regex::MAX_LINE_HITS,
             order,
             order_epoch,
+            bold_only,
         })
     }
 
@@ -20207,8 +20938,9 @@ impl SearchEngine {
         regex: &crate::user_regex::UserRegex,
         facets: &[String],
         cancellation: &UserRegexCancellationToken,
+        bold_only: bool,
     ) -> Result<Arc<crate::user_regex::LineOutcome>> {
-        let ctx = self.user_regex_line_search(searcher, facets, &cancellation.flag)?;
+        let ctx = self.user_regex_line_search(searcher, facets, &cancellation.flag, bold_only)?;
         let outcome = crate::user_regex::run_line_search(&ctx, regex, None, &mut |_| true)?;
         anyhow::ensure!(!cancellation.is_cancelled(), crate::user_regex::CANCELLED);
         outcome.ok_or_else(|| anyhow::anyhow!(crate::user_regex::CANCELLED))
@@ -20223,8 +20955,10 @@ impl SearchEngine {
         regex: &crate::user_regex::UserRegex,
         facets: &[String],
         cancel: &Arc<std::sync::atomic::AtomicBool>,
+        bold_only: bool,
     ) -> Result<UserRegexTermQuery> {
-        let text_field = self.schema.get_field("text")?;
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
         let single = regex.parts.len() == 1;
         let (max_terms, budget) = if single {
             (USER_REGEX_WORD_MAX_TERMS, SINGLE_WORD_POSTINGS_BUDGET)
@@ -20301,6 +21035,7 @@ impl SearchEngine {
         chunk_size: u32,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         emit: &mut dyn FnMut(UserRegexStreamUpdate) -> bool,
+        bold_only: bool,
     ) -> Result<()> {
         use std::sync::atomic::Ordering;
         let kind = regex.kind.api();
@@ -20324,13 +21059,14 @@ impl SearchEngine {
             done,
             cancelled,
         };
-        let built = self.user_regex_term_query(searcher, regex, facets, cancel);
+        let built = self.user_regex_term_query(searcher, regex, facets, cancel, bold_only);
         if cancel.load(Ordering::Relaxed) {
             emit(event(Vec::new(), None, false, true, true));
             return Ok(());
         }
         let (query, truncated, sets) = built?;
-        let text_field = self.schema.get_field("text")?;
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
         let top = TopDocs::with_limit(limit.max(1) as usize).and_offset(offset as usize);
         let collected = match self.order_sort(order)?.1 {
             Some(sort) => {

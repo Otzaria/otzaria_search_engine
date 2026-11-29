@@ -2581,7 +2581,7 @@ fn a_release_that_requires_schema_5_serves_an_index_without_the_column() {
         &std::fs::read_to_string(library.index.join("otzaria_index_meta.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(metadata["schema_version"], 11);
+    assert_eq!(metadata["schema_version"], 12);
     assert!(
         metadata.get("chunk_key_version").is_none(),
         "the index stayed without a recipe for its column"

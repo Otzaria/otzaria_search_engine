@@ -270,15 +270,16 @@ fn strategy_sample(
     engine.page_cache.clear();
     let started = Instant::now();
     let searcher = engine.index_reader.searcher();
-    let voc = VocalizedFlags::new(false, false);
+    let voc = SearchText::new(false, false);
+    let text_f = engine.search_text_field(&voc).unwrap();
     let (query, plan) = if fuzzy {
         let tokens = engine.index_token_texts(case.query).unwrap();
         let phrases = engine.quoted_phrase_token_groups(case.query).unwrap();
         let query = engine
-            .build_fuzzy_search_query(&tokens, &phrases, &[], 1, case.relevance)
+            .build_fuzzy_search_query(&tokens, &phrases, &[], 1, case.relevance, text_f)
             .unwrap();
         let plan = engine
-            .fuzzy_highlight_plan(&searcher, &tokens, &phrases, 1)
+            .fuzzy_highlight_plan(&searcher, &tokens, &phrases, 1, text_f)
             .unwrap();
         (query, plan)
     } else {

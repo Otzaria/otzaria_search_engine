@@ -77,6 +77,7 @@ fn advanced_ids(
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -92,6 +93,7 @@ fn index_highlight(engine: &SearchEngine, query: &str, flags: &[&str]) -> Highli
             HashMap::new(),
             HashMap::new(),
             options(query, flags),
+            None,
             None,
             None,
         )
@@ -329,6 +331,7 @@ fn phrase_ids(
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -387,6 +390,7 @@ fn phrase_typo_takes_any_single_letter_edit() {
             HashMap::new(),
             HashMap::new(),
             word_options("ללבות דקל", &[&[TYPO], &[]]),
+            None,
             None,
             None,
         )
@@ -575,6 +579,7 @@ fn ranked_ids(
             None,
             Some(any_order),
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -727,7 +732,7 @@ fn typed_phrase_boost_survives_the_negative_query() {
 #[test]
 fn plain_phrase_builds_no_exact_subquery() {
     let (engine, _dir) = engine_with(&["ע\"א נאמן בע\"ד"]);
-    let voc = VocalizedFlags::new(false, false);
+    let voc = SearchText::new(false, false);
     let build = |opts: &HashMap<String, HashMap<String, bool>>,
                  alts: &HashMap<u32, Vec<String>>,
                  rank: bool| {
