@@ -243,6 +243,7 @@ fn release_with_chunking(
         out_dir: assembled.clone(),
         created_at: CREATED_AT.to_string(),
         built_by: None,
+        vector_encoding: None,
         alias_threshold,
     })
     .unwrap();
@@ -792,6 +793,7 @@ fn a_window_key_mislabeled_as_an_anchor_fails_runtime_coverage_and_resolution() 
         out_dir: assembled.clone(),
         created_at: CREATED_AT.into(),
         built_by: None,
+        vector_encoding: None,
         alias_threshold: None,
     })
     .unwrap();
@@ -1194,6 +1196,7 @@ fn empty_set(release: &Release, plan: &Path) -> PathBuf {
         out_dir: delta.clone(),
         created_at: CREATED_AT.to_string(),
         built_by: None,
+        vector_encoding: None,
         alias_threshold: None,
     })
     .unwrap();

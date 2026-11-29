@@ -4057,6 +4057,7 @@ impl Pipeline {
             out_dir: out.clone(),
             created_at: CREATED_AT.to_string(),
             built_by: None,
+            vector_encoding: None,
             // A delta takes its chain's.
             alias_threshold: self.alias_threshold.filter(|_| previous.is_none()),
         })

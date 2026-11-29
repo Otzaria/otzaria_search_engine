@@ -239,6 +239,7 @@ impl Publisher {
             out_dir: out.clone(),
             created_at: CREATED_AT.to_string(),
             built_by: None,
+            vector_encoding: None,
             alias_threshold: None,
         })
         .unwrap();

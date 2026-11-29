@@ -757,32 +757,38 @@ mod gates {
         let cancel = CancellationToken::new();
         let (mut sum_10, mut sum_50) = (0.0, 0.0);
         let (mut worst_10, mut worst_50) = (1.0f64, 1.0f64);
+        let mut vectors = Vec::with_capacity(queries.len());
         for query in &queries {
             let input = query_input(text, normalization, query)
                 .with_context(|| format!("the query {query:?} has nothing to embed"))?;
             let vector = runtime
                 .embed_one(&input)
                 .with_context(|| format!("embedding the query {query:?}"))?;
-            let scanned: Vec<ChunkKey> = set
-                .scan(
-                    &vector,
-                    &ScanRequest {
-                        top_k: 50,
-                        books: None,
-                        threads: request.threads,
-                        window_penalty: 0.0,
-                    },
-                    &cancel,
-                )
-                .map_err(|error| anyhow::anyhow!("scanning the set: {error}"))?
-                .into_iter()
-                .map(|hit| hit.key)
-                .collect();
-            let exact: Vec<ChunkKey> = reference
-                .top_k(&vector, 50, request.threads)
-                .into_iter()
-                .map(|(key, _)| key)
-                .collect();
+            vectors.push(vector);
+        }
+        let views: Vec<&[f32]> = vectors.iter().map(Vec::as_slice).collect();
+        // Both paths retain their scalar arithmetic/order, but reuse each mapped
+        // vector across queries instead of rereading the full corpus per query.
+        let scanned_many = set
+            .scan_many(
+                &views,
+                &ScanRequest {
+                    top_k: 50,
+                    books: None,
+                    threads: request.threads,
+                    window_penalty: 0.0,
+                },
+                &cancel,
+            )
+            .map_err(|error| anyhow::anyhow!("scanning the set: {error}"))?;
+        let exact_many = reference.top_k_many(&views, 50, request.threads);
+        anyhow::ensure!(
+            scanned_many.len() == queries.len() && exact_many.len() == queries.len(),
+            "retrieval batch returned a different query count"
+        );
+        for (scanned, exact) in scanned_many.into_iter().zip(exact_many) {
+            let scanned: Vec<ChunkKey> = scanned.into_iter().map(|hit| hit.key).collect();
+            let exact: Vec<ChunkKey> = exact.into_iter().map(|(key, _)| key).collect();
             let at = |keys: &[ChunkKey], k: usize| keys[..k.min(keys.len())].to_vec();
             let r10 = recall(&at(&scanned, 10), &at(&exact, 10));
             let r50 = recall(&at(&scanned, 50), &at(&exact, 50));
