@@ -10,6 +10,28 @@ import re
 import shutil
 import statistics
 import subprocess
+import sys
+
+
+_EXACT_PARAMETERS = (
+    "&self,query:String,facets:Vec<String>,limit:u32,offset:u32,"
+    "order:ResultsOrder,match_nikud:bool,match_taamim:bool,"
+    "grouping:Option<ResultGrouping>,cancel_request_id:Option<u32>,"
+)
+_BOLD_ARGUMENT = "                None, // measurement adapter: optional bold-only scope\n"
+
+
+def fixture_for_revision(fixture, engine_source):
+    """Keep the workload identical across the one optional-argument API change."""
+    signature = re.search(r"pub fn search_exact\((.*?)\)\s*->", engine_source, re.S)
+    if signature is None or fixture.count(_BOLD_ARGUMENT) != 1:
+        raise ValueError("cannot identify the exact-search measurement call")
+    parameters = re.sub(r"\s+", "", signature.group(1))
+    if parameters == _EXACT_PARAMETERS + "bold_only:Option<bool>,":
+        return fixture
+    if parameters == _EXACT_PARAMETERS:
+        return fixture.replace(_BOLD_ARGUMENT, "", 1)
+    raise ValueError("unsupported exact-search signature; refusing to change the workload")
 
 
 def build(root, label, output, env):
@@ -20,8 +42,18 @@ def build(root, label, output, env):
         ["cargo", "test", "--manifest-path", str(root / "rust/Cargo.toml"),
          "--locked", "--release", "--test", "indexing_throughput", "--no-run",
          "--message-format=json"],
-        check=True, text=True, stdout=subprocess.PIPE, env=env | {"CARGO_TARGET_DIR": target},
+        check=False, text=True, stdout=subprocess.PIPE, env=env | {"CARGO_TARGET_DIR": target},
     )
+    if completed.returncode:
+        # Cargo's detailed diagnostics are in JSON stdout, not stderr. Surface
+        # them before raising instead of leaving CI with only an exit status.
+        for line in completed.stdout.splitlines():
+            message = json.loads(line)
+            if message.get("reason") == "compiler-message":
+                rendered = message["message"].get("rendered")
+                if rendered:
+                    print(rendered, end="", file=sys.stderr)
+        completed.check_returncode()
     executables = []
     for line in completed.stdout.splitlines():
         message = json.loads(line)
@@ -53,8 +85,16 @@ def main():
     if args.repeats < 2:
         parser.error("at least two repetitions are required")
     args.base, args.head, args.out = (p.resolve() for p in (args.base, args.head, args.out))
+    if args.base == args.head:
+        parser.error("base and head must be different checkouts")
     args.out.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(args.head / "rust/tests/indexing_throughput.rs", args.base / "rust/tests/indexing_throughput.rs")
+    fixture = (args.head / "rust/tests/indexing_throughput.rs").read_text()
+    # Assert the head is the known current API, then make the sole compatibility
+    # adaptation in the copied baseline fixture. No data/query/flags change.
+    if fixture_for_revision(fixture, (args.head / "rust/src/api/search_engine.rs").read_text()) != fixture:
+        raise ValueError("head fixture does not match its exact-search signature")
+    baseline_fixture = fixture_for_revision(fixture, (args.base / "rust/src/api/search_engine.rs").read_text())
+    (args.base / "rust/tests/indexing_throughput.rs").write_text(baseline_fixture)
     cpus = sorted(os.sched_getaffinity(0))
     environment = os.environ | {"OTZARIA_BENCH_LINES": "12000"}
     environment.pop("OTZARIA_BENCH_ECONOMY", None)
@@ -71,7 +111,8 @@ def main():
                   "Repeated exact search with warm caches, not cold-query latency.",
                   "CPU affinity is a constrained-core scenario, not a different CPU or RAM device.",
                   "No Flutter UI frames are measured; no performance thresholds fail this job.",
-                  "Baseline and head run an identical fixture. Additional diagnostic counters only exist on the head."],
+                  "Baseline and head run the same fixture and default search scope; only the new optional API argument is adapted on older bases.",
+                  "Additional diagnostic counters only exist on the head."],
     }
     (args.out / "environment.json").write_text(json.dumps(metadata, indent=2) + "\n")
     cases = [("two-core-normal", cpus[:2], False),
