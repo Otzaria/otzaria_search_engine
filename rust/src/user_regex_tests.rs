@@ -313,6 +313,7 @@ fn events(
                 out.push(u);
                 true
             },
+            false,
         )
         .unwrap();
     out
@@ -335,6 +336,7 @@ fn count(engine: &SearchEngine, raw: &str, facets: &[&str]) -> u32 {
             raw.to_string(),
             facets.iter().map(|f| f.to_string()).collect(),
             &UserRegexCancellationToken::new(),
+            None,
         )
         .unwrap()
         .count
@@ -392,6 +394,7 @@ fn term_patterns_sort_by_generation() {
                 out.push(u);
                 true
             },
+            false,
         )
         .unwrap();
     assert_eq!(last(&out).total_count, Some(4));
@@ -499,6 +502,7 @@ fn found_lines(
             raw.to_string(),
             facets.iter().map(|f| f.to_string()).collect(),
             &UserRegexCancellationToken::new(),
+            None,
         )
         .unwrap()
         .counts;
@@ -607,6 +611,7 @@ fn a_line_pattern_finds_words_glued_by_quotes_and_numerals() {
             Vec::new(),
             "/תנך".to_string(),
             &UserRegexCancellationToken::new(),
+            None,
         )
         .unwrap();
     let mut counts: Vec<(String, u64)> = facets
@@ -732,6 +737,7 @@ fn line_candidates_never_drop_a_verified_line() {
         let cancel = Arc::new(AtomicBool::new(false));
         let (order_epoch, order) = engine.order_tables_for_tests();
         let ctx = LineSearch {
+            bold_only: false,
             searcher: &searcher,
             schema: searcher.schema(),
             scope: None,
@@ -773,6 +779,7 @@ fn a_cross_space_pattern_without_fixed_words_reads_the_books_in_scope() {
             pattern.to_string(),
             Vec::new(),
             &UserRegexCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(by_book.counts.get("a.txt"), Some(&4));
@@ -782,6 +789,7 @@ fn a_cross_space_pattern_without_fixed_words_reads_the_books_in_scope() {
             Vec::new(),
             "/תנך".to_string(),
             &UserRegexCancellationToken::new(),
+            None,
         )
         .unwrap();
     let mut counts: Vec<(String, u64)> = facets
@@ -805,6 +813,7 @@ fn hits_beyond_the_cap_truncate_the_search() {
     let cancel = Arc::new(AtomicBool::new(false));
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
+        bold_only: false,
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,
@@ -845,7 +854,7 @@ fn a_cancelled_search_stops_and_says_so() {
     token.cancel();
     assert!(token.is_cancelled());
     let err = engine
-        .count_user_regex(pattern.to_string(), Vec::new(), &token)
+        .count_user_regex(pattern.to_string(), Vec::new(), &token, None)
         .err()
         .expect("a cancelled count fails");
     assert!(err.to_string().contains(CANCELLED));
@@ -869,6 +878,7 @@ fn a_cancelled_search_stops_and_says_so() {
                 out.push(u);
                 true
             },
+            false,
         )
         .unwrap();
     let end = last(&out);
@@ -921,6 +931,7 @@ fn a_cancelled_line_search_resumes_where_it_stopped() {
                     first.push(u);
                     true
                 },
+                false,
             )
             .unwrap();
         let stopped = last(&first);
@@ -989,6 +1000,7 @@ fn a_concurrent_call_waits_for_the_running_scan() {
                         out.push(u);
                         true
                     },
+                    false,
                 )
                 .unwrap();
             out
@@ -1070,18 +1082,24 @@ fn every_count_fails_on_a_cancelled_token_even_when_cached() {
             let label = format!("{pattern} warm={warm}");
             if warm {
                 engine
-                    .count_user_regex(pattern.into(), vec![], &fresh())
+                    .count_user_regex(pattern.into(), vec![], &fresh(), None)
                     .unwrap();
             }
             let failures = [
                 engine
-                    .count_user_regex(pattern.into(), vec![], &cancelled)
+                    .count_user_regex(pattern.into(), vec![], &cancelled, None)
                     .err(),
                 engine
-                    .count_by_book_user_regex(pattern.into(), vec![], &cancelled)
+                    .count_by_book_user_regex(pattern.into(), vec![], &cancelled, None)
                     .err(),
                 engine
-                    .get_facet_counts_user_regex(pattern.into(), vec![], "/תנך".into(), &cancelled)
+                    .get_facet_counts_user_regex(
+                        pattern.into(),
+                        vec![],
+                        "/תנך".into(),
+                        &cancelled,
+                        None,
+                    )
                     .err(),
             ];
             for err in failures {
@@ -1448,6 +1466,7 @@ fn real_data() {
                     out.push(u);
                     true
                 },
+                false,
             )
             .unwrap();
         let total = started.elapsed().as_secs_f64() * 1000.0;
@@ -1892,6 +1911,7 @@ fn a_commit_discards_the_partial_hits_of_a_cancelled_scan() {
                 first.push(update);
                 true
             },
+            false,
         )
         .unwrap();
     let stopped = last(&first);
@@ -2119,6 +2139,7 @@ fn an_empty_required_line_clause_returns_an_empty_query() {
     let cancel = AtomicBool::new(false);
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
+        bold_only: false,
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,
@@ -2146,6 +2167,7 @@ fn benchmark_batched_line_candidates_against_individual_scans() {
     let cancel = AtomicBool::new(false);
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
+        bold_only: false,
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,

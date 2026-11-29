@@ -79,6 +79,64 @@ full-phrase ECMAScript regexes with multiple word gaps can otherwise freeze the
 rendering isolate on a short near miss. Every native generator supplies a
 matcher; the nullable field only preserves manually constructed Dart fixtures.
 
+## Search within source-bold text
+
+Lexical exact, advanced, fuzzy, smart-lexical and user-regex requests accept an
+optional `boldOnly` argument. Omitted, `null` and `false` keep the existing
+whole-text behavior. `true` limits that request to source emphasis: `<b>`,
+`<strong>`, headings `<h1>` through `<h6>`, and inline `font-weight` of `bold`
+or 600–900. An explicit normal weight removes inherited emphasis. Reader font
+preferences, external CSS, PDF glyph weight and semantic similarity do not
+provide this source metadata.
+
+The option applies before collecting counts, facets, book counts, grouped
+results and pages. Token positions and offsets remain those of the full line:
+`<b>אור</b> טקסט <b>עולם</b>` cannot become the adjacent phrase `אור עולם`,
+whereas whitespace alone between two bold words does not separate the phrase.
+Advanced word distances still count the intervening ordinary words. Negative
+clauses use the same selected source scope. Vocalization flags remain
+independent. Cross-line matches require emphasized tokens at both real line
+edges. Snippets choose and paint the matching emphasized occurrence, even when
+the same word occurs earlier in ordinary text. Line regexes preserve the full
+line's anchor context while bounding consumed matches to emphasized spans;
+their returned ranges remain UTF-16 offsets in the original displayed line.
+
+Text-book ingestion carries source styles across lines and bounded streaming
+windows, resetting that state for each book. The original line boundaries and
+IDs remain intact. Standalone document inputs describe their own markup scope.
+
+`supportsBoldTextSearch()` reports whether the opened index has these fields.
+New indexes use schema **12**, appending `textBold`, `textBoldVocalized`,
+`boldSpans` and `lineEdgeBold` to schema 11. Text/line recipes and existing field
+IDs are unchanged. Schemas **10** and **11** remain readable and writable with
+their original metadata and schema; opening or incrementally writing one does
+not partially upgrade it. A bold-only request on either older schema fails
+with `bold_text_search_requires_rebuild`. Ordinary searches continue working.
+Build a new index from the original HTML to enable the capability, and install
+the compatible engine before distributing that index. Engines that support at
+most schema 11 cannot open schema 12. No index is automatically deleted or
+rebuilt, and this change does not publish an engine release.
+
+The optional Dart parameter preserves existing calls. Rust callers explicitly
+pass `None` to preserve their previous scope. Applications should test the
+capability and offer their existing rebuild action with a translated message;
+the raw engine error and schema number are not user-facing copy. Generic
+display-highlight-pattern helpers preserve their existing whole-text defaults.
+Their index-backed generators also accept `boldOnly`, selecting the same term
+dictionary as the search and keeping the two scopes separate in their cache.
+For a scoped request, use `matcher.findMatchesInBold` or
+`findWordMatchesInBold` on original HTML; regex matchers also expose
+`findMatchesInBold`. These calls filter source tokens before phrase resolution
+and return the original HTML's UTF-16 offsets, without changing a matcher shared
+by another request.
+
+When the reader handles a single line from multi-line markup, compute
+`sourceBoldRangesForLines` once from that book's original line list and pass
+the corresponding `sourceRanges` to the scoped matcher. An explicit empty
+list means no bold text; supplied ranges are validated and are not reparsed
+from possibly transformed HTML. Invalidate them when the source content changes,
+and map them through the reader's offset map when removing marks or notes.
+
 ## Footnotes in result snippets
 
 Snippet HTML preserves explicit footnote bodies and their markers separately:
@@ -109,11 +167,12 @@ Offsets are mapped from the original HTML, so identical words in the main text
 and a note cannot cause the main text to be reclassified. Invalid or mismatched
 annotation metadata falls back to the existing unannotated snippet.
 
-New indexes use schema **11**, which appends the optional, stored-only
-`noteSpans` field. This engine also opens and writes schema **10** with its exact
-existing schema and metadata; opening it does not upgrade, delete, or rebuild
-it. Stored schema-10 text has already lost its HTML provenance: a new schema-11
-index built from the original source is needed to restore annotations there.
+Schema **11** introduced the optional, stored-only `noteSpans` field, retained
+by schema 12. This engine also opens and writes schemas **10** and **11** with
+their exact existing schemas and metadata; opening them does not upgrade,
+delete, or rebuild them. Stored schema-10 text has already lost its HTML
+provenance: a new index built from the original source is needed to restore
+annotations there.
 For `LibraryDb` text the original row can supply provenance at search time,
 but only after both `lineCheck` and the available `lineHash` validate it.
 A stale or unavailable row is never decorated as the old indexed layout.

@@ -720,7 +720,13 @@ impl CrossLineQuery {
         if words.len() < 2 || gaps.len() + 1 != words.len() {
             return Ok(None);
         }
-        let edge = schema.get_field(LINE_EDGE_FIELD)?;
+        let edge = schema.get_field(
+            if schema.get_field_entry(text).name() == crate::bold_text::TEXT_FIELD {
+                crate::bold_text::EDGE_FIELD
+            } else {
+                LINE_EDGE_FIELD
+            },
+        )?;
         let mut compiled = Vec::with_capacity(words.len());
         for word in words {
             match CompiledWord::new(word, text, edge).map_err(anyhow::Error::msg)? {

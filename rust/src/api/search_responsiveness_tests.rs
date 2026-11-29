@@ -79,6 +79,7 @@ fn exact(
         false,
         grouping,
         request,
+        None,
     )
 }
 
@@ -171,6 +172,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 false,
                 None,
                 Some(7),
+                None,
             )
             .err()
             .unwrap(),
@@ -186,6 +188,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 false,
                 None,
                 Some(7),
+                None,
             )
             .err()
             .unwrap(),
@@ -201,6 +204,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 false,
                 None,
                 Some(7),
+                None,
             )
             .err()
             .unwrap(),
@@ -257,6 +261,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 None,
                 None,
                 Some(7),
+                None,
             )
             .err()
             .unwrap(),
@@ -285,6 +290,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 None,
                 None,
                 Some(7),
+                None,
             )
             .err()
             .unwrap(),
@@ -297,11 +303,12 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 HashMap::new(),
                 None,
                 Some(7),
+                None,
             )
             .err()
             .unwrap(),
         engine
-            .generate_index_fuzzy_highlight_pattern("שלום".into(), 1, Some(7))
+            .generate_index_fuzzy_highlight_pattern("שלום".into(), 1, Some(7), None)
             .err()
             .unwrap(),
     ];
@@ -404,6 +411,7 @@ fn streamed_small_and_large_chunks_keep_the_paged_results_and_highlights() {
                 false,
                 false,
                 grouping,
+                None,
                 None,
             )
             .unwrap();
@@ -598,7 +606,7 @@ fn user_regex_queries_cancel_after_term_materialization_and_before_collection() 
         let searcher = engine.index_reader.searcher();
         let regex = SearchEngine::user_regex(raw).unwrap();
         let (query, _, _) = engine
-            .user_regex_term_query(&searcher, &regex, &[], &token.flag)
+            .user_regex_term_query(&searcher, &regex, &[], &token.flag, false)
             .unwrap();
         token.cancel();
         assert!(searcher.search(query.as_ref(), &Count).is_err());
@@ -636,6 +644,7 @@ fn user_regex_streams_stop_after_callback_cancellation_even_when_cached_or_empty
                 10,
                 &warm,
                 &mut |_| true,
+                false,
             )
             .unwrap();
         for limit in [0, 100] {
@@ -663,6 +672,7 @@ fn user_regex_streams_stop_after_callback_cancellation_even_when_cached_or_empty
                         events.push(event);
                         true
                     },
+                    false,
                 )
                 .unwrap();
             let final_event = events.last().unwrap();

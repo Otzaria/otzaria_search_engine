@@ -69,6 +69,7 @@ fn assert_search_hit_highlights(
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     let pattern = engine
@@ -78,6 +79,7 @@ fn assert_search_hit_highlights(
             HashMap::new(),
             alternatives,
             options,
+            None,
             None,
             None,
         )
@@ -183,6 +185,7 @@ fn hybrid_alternatives_and_quoted_nikud_forms_keep_offsets() {
             options("רמבם", 1, &["קידומות", "שגיאות כתיב", "כתיב מלא/חסר"]),
             None,
             None,
+            None,
         )
         .unwrap()
         .unwrap();
@@ -213,6 +216,7 @@ fn typo_without_morphology_keeps_token_boundaries() {
             HashMap::new(),
             HashMap::new(),
             options("קונטרסים", 0, &["שגיאות כתיב", "כתיב מלא/חסר"]),
+            None,
             None,
             None,
         )
@@ -254,6 +258,7 @@ fn hybrid_large_dictionary_compiles_and_scans_with_bounded_pattern() {
                 0,
                 &["קידומות", "סיומות", "שגיאות כתיב", "כתיב מלא/חסר"],
             ),
+            None,
             None,
             None,
         )

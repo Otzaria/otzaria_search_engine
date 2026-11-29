@@ -39,7 +39,7 @@ fn reads_an_index_built_by_the_unmodified_canonical_7_0_1_engine() {
     let compatibility = check_index_compatibility(directory.path().to_string_lossy().into_owned());
     assert!(compatibility.compatible);
     assert_eq!(compatibility.found_schema_version, Some(10));
-    assert_eq!(compatibility.required_schema_version, 11);
+    assert_eq!(compatibility.required_schema_version, 12);
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/canonical-7.0.1/expected.json")).unwrap();
     let reader = SearchEngine::open_read_only(directory.path().to_str().unwrap()).unwrap();
@@ -94,6 +94,7 @@ fn dropping_the_reader_allows_a_directory_replacement_and_reopen() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
         )
