@@ -1433,7 +1433,7 @@ dependencies = [
 [[package]]
 name = "otzaria-semantic-search"
 version = "0.1.0"
-source = "git+https://github.com/Otzaria/otzaria-semantic-search?rev=74bfa5a34c33355d75ef3be2eb09c9154b1a2b88#74bfa5a34c33355d75ef3be2eb09c9154b1a2b88"
+source = "git+https://github.com/Otzaria/otzaria-semantic-search?rev=e7d6549642f73a32f81023ecac897f79674b001e#e7d6549642f73a32f81023ecac897f79674b001e"
 dependencies = [
  "crc32fast",
  "libloading",
