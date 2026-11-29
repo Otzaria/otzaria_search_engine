@@ -2707,6 +2707,7 @@ struct SemanticRequest<'a> {
     fuzzy_max_distance: u8,
     retrieval_mode: SemanticRetrievalMode,
     grouping: Option<SemanticGroupingMode>,
+    order: ResultsOrder,
     match_nikud: bool,
     match_taamim: bool,
     ranking: &'a RankingProfile,
@@ -2735,11 +2736,12 @@ impl SemanticRequest<'_> {
             query: self.query.to_string(),
             facets,
             options: format!(
-                "{:?} {} {:?} {:?} {} {} {:?} page_size={}",
+                "{:?} {} {:?} {:?} {:?} {} {} {:?} page_size={}",
                 self.lexical_mode,
                 self.fuzzy_max_distance,
                 self.retrieval_mode,
                 self.grouping,
+                self.order,
                 self.match_nikud,
                 self.match_taamim,
                 self.ranking,
@@ -3336,6 +3338,7 @@ impl WordMatch {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultsOrder {
     Catalogue,
     Relevance,
@@ -8757,7 +8760,7 @@ impl SearchEngine {
     /// application with nothing to cancel passes a fresh token, which changes nothing.
     #[cfg(feature = "flutter-bridge")]
     #[doc(hidden)]
-    #[frb(name = "searchSemantic")]
+    #[frb(ignore)]
     #[allow(clippy::too_many_arguments)]
     pub fn search_semantic_with_pagination_session(
         &self,
@@ -8792,6 +8795,7 @@ impl SearchEngine {
             ranking,
             votes.as_deref().unwrap_or_default(),
             pagination_session_id,
+            ResultsOrder::Relevance,
             cancellation,
         )
     }
@@ -8877,6 +8881,54 @@ impl SearchEngine {
             ranking,
             votes,
             None,
+            ResultsOrder::Relevance,
+            cancellation,
+        )
+    }
+
+    /// Semantic paging with an explicit display order. `None` retains relevance ordering.
+    /// Catalogue/generation collect the entire bounded candidate session before the first
+    /// page is shown, then order its representatives by the same book-order table as lexical
+    /// search. This does not turn semantic candidates into all matches in the corpus:
+    /// `counts_are_exact` stays false and a reached candidate cap is reported explicitly.
+    /// Unmapped books follow mapped books; generation ties use catalogue order, then line.
+    /// A changed order mapping or marks restart an ordered continuation rather than moving
+    /// already displayed results. Relevance sessions retain their incremental vote behavior.
+    #[frb(name = "searchSemantic")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_semantic_ordered(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: Option<Vec<SemanticVote>>,
+        pagination_session_id: Option<String>,
+        order: Option<ResultsOrder>,
+        cancellation: &SemanticCancellationToken,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        self.search_semantic_in_session(
+            query,
+            facets,
+            limit,
+            offset,
+            lexical_mode,
+            fuzzy_max_distance,
+            retrieval_mode,
+            grouping,
+            match_nikud,
+            match_taamim,
+            ranking,
+            votes.as_deref().unwrap_or_default(),
+            pagination_session_id,
+            order.unwrap_or(ResultsOrder::Relevance),
             cancellation,
         )
     }
@@ -8898,6 +8950,7 @@ impl SearchEngine {
         ranking: Option<SemanticRankingOptions>,
         votes: &[SemanticVote],
         pagination_session_id: Option<String>,
+        order: ResultsOrder,
         cancellation: &SemanticCancellationToken,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         #[cfg(not(feature = "semantic-integration"))]
@@ -8931,6 +8984,7 @@ impl SearchEngine {
                     fuzzy_max_distance,
                     retrieval_mode,
                     grouping,
+                    &order,
                     match_nikud,
                     match_taamim,
                     SemanticError::new(
@@ -8948,13 +9002,27 @@ impl SearchEngine {
                 fuzzy_max_distance,
                 retrieval_mode,
                 grouping,
+                order,
                 match_nikud,
                 match_taamim,
                 ranking: &ranking,
             };
 
             let searcher = self.index_reader.searcher();
-            let key = request.session_key(
+            let order_kind = match order {
+                ResultsOrder::Relevance => None,
+                ResultsOrder::Catalogue => Some(OrderKind::Catalogue),
+                ResultsOrder::Generation => Some(OrderKind::Generation),
+            };
+            // Sample the mapping once. A concurrent change is observed by the next request,
+            // whose different epoch starts a fresh session instead of mixing two orders.
+            let ordering = order_kind
+                .map(|kind| {
+                    self.order_tables()
+                        .map(|(epoch, tables)| (kind, epoch, tables))
+                })
+                .transpose()?;
+            let mut key = request.session_key(
                 &searcher,
                 open.coordinator
                     .vector_set_info()
@@ -8979,6 +9047,12 @@ impl SearchEngine {
                     })
                     .collect()
             };
+            if let Some((_, epoch, _)) = &ordering {
+                // A vote can change which candidates belong to the complete ordered set.
+                // Its next page must therefore restart, rather than append an earlier book.
+                key.options
+                    .push_str(&format!(" order_epoch={epoch} votes={votes:?}"));
+            }
             // A search whose semantic half failed is searched again, but its pages still page;
             // a first page with marks other than its session's is ranked by them afresh.
             let kept = self.semantic_sessions.get(&key).filter(|kept| {
@@ -9047,15 +9121,17 @@ impl SearchEngine {
                 .saturating_add(1);
             let mut window = session.window;
             let mut exhausted = session.exhausted;
+            let collect_all = ordering.is_some();
+            let order_entries = collect_all && window == 0;
             let mut additions = if replace_unshown {
                 session.replace_unshown()
-            } else if session.len() < wanted && !exhausted {
+            } else if (collect_all || session.len() < wanted) && !exhausted {
                 session.reopen()
             } else {
                 Additions::default()
             };
             let mut expanded: Option<Expanded> = None;
-            while revote || (session.len_with(&additions) < wanted && !exhausted) {
+            while revote || ((collect_all || session.len_with(&additions) < wanted) && !exhausted) {
                 // Try the already fused depth first after a vote. A wider window is useful
                 // only when the updated ranking cannot fill the requested page at that depth.
                 let requested_window = if revote {
@@ -9066,7 +9142,10 @@ impl SearchEngine {
                         .saturating_add(1)
                         .max(u64::from(window).saturating_mul(2))
                 };
-                if replace_unshown && !revote {
+                if collect_all || (replace_unshown && !revote) {
+                    // No ordered page is shown before collection finishes. Keep one coherent
+                    // final fusion window, including its representatives and scores, rather
+                    // than carrying preliminary rankings from smaller windows into it.
                     additions = session.replace_unshown();
                 }
                 revote = false;
@@ -9083,14 +9162,18 @@ impl SearchEngine {
                     query_vector.as_deref(),
                     cancel,
                 )?;
-                exhausted = step.exhausted;
+                let at_cap = window >= MAX_SEMANTIC_CANDIDATE_WINDOW;
+                let needs_wider_window = !step.exhausted;
+                exhausted = step.exhausted || at_cap;
                 expanded = Some(match expanded.take() {
                     Some(earlier) => earlier.followed_by(step),
                     None => step,
                 });
-                if capped {
+                if capped || (at_cap && needs_wider_window) {
                     let expanded = expanded.as_mut().expect("just set");
-                    expanded.capped_request = Some(requested_window);
+                    // An exact-MAX request is also incomplete when the collectors have not
+                    // exhausted their candidates. The next required depth exceeds the cap.
+                    expanded.capped_request = Some(requested_window.max(u64::from(window) + 1));
                 }
             }
             search_cancellation::look(cancel, SearchCheckpoint::Painting)?;
@@ -9100,6 +9183,16 @@ impl SearchEngine {
                 .map_or_else(SemanticTimings::default, |expanded| expanded.timings);
 
             session.commit(additions);
+            if order_entries {
+                let (kind, _, tables) = ordering.as_ref().expect("an ordered session");
+                session.order_before_showing(|first, second| {
+                    tables
+                        .key(*kind, first.item.id)
+                        .cmp(&tables.key(*kind, second.item.id))
+                        .then_with(|| first.item.file_path.cmp(&second.item.file_path))
+                        .then_with(|| first.item.id.cmp(&second.item.id))
+                });
+            }
             session.window = window;
             session.exhausted = exhausted;
             session.state.votes = votes;
@@ -9359,6 +9452,7 @@ impl SearchEngine {
                 fuzzy_max_distance,
                 retrieval_mode,
                 grouping,
+                &order,
                 match_nikud,
                 match_taamim,
                 SemanticError::new(
@@ -9900,8 +9994,8 @@ impl SearchEngine {
         search_cancellation::look(cancel, SearchCheckpoint::Hydration)?;
         let hydrate_started = Instant::now();
         let fused = result.group_count.unwrap_or(result.total_count);
-        let exhausted = (lexical_done && semantic_done && fused <= window)
-            || window >= MAX_SEMANTIC_CANDIDATE_WINDOW;
+        // Natural exhaustion, distinct from the hard cap imposed by the caller.
+        let exhausted = lexical_done && semantic_done && fused <= window;
 
         // Where each line a vector set's hit was resolved to is, by (book, id); empty for a
         // session built on this device, whose lines are hydrated by book and id.
@@ -10206,6 +10300,7 @@ impl SearchEngine {
         fuzzy_max_distance: u8,
         requested_mode: SemanticRetrievalMode,
         grouping: Option<SemanticGroupingMode>,
+        order: &ResultsOrder,
         match_nikud: bool,
         match_taamim: bool,
         why: SemanticError,
@@ -10261,6 +10356,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 grouping,
+                order,
             )?,
             SemanticLexicalMode::Fuzzy => self.search_and_count_smart_fuzzy(
                 query,
@@ -10271,6 +10367,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 grouping,
+                order,
             )?,
         };
         let hl = HighlightConfig::default();
@@ -13142,6 +13239,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
+        order: &ResultsOrder,
     ) -> Result<SearchPageResult> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (q, truncated) = self.build_smart_exact_query(query, facets, &voc, true)?;
@@ -13151,7 +13249,7 @@ impl SearchEngine {
             self.search_text_field(&voc)?,
             limit,
             offset,
-            &ResultsOrder::Relevance,
+            order,
             &HighlightConfig::default(),
             truncated,
             grouping.as_ref(),
@@ -16931,6 +17029,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
+        order: &ResultsOrder,
     ) -> Result<SearchPageResult> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
@@ -16941,7 +17040,7 @@ impl SearchEngine {
             self.search_text_field(&voc)?,
             limit,
             offset,
-            &ResultsOrder::Relevance,
+            order,
             &HighlightConfig::default(),
             truncated,
             grouping.as_ref(),
