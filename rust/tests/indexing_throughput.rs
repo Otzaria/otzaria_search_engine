@@ -1,4 +1,5 @@
-//! Opt-in public-API indexing benchmark, also compilable unchanged on the pre-PR base.
+//! Opt-in public-API indexing benchmark. The comparison tool adapts only the
+//! marked default-scope argument for a base predating the bold-only API.
 
 use search_engine::api::library_indexing::{
     IndexingCancellationToken, LibraryBookInput, LibraryBookSource, LibraryBookStatus,
@@ -175,6 +176,7 @@ fn measure_search_during_indexing() {
                 false,
                 None,
                 None,
+                None, // measurement adapter: optional bold-only scope
             )
             .unwrap()
             .into_iter()

@@ -1254,6 +1254,50 @@ impl LinePlan {
         out
     }
 
+    /// Search each source-emphasized span with the complete line as assertion context.
+    /// Bounding the regex input, rather than filtering its first greedy match, allows a
+    /// later emphasized occurrence without inventing anchors at an emphasis boundary.
+    fn find_in_source_ranges(
+        &self,
+        text: &str,
+        allowed: &[std::ops::Range<u32>],
+        split_lines: bool,
+    ) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        let mut offset = 0u32;
+        let mut view = LineView::default();
+        let mut consume = |line: &str| {
+            view.fill(line, true);
+            let line_end = offset + line.encode_utf16().count() as u32;
+            let ranges: Vec<_> = allowed
+                .iter()
+                .filter(|range| range.start < line_end && offset < range.end)
+                .filter_map(|range| {
+                    let start = range.start.max(offset) - offset;
+                    let end = range.end.min(line_end) - offset;
+                    let start = view.starts.partition_point(|value| *value < start);
+                    let end = view.ends.partition_point(|value| *value <= end);
+                    (start < end).then_some(start..end)
+                })
+                .collect();
+            out.extend(
+                self.find_in_scope(&view.text, Some(&ranges))
+                    .iter()
+                    .map(|range| {
+                        let (start, end) = view.source_range(range);
+                        (offset + start, offset + end)
+                    }),
+            );
+            offset = line_end + 1;
+        };
+        if split_lines {
+            text.split('\n').for_each(consume);
+        } else {
+            consume(text);
+        }
+        out
+    }
+
     pub(crate) fn is_match(&self, view: &str) -> bool {
         Self::windows(self.edges(view)).any(|w| {
             let part = &view[w];
@@ -1263,23 +1307,56 @@ impl LinePlan {
 
     /// Byte ranges of the non-empty matches in `view`, without overlaps.
     pub(crate) fn find(&self, view: &str) -> Vec<std::ops::Range<usize>> {
+        self.find_in_scope(view, None)
+    }
+
+    fn find_window(
+        &self,
+        view: &str,
+        window: std::ops::Range<usize>,
+        allowed: Option<&[std::ops::Range<usize>]>,
+    ) -> Vec<std::ops::Range<usize>> {
+        let part = &view[window.clone()];
+        let collect = |span| {
+            self.regex
+                .find_iter(Input::new(part).span(span))
+                .filter(|m| !m.is_empty())
+                .map(|m| window.start + m.start()..window.start + m.end())
+                .collect::<Vec<_>>()
+        };
+        match allowed {
+            None => collect(0..part.len()),
+            Some(ranges) => ranges
+                .iter()
+                .flat_map(|range| {
+                    let start = range.start.max(window.start);
+                    let end = range.end.min(window.end);
+                    if start < end {
+                        collect(start - window.start..end - window.start)
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    fn find_in_scope(
+        &self,
+        view: &str,
+        allowed: Option<&[std::ops::Range<usize>]>,
+    ) -> Vec<std::ops::Range<usize>> {
         let edges = self.edges(view);
         if edges[0] == edges[1] && edges[2] == edges[3] {
-            return self
-                .regex
-                .find_iter(view)
-                .filter(|m| !m.is_empty())
-                .map(|m| m.range())
-                .collect();
+            return self.find_window(view, 0..view.len(), allowed);
         }
         // Retain each match's window so each anchor can be tested independently, without
         // changing the text available to a consuming alternative such as `אלהים\W?`.
         let mut found: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> = Self::windows(edges)
             .flat_map(|w| {
-                self.regex
-                    .find_iter(&view[w.clone()])
-                    .filter(|m| !m.is_empty())
-                    .map(move |m| (w.start + m.start()..w.start + m.end(), w.clone()))
+                self.find_window(view, w.clone(), allowed)
+                    .into_iter()
+                    .map(move |range| (range, w.clone()))
             })
             .collect();
         {
@@ -1289,19 +1366,23 @@ impl LinePlan {
                     if (start && self.requires_start) || (!start && self.requires_end) {
                         return true;
                     }
+                    let end = allowed.map_or(w.end, |ranges| {
+                        let at = ranges.partition_point(|range| range.end <= r.start);
+                        ranges.get(at).map_or(w.end, |range| range.end.min(w.end))
+                    });
                     // The extra context at an enumerator boundary is punctuation or whitespace,
                     // just like the sentinel: Unicode word assertions keep their original value.
                     // The span prohibits consuming outside the original window; only one absolute
                     // anchor is disabled, and the opposite edge retains its original context.
                     let m = if start {
                         self.regex
-                            .find(Input::new(&padded[..w.end + 1]).span(r.start + 1..w.end + 1))
+                            .find(Input::new(&padded[..w.end + 1]).span(r.start + 1..end + 1))
                             .map(|m| m.start() - 1..m.end() - 1)
                     } else {
                         self.regex
                             .find(
                                 Input::new(&padded[w.start + 1..])
-                                    .span(r.start - w.start..w.end - w.start),
+                                    .span(r.start - w.start..end - w.start),
                             )
                             .map(|m| w.start + m.start()..w.start + m.end())
                     };
@@ -1530,6 +1611,47 @@ impl DisplayMatcher {
             }
         }
     }
+
+    pub(crate) fn find_in_bold(&self, data: &str) -> Vec<Match> {
+        self.find_in_ranges(data, &crate::bold_text::source_utf16_ranges(data))
+    }
+
+    pub(crate) fn find_in_ranges(
+        &self,
+        data: &str,
+        ranges: &[std::ops::Range<usize>],
+    ) -> Vec<Match> {
+        match self {
+            DisplayMatcher::Terms(matcher) => {
+                matcher.find_matches_in_ranges(data, &[], Some(ranges))
+            }
+            DisplayMatcher::Line(plan) => {
+                let allowed: Option<Vec<_>> = ranges
+                    .iter()
+                    .map(|range| {
+                        Some(u32::try_from(range.start).ok()?..u32::try_from(range.end).ok()?)
+                    })
+                    .collect();
+                let Some(allowed) = allowed else {
+                    return Vec::new();
+                };
+                plan.find_in_source_ranges(data, &allowed, false)
+                    .into_iter()
+                    .map(|(start, end)| {
+                        let (start, end) = (start as usize, end as usize);
+                        Match {
+                            start,
+                            end,
+                            word_ranges: vec![Range {
+                                start: 0,
+                                end: end - start,
+                            }],
+                        }
+                    })
+                    .collect()
+            }
+        }
+    }
 }
 
 // ── Line search ────────────────────────────────────────────────────────────────
@@ -1548,11 +1670,41 @@ pub(crate) struct LineSearch<'a> {
     /// The catalogue order hits are reported and kept in, and its epoch for the cache.
     pub(crate) order: Arc<OrderTables>,
     pub(crate) order_epoch: u64,
+    pub(crate) bold_only: bool,
 }
 
 impl LineSearch<'_> {
     fn catalogue_key(&self, id: u64) -> u64 {
         self.order.key(OrderKind::Catalogue, id)
+    }
+
+    fn match_ranges(
+        &self,
+        plan: &LinePlan,
+        document: &TantivyDocument,
+        text: &str,
+    ) -> Vec<(u32, u32)> {
+        if self.bold_only {
+            let allowed = crate::bold_text::BoldSpans::from_document(self.schema, document)
+                .utf16_ranges(text);
+            plan.find_in_source_ranges(text, &allowed, true)
+        } else {
+            plan.find_lines(text)
+        }
+    }
+
+    fn matches(
+        &self,
+        plan: &LinePlan,
+        view: &mut LineView,
+        document: &TantivyDocument,
+        text: &str,
+    ) -> bool {
+        if self.bold_only {
+            !self.match_ranges(plan, document, text).is_empty()
+        } else {
+            plan.matches_lines(view, text)
+        }
     }
 }
 
@@ -1593,6 +1745,7 @@ struct LineCacheKey {
     facets: Vec<String>,
     pattern: String,
     max_hits: usize,
+    bold_only: bool,
 }
 
 impl LineCacheKey {
@@ -1603,6 +1756,7 @@ impl LineCacheKey {
             && self.sources == other.sources
             && self.pattern == other.pattern
             && self.max_hits == other.max_hits
+            && self.bold_only == other.bold_only
     }
 }
 
@@ -1687,6 +1841,7 @@ pub(crate) fn run_line_search(
         facets,
         pattern: regex.pattern.clone(),
         max_hits: ctx.max_hits,
+        bold_only: ctx.bold_only,
     };
     let scan = LINE_SCANS
         .lock()
@@ -2337,7 +2492,7 @@ fn verify_candidates(
                 state.unavailable = true;
                 continue;
             }
-            if plan.matches_lines(&mut view, &text.text) {
+            if ctx.matches(plan, &mut view, document, &text.text) {
                 let book = str_field(document, file_path_f);
                 hits.push((book, LineHit { id, address }));
             }
@@ -2605,7 +2760,9 @@ fn scan_batch(
                 } else {
                     None
                 };
-                let fetched = match source_of(book) {
+                // בסינון עיצוב קוראים גם את גבולות המקור שנשמרו באינדקס.
+                // מסלול הקריאה באצוות נשאר מוגבל בזיכרון ומכבד ביטול.
+                let fetched = match (!ctx.bold_only).then(|| source_of(book)).flatten() {
                     Some((source, book_id)) => {
                         let session = sessions.iter().find(|(s, _)| *s == source).map(|(_, s)| s);
                         let started = std::time::Instant::now();
@@ -2764,13 +2921,16 @@ fn scan_stored_book(
                 .map(|&(_, address)| Ok((address, loader.load(address)?)))
                 .collect::<anyhow::Result<Vec<_>>>()?;
             let mut view = LineView::default();
-            for (&(id, address), text) in batch.iter().zip(indexed_texts(ctx.searcher, &documents)?)
+            for ((&(id, address), (_, document)), text) in batch
+                .iter()
+                .zip(&documents)
+                .zip(indexed_texts(ctx.searcher, &documents)?)
             {
                 if text.status == TextStatus::Unavailable {
                     scan.unavailable = true;
                     continue;
                 }
-                if plan.matches_lines(&mut view, &text.text) {
+                if ctx.matches(plan, &mut view, document, &text.text) {
                     scan.hits.push(LineHit { id, address });
                 }
             }
@@ -2825,7 +2985,11 @@ fn hydrate(
     let texts = indexed_texts(ctx.searcher, &documents)?;
     let mut out = Vec::with_capacity(hits.len());
     for ((hit, (_, document)), text) in hits.iter().zip(&documents).zip(texts) {
-        let ranges = plan.find_lines(&text.text);
+        let ranges = if ctx.bold_only && text.status != TextStatus::Ok {
+            Vec::new()
+        } else {
+            ctx.match_ranges(plan, document, &text.text)
+        };
         let is_pdf = document
             .get_first(is_pdf_f)
             .and_then(|v| v.as_bool())

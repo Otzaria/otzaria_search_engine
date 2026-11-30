@@ -86,6 +86,7 @@ fn any_order_search(engine: &SearchEngine) -> Result<Vec<SearchResult>> {
         None,
         Some(true),
         None,
+        None,
     )
 }
 
@@ -129,6 +130,7 @@ fn search_while_primer_owns_term_work(threads: usize) {
                     HashMap::new(),
                     HashMap::new(),
                     Some(true),
+                    None,
                     None,
                 )
             });

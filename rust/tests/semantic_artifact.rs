@@ -145,11 +145,15 @@ fn index_without_column(dir: &Path) {
             .unwrap();
     let schema: tantivy::schema::Schema = serde_json::from_value(meta["schema"].clone()).unwrap();
     tantivy::Index::create_in_dir(dir, schema).unwrap();
+    let index_metadata: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(probe.path().join("otzaria_index_meta.json")).unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         dir.join("otzaria_index_meta.json"),
         serde_json::json!({
             "format": "otzaria-search-index",
-            "schema_version": 11,
+            "schema_version": index_metadata["schema_version"],
             "engine_version": "0.9.0",
             "tantivy_version": "0.26.2",
             "created_at_unix_seconds": 0
@@ -2581,7 +2585,7 @@ fn a_release_that_requires_schema_5_serves_an_index_without_the_column() {
         &std::fs::read_to_string(library.index.join("otzaria_index_meta.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(metadata["schema_version"], 11);
+    assert_eq!(metadata["schema_version"], 12);
     assert!(
         metadata.get("chunk_key_version").is_none(),
         "the index stayed without a recipe for its column"
