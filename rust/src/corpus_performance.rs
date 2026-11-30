@@ -276,14 +276,24 @@ fn strategy_sample(
         let tokens = engine.index_token_texts(case.query).unwrap();
         let phrases = engine.quoted_phrase_token_groups(case.query).unwrap();
         let query = engine
-            .build_fuzzy_search_query(&tokens, &phrases, &[], 1, case.relevance, text_f)
+            .build_fuzzy_search_query(
+                &tokens,
+                &phrases,
+                &[],
+                1,
+                case.relevance,
+                text_f,
+                &std::sync::Arc::default(),
+            )
             .unwrap();
         let plan = engine
             .fuzzy_highlight_plan(&searcher, &tokens, &phrases, 1, text_f)
             .unwrap();
         (query, plan)
     } else {
-        let (query, _) = engine.build_exact_query(case.query, &[], &voc).unwrap();
+        let (query, _) = engine
+            .build_exact_query(case.query, &[], &voc, &std::sync::Arc::default())
+            .unwrap();
         let plan = engine
             .exact_highlight_plan(&searcher, case.query, &voc)
             .unwrap();

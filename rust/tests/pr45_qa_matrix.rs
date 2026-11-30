@@ -70,6 +70,7 @@ fn assert_search_hit_highlights(
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     let pattern = engine

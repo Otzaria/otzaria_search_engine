@@ -348,6 +348,7 @@ fn ranking(engine: &SearchEngine, query: &str) -> Vec<(u64, f32)> {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(response.executed_mode, SemanticExecutedMode::SemanticOnly);

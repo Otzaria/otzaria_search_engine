@@ -52,6 +52,7 @@ fn exact_ordered(e: &SearchEngine, query: &str, order: ResultsOrder) -> Vec<Sear
         None,
         None,
         None,
+        None,
     )
     .unwrap()
 }
@@ -92,6 +93,7 @@ fn advanced_with(
         None,
         None,
         None,
+        None,
     )
     .unwrap()
 }
@@ -113,6 +115,7 @@ fn count_advanced(e: &SearchEngine, query: &str, distance: u32) -> u32 {
         false,
         SearchScope::WordDistance,
         SearchScope::WordDistance,
+        None,
         None,
         None,
         None,
@@ -202,6 +205,7 @@ fn a_phrase_continues_onto_the_next_line() {
             vec![],
             false,
             false,
+            None,
             None,
             None,
         )
@@ -312,12 +316,12 @@ fn a_hit_in_line_and_across_the_break_counts_once() {
     // Line 0 holds the phrase in line and across the break; it is one hit, shown in line.
     assert_eq!(hits(&results), [(0, false)]);
     assert_eq!(
-        e.count_exact("אמר רבי".into(), vec![], false, false, None, None,)
+        e.count_exact("אמר רבי".into(), vec![], false, false, None, None, None)
             .unwrap(),
         1
     );
     let by_book = e
-        .count_by_book_exact("אמר רבי".into(), vec![], false, false, None, None)
+        .count_by_book_exact("אמר רבי".into(), vec![], false, false, None, None, None)
         .unwrap();
     assert_eq!(by_book.values().sum::<u32>(), 1);
     let page = e
@@ -329,6 +333,7 @@ fn a_hit_in_line_and_across_the_break_counts_once() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -345,6 +350,7 @@ fn a_hit_in_line_and_across_the_break_counts_once() {
             false,
             false,
             Some(ResultGrouping::SameSection),
+            None,
             None,
             None,
         )
@@ -413,6 +419,7 @@ fn any_order_stays_within_one_line() {
             Some(true),
             None,
             None,
+            None,
         )
         .unwrap()
     };
@@ -463,6 +470,7 @@ fn vocalized_searches_stay_inside_their_line() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
             None,
             None,
             None,
@@ -601,7 +609,7 @@ fn either_paired_reading_can_end_a_cross_line_phrase_part() {
             assert!(results[0].text.contains("היצא"), "{}", results[0].text);
             assert!(results[0].text.contains("אתך"), "{}", results[0].text);
             assert_eq!(
-                e.count_exact(query, vec![], false, false, None, None,)
+                e.count_exact(query, vec![], false, false, None, None, None)
                     .unwrap(),
                 1,
                 "{left}"
@@ -627,7 +635,7 @@ fn either_paired_reading_can_start_a_cross_line_phrase_part() {
             assert!(results[0].text.contains("הוצא"), "{}", results[0].text);
             assert!(results[0].text.contains("היצא"), "{}", results[0].text);
             assert_eq!(
-                e.count_exact(query, vec![], false, false, None, None,)
+                e.count_exact(query, vec![], false, false, None, None, None)
                     .unwrap(),
                 1
             );
@@ -836,6 +844,7 @@ fn real_library_cross_line_cost() {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap()
                 .results
@@ -860,6 +869,7 @@ fn real_library_cross_line_cost() {
                     false,
                     SearchScope::WordDistance,
                     SearchScope::WordDistance,
+                    None,
                     None,
                     None,
                     None,
@@ -1039,7 +1049,13 @@ fn seam_builders_preserve_facet_dimensions_and_exact_filtering() {
     ] {
         let facets: Vec<String> = facets.into_iter().map(str::to_string).collect();
         for (distance, expected) in [(None, exact), (Some(2), gapped)] {
-            let query = e.filtered_phrase_query_for_tests("אחת שתים", distance, true, &facets);
+            let query = e.filtered_phrase_query_for_tests(
+                "אחת שתים",
+                distance,
+                true,
+                &facets,
+                &std::sync::Arc::default(),
+            );
             assert_eq!(
                 e.searcher_for_tests()
                     .search(query.as_ref(), &Count)
@@ -1069,7 +1085,13 @@ fn selected_book_cross_line_cost() {
     e.commit().unwrap();
     let facets = vec!["/selected".to_string()];
     for cross_line in [false, true] {
-        let query = e.filtered_phrase_query_for_tests("אחת שתים", Some(2), cross_line, &facets);
+        let query = e.filtered_phrase_query_for_tests(
+            "אחת שתים",
+            Some(2),
+            cross_line,
+            &facets,
+            &std::sync::Arc::default(),
+        );
         let searcher = e.searcher_for_tests();
         let mut best = f64::MAX;
         for _ in 0..10 {
@@ -1092,7 +1114,13 @@ fn broad_selection_rare_continuation_cost() {
     add_filtered_book(&mut e, 0, "/broad/book", &text, &[]);
     e.commit().unwrap();
     for facets in [vec![], vec!["/broad".to_string()]] {
-        let query = e.filtered_phrase_query_for_tests("אחת שתים", Some(2), true, &facets);
+        let query = e.filtered_phrase_query_for_tests(
+            "אחת שתים",
+            Some(2),
+            true,
+            &facets,
+            &std::sync::Arc::default(),
+        );
         let searcher = e.searcher_for_tests();
         let mut best = f64::MAX;
         for _ in 0..10 {

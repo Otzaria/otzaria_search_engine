@@ -314,6 +314,7 @@ fn events(
                 true
             },
             false,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     out
@@ -336,6 +337,7 @@ fn count(engine: &SearchEngine, raw: &str, facets: &[&str]) -> u32 {
             raw.to_string(),
             facets.iter().map(|f| f.to_string()).collect(),
             &UserRegexCancellationToken::new(),
+            None,
             None,
         )
         .unwrap()
@@ -395,6 +397,7 @@ fn term_patterns_sort_by_generation() {
                 true
             },
             false,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     assert_eq!(last(&out).total_count, Some(4));
@@ -502,6 +505,7 @@ fn found_lines(
             raw.to_string(),
             facets.iter().map(|f| f.to_string()).collect(),
             &UserRegexCancellationToken::new(),
+            None,
             None,
         )
         .unwrap()
@@ -611,6 +615,7 @@ fn a_line_pattern_finds_words_glued_by_quotes_and_numerals() {
             Vec::new(),
             "/תנך".to_string(),
             &UserRegexCancellationToken::new(),
+            None,
             None,
         )
         .unwrap();
@@ -738,6 +743,7 @@ fn line_candidates_never_drop_a_verified_line() {
         let (order_epoch, order) = engine.order_tables_for_tests();
         let ctx = LineSearch {
             bold_only: false,
+            ranges: std::sync::Arc::default(),
             searcher: &searcher,
             schema: searcher.schema(),
             scope: None,
@@ -780,6 +786,7 @@ fn a_cross_space_pattern_without_fixed_words_reads_the_books_in_scope() {
             Vec::new(),
             &UserRegexCancellationToken::new(),
             None,
+            None,
         )
         .unwrap();
     assert_eq!(by_book.counts.get("a.txt"), Some(&4));
@@ -789,6 +796,7 @@ fn a_cross_space_pattern_without_fixed_words_reads_the_books_in_scope() {
             Vec::new(),
             "/תנך".to_string(),
             &UserRegexCancellationToken::new(),
+            None,
             None,
         )
         .unwrap();
@@ -814,6 +822,7 @@ fn hits_beyond_the_cap_truncate_the_search() {
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
         bold_only: false,
+        ranges: std::sync::Arc::default(),
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,
@@ -854,7 +863,7 @@ fn a_cancelled_search_stops_and_says_so() {
     token.cancel();
     assert!(token.is_cancelled());
     let err = engine
-        .count_user_regex(pattern.to_string(), Vec::new(), &token, None)
+        .count_user_regex(pattern.to_string(), Vec::new(), &token, None, None)
         .err()
         .expect("a cancelled count fails");
     assert!(err.to_string().contains(CANCELLED));
@@ -879,6 +888,7 @@ fn a_cancelled_search_stops_and_says_so() {
                 true
             },
             false,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     let end = last(&out);
@@ -932,6 +942,7 @@ fn a_cancelled_line_search_resumes_where_it_stopped() {
                     true
                 },
                 false,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         let stopped = last(&first);
@@ -1001,6 +1012,7 @@ fn a_concurrent_call_waits_for_the_running_scan() {
                         true
                     },
                     false,
+                    &std::sync::Arc::default(),
                 )
                 .unwrap();
             out
@@ -1082,15 +1094,15 @@ fn every_count_fails_on_a_cancelled_token_even_when_cached() {
             let label = format!("{pattern} warm={warm}");
             if warm {
                 engine
-                    .count_user_regex(pattern.into(), vec![], &fresh(), None)
+                    .count_user_regex(pattern.into(), vec![], &fresh(), None, None)
                     .unwrap();
             }
             let failures = [
                 engine
-                    .count_user_regex(pattern.into(), vec![], &cancelled, None)
+                    .count_user_regex(pattern.into(), vec![], &cancelled, None, None)
                     .err(),
                 engine
-                    .count_by_book_user_regex(pattern.into(), vec![], &cancelled, None)
+                    .count_by_book_user_regex(pattern.into(), vec![], &cancelled, None, None)
                     .err(),
                 engine
                     .get_facet_counts_user_regex(
@@ -1098,6 +1110,7 @@ fn every_count_fails_on_a_cancelled_token_even_when_cached() {
                         vec![],
                         "/תנך".into(),
                         &cancelled,
+                        None,
                         None,
                     )
                     .err(),
@@ -1467,6 +1480,7 @@ fn real_data() {
                     true
                 },
                 false,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         let total = started.elapsed().as_secs_f64() * 1000.0;
@@ -1912,6 +1926,7 @@ fn a_commit_discards_the_partial_hits_of_a_cancelled_scan() {
                 true
             },
             false,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     let stopped = last(&first);
@@ -2140,6 +2155,7 @@ fn an_empty_required_line_clause_returns_an_empty_query() {
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
         bold_only: false,
+        ranges: std::sync::Arc::default(),
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,
@@ -2168,6 +2184,7 @@ fn benchmark_batched_line_candidates_against_individual_scans() {
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
         bold_only: false,
+        ranges: std::sync::Arc::default(),
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,

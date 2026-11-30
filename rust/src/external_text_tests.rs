@@ -564,6 +564,7 @@ fn probes() -> Vec<(String, Probe)> {
                                 grouping,
                                 None,
                                 None,
+                                None,
                             )
                             .unwrap()
                         }),
@@ -585,6 +586,7 @@ fn probes() -> Vec<(String, Probe)> {
                         ResultsOrder::Relevance,
                         false,
                         false,
+                        None,
                         None,
                         None,
                         None,
@@ -618,6 +620,7 @@ fn probes() -> Vec<(String, Probe)> {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap()
             }),
@@ -635,6 +638,7 @@ fn probes() -> Vec<(String, Probe)> {
                     ResultsOrder::Catalogue,
                     nikud,
                     taamim,
+                    None,
                     None,
                     None,
                     None,
@@ -657,6 +661,7 @@ fn probes() -> Vec<(String, Probe)> {
                     ResultsOrder::Catalogue,
                     false,
                     false,
+                    None,
                     None,
                     None,
                     None,
@@ -683,6 +688,7 @@ fn probes() -> Vec<(String, Probe)> {
                     slop,
                     100,
                     ResultsOrder::Catalogue,
+                    None,
                     None,
                     None,
                 )
@@ -810,6 +816,7 @@ fn probes() -> Vec<(String, Probe)> {
                         None,
                         None,
                         None,
+                        None,
                     )
                     .unwrap()
                 }),
@@ -884,6 +891,7 @@ fn assert_answers_like_stored(stored_index: &SearchEngine, library_index: &Searc
                     grouping,
                     None,
                     None,
+                    None,
                 )
                 .unwrap()
             };
@@ -904,6 +912,7 @@ fn assert_answers_like_stored(stored_index: &SearchEngine, library_index: &Searc
                     false,
                     false,
                     grouping,
+                    None,
                     None,
                     None,
                 )
@@ -929,6 +938,7 @@ fn assert_answers_like_stored(stored_index: &SearchEngine, library_index: &Searc
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -969,6 +979,7 @@ fn assert_answers_like_stored(stored_index: &SearchEngine, library_index: &Searc
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap()
     };
@@ -1066,6 +1077,7 @@ pub(crate) fn exact(e: &SearchEngine, word: &str) -> Vec<SearchResult> {
         ResultsOrder::Catalogue,
         false,
         false,
+        None,
         None,
         None,
         None,
@@ -2045,7 +2057,7 @@ fn a_cross_line_hit_counts_while_the_source_is_suspended() {
         assert_eq!(results[0].continues_to_next_line, continues);
         assert_eq!(
             external
-                .count_exact(query.into(), vec![], false, false, None, None,)
+                .count_exact(query.into(), vec![], false, false, None, None, None)
                 .unwrap(),
             1
         );
@@ -2537,6 +2549,7 @@ fn real_library_smoke() {
                         grouping,
                         None,
                         None,
+                        None,
                     )
                     .unwrap()
                 },
@@ -2550,6 +2563,7 @@ fn real_library_smoke() {
                         false,
                         false,
                         grouping,
+                        None,
                         None,
                         None,
                     )
@@ -2566,6 +2580,7 @@ fn real_library_smoke() {
                         false,
                         false,
                         grouping,
+                        None,
                         None,
                         None,
                     )
@@ -2898,6 +2913,7 @@ fn real_library_image_rows() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         (ms(t.elapsed()), r)
@@ -3164,6 +3180,7 @@ fn real_library_perf() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         let not_ok = r.iter().filter(|x| x.text_status != TextStatus::Ok).count();
@@ -3235,6 +3252,7 @@ fn real_library_perf() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         let b = external
@@ -3246,6 +3264,7 @@ fn real_library_perf() {
                 ResultsOrder::Catalogue,
                 false,
                 false,
+                None,
                 None,
                 None,
                 None,

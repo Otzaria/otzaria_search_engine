@@ -52,6 +52,7 @@ fn exact(engine: &SearchEngine, query: &str) -> Vec<SearchResult> {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
 }
@@ -120,6 +121,7 @@ fn note_provenance_stored_book_keeps_marker_body_and_highlight_distinct() {
                 false,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(smart_hits.len(), 1, "smart query: {query}");
@@ -141,6 +143,7 @@ fn note_provenance_stored_book_keeps_marker_body_and_highlight_distinct() {
                 ResultsOrder::Relevance,
                 false,
                 false,
+                None,
                 None,
                 None,
             )
@@ -287,6 +290,7 @@ fn note_provenance_vocalized_query_and_vocalized_display_keep_the_marks() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(matched.len(), 1);
@@ -366,6 +370,7 @@ fn note_provenance_normalized_vocalized_inputs_borrow_only_matching_html() {
                 ResultsOrder::Relevance,
                 true,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -577,7 +582,12 @@ fn note_provenance_changes_display_only_across_schema_versions() {
         assert_eq!(hits(&engines[0]), hits(&engines[1]), "{query}");
         let scores = |engine: &SearchEngine| {
             let (query, _) = engine
-                .build_exact_query(query, &[], &SearchText::new(false, false))
+                .build_exact_query(
+                    query,
+                    &[],
+                    &SearchText::new(false, false),
+                    &std::sync::Arc::default(),
+                )
                 .unwrap();
             let searcher = engine.index_reader.searcher();
             let mut scores = searcher
@@ -749,6 +759,7 @@ fn note_provenance_strict_phrase_fallback_keeps_vocalized_notes() {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -832,6 +843,7 @@ fn note_provenance_semantic_lexical_fallback_does_not_escape_note_markup() {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(response.results.len(), 1);

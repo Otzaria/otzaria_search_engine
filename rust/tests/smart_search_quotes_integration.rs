@@ -98,6 +98,7 @@ fn page(
         false,
         None,
         &SemanticCancellationToken::new(),
+        None,
     )
     .unwrap()
 }
@@ -245,6 +246,7 @@ fn vocalized_quotes_forbid_other_marks_order_gap_and_spelling() {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap();
         assert_eq!(r.lexical_total_count, 1);
@@ -341,6 +343,7 @@ fn teamim_inside_quote_are_literal_when_requested() {
             true,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(ids(&r), [1]);
@@ -381,6 +384,7 @@ fn independent_quote_highlighting_keeps_each_quote_literal_and_handles_repeated_
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(ids(&r), [1]);
@@ -412,6 +416,7 @@ fn independent_quote_highlighting_keeps_each_quote_literal_and_handles_repeated_
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(ids(&repeated), [1]);
@@ -458,6 +463,7 @@ fn vocalized_partial_quote_highlights_literal_marks_and_outside_typo() {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(ids(&r), [1]);

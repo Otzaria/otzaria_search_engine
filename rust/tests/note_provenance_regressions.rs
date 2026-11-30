@@ -35,6 +35,7 @@ fn oversized_quoted_snippet_keeps_note_provenance() {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(short.len(), 1);
@@ -55,6 +56,7 @@ fn oversized_quoted_snippet_keeps_note_provenance() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
             None,
             None,
         )
@@ -116,6 +118,7 @@ fn note_spanning_lines_and_preparation_windows_keeps_note_provenance() {
                     ResultsOrder::Relevance,
                     false,
                     false,
+                    None,
                     None,
                     None,
                     None,

@@ -280,6 +280,7 @@ fn lines_of(engine: &SearchEngine, query: &str, facets: &[&str]) -> Vec<(String,
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert!(

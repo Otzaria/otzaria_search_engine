@@ -572,6 +572,7 @@ fn search_advanced_default(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -617,6 +618,7 @@ fn count_advanced_default(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -649,6 +651,7 @@ fn count_by_book_advanced_default(
         match_taamim,
         scope,
         negative_scope,
+        None,
         None,
         None,
         None,
@@ -1412,7 +1415,9 @@ fn a_column_written_under_another_recipe_counts_as_absent() {
         engine.commit().unwrap();
         engine.index_reader.reload().unwrap();
         assert_eq!(
-            engine.count(vec!["שמות".to_string()], &[], 0, 100).unwrap(),
+            engine
+                .count(vec!["שמות".to_string()], &[], 0, 100, None,)
+                .unwrap(),
             1
         );
         let values = chunk_key_values(&engine);
@@ -1515,6 +1520,7 @@ fn a_build_without_semantic_support_says_so_in_every_semantic_call() {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -1563,6 +1569,7 @@ fn a_cancelled_search_throws_cancelled_and_an_uncancelled_one_is_served() {
             false,
             None,
             token,
+            None,
         )
     };
     let cancelled = |result: Result<SemanticSearchResponse, SemanticError>| match result {
@@ -1627,6 +1634,7 @@ fn hybrid_request_falls_back_to_ranked_lexical_results_with_reason() {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
 
@@ -1656,6 +1664,7 @@ fn search_ids(engine: &mut SearchEngine, term: &str) -> Vec<u64> {
             0,
             100,
             ResultsOrder::Catalogue,
+            None,
             None,
             None,
         )
@@ -1700,6 +1709,7 @@ fn generation_order_can_prioritize_sources_before_commentaries() {
             ResultsOrder::Generation,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -1751,6 +1761,7 @@ fn add_text_book_builds_reference_trail_ids_and_fingerprint() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -1773,6 +1784,7 @@ fn add_text_book_builds_reference_trail_ids_and_fingerprint() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -1891,6 +1903,7 @@ fn breaking_tag_in_a_line_keeps_the_words_separate() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(results.len(), 1, "query {query:?}");
@@ -1950,6 +1963,7 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap(),
         );
@@ -1965,16 +1979,17 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(segments(page.results), found, "{query}");
         assert_eq!(page.total_count as usize, found.len(), "{query}");
         let count = engine
-            .count_exact(q.clone(), vec![], false, false, None, None)
+            .count_exact(q.clone(), vec![], false, false, None, None, None)
             .unwrap();
         assert_eq!(count as usize, found.len(), "{query}");
         let by_book = engine
-            .count_by_book_exact(q, vec![], false, false, None, None)
+            .count_by_book_exact(q, vec![], false, false, None, None, None)
             .unwrap();
         assert_eq!(
             by_book.values().sum::<u32>() as usize,
@@ -1999,6 +2014,7 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap(),
         );
@@ -2015,16 +2031,17 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(segments(page.results), found, "{query}");
         assert_eq!(page.total_count as usize, found.len(), "{query}");
         let count = engine
-            .count_fuzzy(q.clone(), vec![], distance, false, false, None, None)
+            .count_fuzzy(q.clone(), vec![], distance, false, false, None, None, None)
             .unwrap();
         assert_eq!(count as usize, found.len(), "{query}");
         let by_book = engine
-            .count_by_book_fuzzy(q, vec![], distance, false, false, None, None)
+            .count_by_book_fuzzy(q, vec![], distance, false, false, None, None, None)
             .unwrap();
         assert_eq!(
             by_book.values().sum::<u32>() as usize,
@@ -2047,6 +2064,7 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                     ResultsOrder::Catalogue,
                     None,
                     None,
+                    None,
                 )
                 .unwrap(),
         );
@@ -2061,15 +2079,16 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                 ResultsOrder::Catalogue,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(segments(page.results), found, "{term}");
         assert_eq!(page.total_count as usize, found.len(), "{term}");
         assert_eq!(
-            engine.count(terms.clone(), &[], 0, 100).unwrap() as usize,
+            engine.count(terms.clone(), &[], 0, 100, None,).unwrap() as usize,
             found.len()
         );
-        let by_book = engine.count_by_book(terms, vec![], 0, 100).unwrap();
+        let by_book = engine.count_by_book(terms, vec![], 0, 100, None).unwrap();
         assert_eq!(
             by_book.values().sum::<u32>() as usize,
             found.len(),
@@ -2105,6 +2124,7 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                 ResultsOrder::Catalogue,
                 false,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -2424,6 +2444,7 @@ fn add_document_and_batch_normalize_like_add_text_book() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(results.len(), 3);
@@ -2450,6 +2471,7 @@ fn add_document_and_batch_normalize_like_add_text_book() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
             None,
             None,
             None,
@@ -2517,6 +2539,7 @@ fn add_text_book_bytes_matches_string_path() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -2604,6 +2627,7 @@ fn add_pdf_book_filters_garbage_and_encodes_ids() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -2790,6 +2814,7 @@ fn add_pdf_book_bytes_matches_documents_stamps_and_search() {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap()
                 .into_iter()
@@ -2880,7 +2905,9 @@ fn collapse_to_one_segment(engine: &mut SearchEngine) {
 }
 
 fn count_hits(engine: &SearchEngine, word: &str) -> usize {
-    engine.count(vec![word.to_string()], &[], 0, 1).unwrap() as usize
+    engine
+        .count(vec![word.to_string()], &[], 0, 1, None)
+        .unwrap() as usize
 }
 
 #[test]
@@ -3912,6 +3939,7 @@ fn exact_search_raw_maqaf_query_becomes_phrase() {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -4042,6 +4070,7 @@ fn global_max_expansions_enforced_across_all_branches() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
     };
     // Union of 3 terms exceeds a cap of 2 — the single-word path degrades
@@ -4162,6 +4191,7 @@ fn invalid_branch_pattern_surfaces_error() {
         ResultsOrder::Catalogue,
         None,
         None,
+        None,
     );
     assert!(result.is_err());
 }
@@ -4273,6 +4303,7 @@ fn exact_phrase_snippet_highlights_only_adjacent_occurrence() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -4359,6 +4390,7 @@ fn phrase_ids(engine: &SearchEngine, slop: u32, max_expansions: u32) -> Vec<u64>
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -4388,6 +4420,7 @@ fn phrase_over_expansion_ceiling_degrades_instead_of_erroring() {
             &["/root".to_string()],
             0,
             5,
+            None,
         )
         .unwrap();
     assert_eq!(status.count, 10);
@@ -4509,6 +4542,7 @@ fn phrase_position_over_budget_truncates_with_flag() {
             // results. Passing 8,192 here would correctly stay exact
             // because Tantivy applies that limit per segment.
             100,
+            None,
         )
         .unwrap();
     assert!(status.truncated, "per-position overflow must surface");
@@ -4519,6 +4553,7 @@ fn phrase_position_over_budget_truncates_with_flag() {
             &["/root".into()],
             0,
             100,
+            None,
         )
         .unwrap();
     assert_eq!(empty_partial.count, 0);
@@ -4579,6 +4614,7 @@ fn issue_5903_page(
             None,
             None,
             Some(any_order),
+            None,
             None,
             None,
         )
@@ -4759,6 +4795,7 @@ fn scoped_term_budget_isolates_canonical_facets_and_keeps_partial_counts() {
                 ResultsOrder::Catalogue,
                 None,
                 None,
+                None,
             )
             .unwrap()
     };
@@ -4804,6 +4841,7 @@ fn scoped_term_budget_isolates_canonical_facets_and_keeps_partial_counts() {
             &WordMatch::All,
             false,
             None,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     assert_eq!(
@@ -4827,6 +4865,7 @@ fn scoped_term_budget_isolates_canonical_facets_and_keeps_partial_counts() {
             0,
             1,
             ResultsOrder::Catalogue,
+            None,
             None,
             None,
         )
@@ -4880,7 +4919,7 @@ fn scoped_term_budget_root_scope_skips_document_collection() {
         assert_eq!(root.truncated, global.truncated);
     }
     let facets = vec!["/".into(), "/author/b".into()];
-    let filter = engine.facet_filter_query(&facets).unwrap();
+    let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
     let scope = TermExpansionScope::new(
         engine.index_reader.searcher(),
         &facets,
@@ -4915,7 +4954,7 @@ fn scoped_term_budget_keeps_global_postings_cost_across_segments() {
     engine.commit().unwrap();
     assert!(engine.index_reader.searcher().segment_readers().len() > 1);
     let facets = vec!["/selected".into()];
-    let filter = engine.facet_filter_query(&facets).unwrap();
+    let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
     let scope = TermExpansionScope::new(
         engine.index_reader.searcher(),
         &facets,
@@ -4958,7 +4997,7 @@ fn scoped_term_budget_carries_cancellation_to_word_workers_without_caching() {
     add_with_facets(&mut engine, 1, "ספר", "/selected", "selected", &[]);
     engine.commit().unwrap();
     let facets = vec!["/selected".into()];
-    let filter = engine.facet_filter_query(&facets).unwrap();
+    let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
@@ -4991,7 +5030,7 @@ fn scoped_term_budget_carries_cancellation_to_word_workers_without_caching() {
     });
     assert!(LexicalSearchCancelled::is(&result.unwrap_err()));
     let next = engine
-        .count_with_status(vec![".*ספר".into()], &facets, 0, 100)
+        .count_with_status(vec![".*ספר".into()], &facets, 0, 100, None)
         .unwrap();
     assert_eq!(next.count, 1);
     assert!(!next.truncated);
@@ -5519,7 +5558,13 @@ fn test_count_by_book_basic() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["שלום".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["שלום".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert_eq!(counts.get("/books/a.txt").copied(), Some(2));
@@ -5534,7 +5579,13 @@ fn test_count_by_book_empty_result() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["ביי".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["ביי".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert!(counts.is_empty());
@@ -5548,7 +5599,13 @@ fn test_count_by_book_no_cross_contamination() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["עולם".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["עולם".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert_eq!(counts.get("/books/a.txt").copied(), Some(1));
@@ -5566,7 +5623,13 @@ fn test_count_by_book_multi_segment() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["שלום".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["שלום".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert_eq!(counts.get("/books/a.txt").copied(), Some(2));
@@ -5602,7 +5665,13 @@ fn test_count_by_book_many_paths_sparse_hits() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["שלום".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["שלום".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert!(expected.len() > 1_000);
@@ -5637,7 +5706,13 @@ fn multithread_search_executor_serves_concurrent_and_nested_searches() {
     );
     let by_book = || {
         engine
-            .count_by_book(vec!["שלום".to_string()], vec!["/root".to_string()], 0, 100)
+            .count_by_book(
+                vec!["שלום".to_string()],
+                vec!["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap()
     };
     let expected = by_book();
@@ -5687,6 +5762,7 @@ fn later_pages_and_counts_come_from_the_page_cache() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         let ids: Vec<u64> = page.results.iter().map(|r| r.id).collect();
@@ -5694,7 +5770,7 @@ fn later_pages_and_counts_come_from_the_page_cache() {
     };
     let by_book = |engine: &SearchEngine| {
         engine
-            .count_by_book_exact("שלום".to_string(), vec![], false, false, None, None)
+            .count_by_book_exact("שלום".to_string(), vec![], false, false, None, None, None)
             .unwrap()
     };
 
@@ -5737,6 +5813,7 @@ fn a_reload_without_changes_keeps_the_page_cache() {
                 ResultsOrder::Catalogue,
                 false,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -5807,6 +5884,7 @@ fn fuzzy_searches_for_different_words_do_not_share_a_cached_page() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap()
             .results
@@ -5872,10 +5950,10 @@ fn cancelled_lexical_request_fails_its_counts_only() {
     }
     engine.commit().unwrap();
     let by_book = |id: Option<u32>| {
-        engine.count_by_book_exact("שלום".to_string(), vec![], false, false, id, None)
+        engine.count_by_book_exact("שלום".to_string(), vec![], false, false, id, None, None)
     };
     let count =
-        |id: Option<u32>| engine.count_exact("שלום".to_string(), vec![], false, false, id, None);
+        |id: Option<u32>| engine.count_exact("שלום".to_string(), vec![], false, false, id, None, None);
 
     engine.cancel_lexical_search(9);
     for err in [by_book(Some(9)).unwrap_err(), count(Some(9)).unwrap_err()] {
@@ -5997,7 +6075,13 @@ fn test_delete_document_by_id() {
 
     assert_eq!(
         engine
-            .count(vec!["שלום".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["שלום".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         2
     );
@@ -6007,7 +6091,13 @@ fn test_delete_document_by_id() {
 
     assert_eq!(
         engine
-            .count(vec!["שלום".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["שלום".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         1
     );
@@ -6039,19 +6129,37 @@ fn test_upsert_document() {
     // Should have only one doc with id=1
     assert_eq!(
         engine
-            .count(vec!["טקסט".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["טקסט".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         1
     );
     assert_eq!(
         engine
-            .count(vec!["ישן".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["ישן".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         0
     );
     assert_eq!(
         engine
-            .count(vec!["חדש".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["חדש".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         1
     );
@@ -6266,6 +6374,7 @@ fn the_doc_store_keeps_only_what_no_column_answers() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -6557,7 +6666,13 @@ fn test_rollback() {
     // doc 2 should not be present
     assert_eq!(
         engine
-            .count(vec!["שלום".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["שלום".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         1
     );
@@ -6667,6 +6782,7 @@ fn test_search_fuzzy() {
             0,
             ResultsOrder::Relevance,
             None,
+            None,
         )
         .unwrap();
     let exact_texts: Vec<&str> = exact.iter().map(|r| r.text.as_str()).collect();
@@ -6688,6 +6804,7 @@ fn test_search_fuzzy() {
             0,
             1,
             ResultsOrder::Relevance,
+            None,
             None,
         )
         .unwrap();
@@ -6743,6 +6860,7 @@ fn test_lexical_fuzzy_finds_inflection_exact_does_not() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert!(
@@ -6761,6 +6879,7 @@ fn test_lexical_fuzzy_finds_inflection_exact_does_not() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -6790,6 +6909,7 @@ fn test_lexical_fuzzy_finds_inflection_exact_does_not() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(fuzzy_lex.len(), 1, "lexical fuzzy must find the inflection");
@@ -6803,6 +6923,7 @@ fn test_lexical_fuzzy_finds_inflection_exact_does_not() {
             2,
             false,
             false,
+            None,
             None,
             None,
         )
@@ -6913,6 +7034,7 @@ fn test_lexical_fuzzy_distance_zero_uses_dictionary_without_edit_distance() {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(count, 2);
@@ -6927,6 +7049,7 @@ fn test_lexical_fuzzy_distance_zero_uses_dictionary_without_edit_distance() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -6969,6 +7092,7 @@ fn test_lexical_fuzzy_distance_zero_keeps_quote_free_spelling() {
             None,
             None,
             None,
+            None,
         )
         .unwrap());
     assert_eq!(got, vec![1, 2]);
@@ -6990,6 +7114,7 @@ fn fuzzy_ids(
             order,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -7017,6 +7142,7 @@ fn test_lexical_fuzzy_relevance_tiers_exact_morphology_fuzzy() {
             2,
             false,
             false,
+            None,
             None,
             None,
         )
@@ -7087,6 +7213,7 @@ fn test_lexical_fuzzy_exact_floor_survives_common_term() {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -7142,6 +7269,7 @@ fn fuzzy_count(engine: &SearchEngine, query: &str, max_distance: u8) -> u32 {
             max_distance,
             false,
             false,
+            None,
             None,
             None,
         )
@@ -7272,6 +7400,7 @@ fn test_lexical_fuzzy_multi_word_count_matches_hits() {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap();
             assert_eq!(
@@ -7305,6 +7434,7 @@ fn test_lexical_fuzzy_multi_word_highlights_each_word_separately() {
                 ResultsOrder::Relevance,
                 false,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -7370,6 +7500,7 @@ fn test_lexical_fuzzy_highlights_literal_second_token() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     let hit = results.iter().find(|result| result.id == 1).unwrap();
@@ -7405,6 +7536,7 @@ fn test_lexical_fuzzy_multi_word_allows_expansions_per_token() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -7472,6 +7604,7 @@ fn test_search_and_count() {
             ResultsOrder::Relevance,
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -7505,6 +7638,7 @@ fn test_search_offset() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap();
     let page2 = engine
@@ -7516,6 +7650,7 @@ fn test_search_offset() {
             0,
             100,
             ResultsOrder::Catalogue,
+            None,
             None,
             None,
         )
@@ -7747,6 +7882,7 @@ fn test_search_exact_single_and_phrase() {
             None,
             None,
             None,
+            None,
         )
         .unwrap());
     assert_eq!(got, vec![1, 2]);
@@ -7761,6 +7897,7 @@ fn test_search_exact_single_and_phrase() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -7785,6 +7922,7 @@ fn test_search_exact_strips_query_nikud() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -7831,6 +7969,7 @@ fn test_stored_text_keeps_punctuation_and_highlight_lands_on_it() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(ids(results.clone()), vec![1], "no hit for {query}");
@@ -7870,6 +8009,7 @@ fn test_snippet_keeps_punctuation_after_last_word() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(ids(results.clone()), vec![1], "no hit for {query}");
@@ -7902,6 +8042,7 @@ fn test_snippet_keeps_punctuation_before_later_fragment() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(ids(results.clone()), vec![1]);
@@ -7930,6 +8071,7 @@ fn test_snippet_punctuation_comes_from_the_chosen_fragment() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -8054,6 +8196,7 @@ fn test_single_term_respects_max_expansions() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap());
     assert_eq!(
@@ -8077,6 +8220,7 @@ fn test_single_term_respects_max_expansions() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap());
     assert_eq!(ok, vec![1, 2]);
@@ -8093,7 +8237,13 @@ fn test_single_term_truncation_flag_surfaces() {
 
     // Two terms match `.*ספר`; a cap of 1 stops collection early.
     let (_, truncated) = engine
-        .build_query(vec![".*ספר".to_string()], vec![], 0, 1)
+        .build_query(
+            vec![".*ספר".to_string()],
+            vec![],
+            0,
+            1,
+            &std::sync::Arc::default(),
+        )
         .unwrap();
     assert!(
         truncated,
@@ -8102,7 +8252,13 @@ fn test_single_term_truncation_flag_surfaces() {
 
     // A generous cap collects everything — no degrade, no flag.
     let (_, not_truncated) = engine
-        .build_query(vec![".*ספר".to_string()], vec![], 0, 100)
+        .build_query(
+            vec![".*ספר".to_string()],
+            vec![],
+            0,
+            100,
+            &std::sync::Arc::default(),
+        )
         .unwrap();
     assert!(
         !not_truncated,
@@ -8130,6 +8286,7 @@ fn test_search_and_count_propagates_truncation_flag() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap();
     assert!(
@@ -8146,6 +8303,7 @@ fn test_search_and_count_propagates_truncation_flag() {
             0,
             100,
             ResultsOrder::Catalogue,
+            None,
             None,
             None,
         )
@@ -8165,28 +8323,42 @@ fn test_count_apis_with_status_surface_truncation() {
     engine.commit().unwrap();
 
     let capped = engine
-        .count_with_status(vec![".*ספר".to_string()], &[], 0, 1)
+        .count_with_status(vec![".*ספר".to_string()], &[], 0, 1, None)
         .unwrap();
     assert!(capped.truncated, "a cap of 1 must flag count_with_status");
 
     let books = engine
-        .count_by_book_with_status(vec![".*ספר".to_string()], vec![], 0, 1)
+        .count_by_book_with_status(vec![".*ספר".to_string()], vec![], 0, 1, None)
         .unwrap();
     assert!(books.truncated, "a cap of 1 must flag the per-book counts");
 
     let facets = engine
-        .get_facet_counts_with_status(vec![".*ספר".to_string()], vec![], "/".to_string(), 0, 1)
+        .get_facet_counts_with_status(
+            vec![".*ספר".to_string()],
+            vec![],
+            "/".to_string(),
+            0,
+            1,
+            None,
+        )
         .unwrap();
     assert!(facets.truncated, "a cap of 1 must flag the facet counts");
 
     let uncapped = engine
-        .count_with_status(vec![".*ספר".to_string()], &[], 0, 100)
+        .count_with_status(vec![".*ספר".to_string()], &[], 0, 100, None)
         .unwrap();
     assert!(!uncapped.truncated, "an uncapped count must not flag");
     assert_eq!(uncapped.count, 2);
 
     let facets = engine
-        .get_facet_counts_with_status(vec![".*ספר".to_string()], vec![], "/".to_string(), 0, 100)
+        .get_facet_counts_with_status(
+            vec![".*ספר".to_string()],
+            vec![],
+            "/".to_string(),
+            0,
+            100,
+            None,
+        )
         .unwrap();
     assert!(!facets.truncated, "an uncapped facet count must not flag");
     assert!(
@@ -8199,7 +8371,7 @@ fn test_count_apis_with_status_surface_truncation() {
 
     // The bare API stays backward compatible: same count, flag dropped.
     let bare = engine
-        .count(vec![".*ספר".to_string()], &[], 0, 100)
+        .count(vec![".*ספר".to_string()], &[], 0, 100, None)
         .unwrap();
     assert_eq!(bare, uncapped.count);
 }
@@ -8265,6 +8437,7 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert!(
@@ -8289,6 +8462,7 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             false,
             SearchScope::WordDistance,
             SearchScope::WordDistance,
+            None,
             None,
             None,
             None,
@@ -8319,6 +8493,7 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             false,
             SearchScope::WordDistance,
             SearchScope::WordDistance,
+            None,
             None,
             None,
             None,
@@ -8354,6 +8529,7 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert!(!count.truncated, "under the cap the count must not flag");
@@ -8377,6 +8553,7 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             false,
             SearchScope::WordDistance,
             SearchScope::WordDistance,
+            None,
             None,
             None,
             None,
@@ -8465,6 +8642,7 @@ fn test_search_skips_empty_facets() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap());
     assert_eq!(got, vec![1], "empty facet list should not filter anything");
@@ -8484,6 +8662,7 @@ fn test_search_rejects_invalid_facet() {
         0,
         100,
         ResultsOrder::Catalogue,
+        None,
         None,
         None,
     );
@@ -8645,6 +8824,7 @@ fn exact_search_gershayim_token_is_a_single_term() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap())
     };
@@ -8686,6 +8866,7 @@ fn fuzzy_bridges_gershayim_and_clean_editions() {
                 ResultsOrder::Relevance,
                 false,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -8740,6 +8921,7 @@ fn lexical_fuzzy_expands_quote_bearing_token() {
             None,
             None,
             None,
+            None,
         )
         .unwrap());
     assert!(
@@ -8761,6 +8943,7 @@ fn lexical_fuzzy_expands_quote_bearing_token() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -9155,6 +9338,7 @@ fn test_search_fuzzy_high_level() {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -9188,6 +9372,7 @@ fn test_search_fuzzy_invalid_distance_errors() {
         None,
         None,
         None,
+        None,
     );
     assert!(result.is_err(), "distance > 2 should error, not panic");
 
@@ -9197,6 +9382,7 @@ fn test_search_fuzzy_invalid_distance_errors() {
         3,
         false,
         false,
+        None,
         None,
         None,
     );
@@ -9219,6 +9405,7 @@ fn test_search_fuzzy_highlights_near_match_in_context() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -9253,6 +9440,7 @@ fn test_search_fuzzy_empty_query_returns_no_results() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert!(results.is_empty(), "query {query:?} should match nothing");
@@ -9276,6 +9464,7 @@ fn test_high_level_counts() {
                 false,
                 None,
                 None,
+                None,
             )
             .unwrap(),
         2
@@ -9287,6 +9476,7 @@ fn test_high_level_counts() {
             vec!["/root".to_string()],
             false,
             false,
+            None,
             None,
             None,
         )
@@ -9302,6 +9492,7 @@ fn test_high_level_counts() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -9355,6 +9546,7 @@ fn vocalized_exact_requires_typed_marks_frees_untyped() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -9371,6 +9563,7 @@ fn vocalized_exact_requires_typed_marks_frees_untyped() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
             None,
             None,
             None,
@@ -9395,6 +9588,7 @@ fn vocalized_flag_off_keeps_plain_behaviour() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(plain.len(), 2);
@@ -9409,6 +9603,7 @@ fn vocalized_flag_off_keeps_plain_behaviour() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
             None,
             None,
             None,
@@ -9430,6 +9625,7 @@ fn plain_search_shows_vocalized_snippets_when_enabled() {
                 ResultsOrder::Catalogue,
                 false,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -9490,6 +9686,7 @@ fn vocalized_snippet_of_a_long_line_keeps_its_own_marks() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     crate::vocalized_snippet::set_enabled(false);
@@ -9517,6 +9714,7 @@ fn vocalized_taamim_flag_splits_classes() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(nikud_only.len(), 1);
@@ -9533,6 +9731,7 @@ fn vocalized_taamim_flag_splits_classes() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(with_taam.len(), 1);
@@ -9546,6 +9745,7 @@ fn vocalized_taamim_flag_splits_classes() {
             ResultsOrder::Catalogue,
             true,
             true,
+            None,
             None,
             None,
             None,
@@ -9569,13 +9769,14 @@ fn vocalized_exact_phrase_matches_and_counts() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(page.total_count, 1);
     assert_eq!(page.results.len(), 1);
 
     let by_book = engine
-        .count_by_book_exact("בָּרָא".to_string(), vec![], true, false, None, None)
+        .count_by_book_exact("בָּרָא".to_string(), vec![], true, false, None, None, None)
         .unwrap();
     assert_eq!(by_book.get("/books/b.txt"), Some(&1));
 }
@@ -9695,6 +9896,7 @@ fn vocalized_fuzzy_finds_edit_distance_variants() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert!(!hits.is_empty());
@@ -9709,6 +9911,7 @@ fn vocalized_fuzzy_finds_edit_distance_variants() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
             None,
             None,
             None,
@@ -9765,6 +9968,7 @@ fn vocalized_mark_order_is_canonical() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap()
     };
@@ -9789,7 +9993,7 @@ fn vocalized_mark_order_is_canonical() {
         );
         assert_eq!(
             engine
-                .count_exact(query.to_string(), vec![], true, false, None, None,)
+                .count_exact(query.to_string(), vec![], true, false, None, None, None)
                 .unwrap(),
             4,
             "count {query:?}"
@@ -9804,6 +10008,7 @@ fn vocalized_mark_order_is_canonical() {
                 ResultsOrder::Catalogue,
                 true,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -9890,6 +10095,7 @@ fn vocalized_search_ignores_cgj() {
                 ResultsOrder::Catalogue,
                 true,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -10042,6 +10248,7 @@ fn same_section_negative_scope_excludes_whole_section() {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -10070,6 +10277,7 @@ fn same_section_negative_scope_excludes_whole_section() {
             false,
             SearchScope::SameSection,
             SearchScope::SameSection,
+            None,
             None,
             None,
             None,
@@ -10181,6 +10389,7 @@ fn word_match_results(
             None,
             mode,
             count,
+            None,
             None,
             None,
             None,
@@ -10383,6 +10592,7 @@ fn any_word_respects_the_negative_query() {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -10556,6 +10766,7 @@ impl<'a> AdvancedCall<'a> {
                 self.any_order,
                 None,
                 None,
+                None,
             )
             .unwrap()
     }
@@ -10587,6 +10798,7 @@ impl<'a> AdvancedCall<'a> {
                 self.any_order,
                 None,
                 None,
+                None,
             )
             .unwrap()
     }
@@ -10612,6 +10824,7 @@ impl<'a> AdvancedCall<'a> {
                 None,
                 None,
                 self.any_order,
+                None,
                 None,
                 None,
             )
@@ -10642,6 +10855,7 @@ impl<'a> AdvancedCall<'a> {
                 None,
                 None,
                 self.any_order,
+                None,
                 None,
             )
             .unwrap()
@@ -10676,6 +10890,7 @@ impl<'a> AdvancedCall<'a> {
                 None,
                 None,
                 self.any_order,
+                None,
                 None,
                 None,
             )
@@ -10943,6 +11158,7 @@ fn word_match_count_matches_search() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(count, 3);
@@ -11039,6 +11255,7 @@ fn duplicate_words_with_different_options_still_count_once() {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -11097,6 +11314,7 @@ fn exact_count(engine: &SearchEngine, query: &str, facets: &[&str]) -> u32 {
             facets.iter().map(|s| s.to_string()).collect(),
             false,
             false,
+            None,
             None,
             None,
         )
@@ -11196,6 +11414,7 @@ fn grouping_same_section_collapses_with_count() {
             Some(ResultGrouping::SameSection),
             None,
             None,
+            None,
         )
         .unwrap();
     // שתי שורות תואמות באותו סעיף — קבוצה אחת, מונה 2, אחות אחת.
@@ -11218,6 +11437,7 @@ fn grouping_same_section_collapses_with_count() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -11255,6 +11475,7 @@ fn grouping_identical_text_merges_across_books() {
             Some(ResultGrouping::IdenticalText),
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(page.total_count, 3);
@@ -11282,6 +11503,7 @@ fn grouping_identical_text_merges_across_books() {
             false,
             false,
             Some(ResultGrouping::IdenticalText),
+            None,
             None,
             None,
         )
@@ -11319,6 +11541,7 @@ fn grouping_merges_across_segments_through_the_shared_accumulator() {
             Some(ResultGrouping::IdenticalText),
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(page.total_count, 3);
@@ -11353,6 +11576,7 @@ fn grouping_identical_text_skips_short_lines() {
             false,
             false,
             Some(ResultGrouping::IdenticalText),
+            None,
             None,
             None,
         )
@@ -12217,6 +12441,7 @@ mod semantic_cancellation {
                 false,
                 None,
                 token,
+                None,
             )
         };
 
@@ -12700,6 +12925,7 @@ mod semantic_sessions {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -12794,6 +13020,7 @@ mod semantic_sessions {
             false,
             ranking,
             token,
+            None,
         )
     }
 
@@ -12940,6 +13167,7 @@ mod semantic_sessions {
                 None,
                 votes,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap()
     }
@@ -12973,6 +13201,7 @@ mod semantic_sessions {
                 Some(id.to_string()),
                 ResultsOrder::Relevance,
                 token,
+                &std::sync::Arc::default(),
             )
         };
         let token = SemanticCancellationToken::new();
@@ -13066,6 +13295,7 @@ mod semantic_sessions {
                     Some(ranking),
                     votes,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -13136,6 +13366,7 @@ mod semantic_sessions {
                     None,
                     votes,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -13249,7 +13480,7 @@ mod semantic_sessions {
         let first = page(&engine, 5, 0);
         let second = page(&engine, 5, 5);
         let lexical = engine
-            .count_exact_with_status("שבת".to_string(), Vec::new(), false, false, None, None)
+            .count_exact_with_status("שבת".to_string(), Vec::new(), false, false, None, None, None)
             .unwrap();
         for response in [&first, &second] {
             assert_eq!(response.lexical_total_count, lexical.count);
@@ -13403,6 +13634,7 @@ mod semantic_sessions {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -13540,6 +13772,8 @@ mod semantic_verification {
 
     const BOOK: &str = "/books/genesis.txt";
     const PROBE: &str = "ויאמר אלהים יהי אור ויהי אור";
+
+    include!("semantic_line_range_tests.rs");
 
     /// An index of one book, and a base package built from it: what a release is made of.
     struct Built {
@@ -13924,6 +14158,7 @@ mod semantic_verification {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap()
     }
@@ -14306,6 +14541,7 @@ mod semantic_verification {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap()
     }
@@ -14338,6 +14574,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap();
             assert!(
@@ -14911,6 +15148,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -14965,6 +15203,7 @@ mod semantic_verification {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
     }
 
@@ -15120,11 +15359,13 @@ mod semantic_verification {
             book_paths: None,
             facets: None,
             include_pdf: None,
+            line_ranges: None,
         };
         let filtered = SidecarSearchFilters {
             book_paths: None,
             facets: Some(vec!["/root".into()]),
             include_pdf: None,
+            line_ranges: None,
         };
         let previous = crate::semantic_resolver::WINDOW_ARRIVAL_CAP.with(|cap| cap.replace(1));
         let unfiltered = resolver.plan(&unfiltered, &view, &cancel);
@@ -15193,6 +15434,7 @@ mod semantic_verification {
             book_paths: None,
             facets: None,
             include_pdf: None,
+            line_ranges: None,
         };
         let previous =
             crate::semantic_resolver::WINDOW_ARRIVAL_CAP.with(|cap| cap.replace(windows + 1));
@@ -15253,6 +15495,7 @@ mod semantic_verification {
                 book_paths: None,
                 facets: Some(vec!["/".into()]),
                 include_pdf: None,
+                line_ranges: None,
             };
             let previous = crate::semantic_resolver::WINDOW_ARRIVAL_CAP.with(|cap| cap.replace(1));
             let plan = resolver.plan(&filters, &view, &CancellationToken::new());
@@ -15309,6 +15552,7 @@ mod semantic_verification {
                 book_paths: None,
                 facets: Some(vec!["/".into()]),
                 include_pdf: None,
+                line_ranges: None,
             };
             let mut resolver = LiveResolver::new(
                 engine.index_reader.searcher(),
@@ -15381,6 +15625,7 @@ mod semantic_verification {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         );
         let walked = walks(&engine);
         assert!(walked > 0, "the plan walked the changed book");
@@ -15397,6 +15642,7 @@ mod semantic_verification {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         );
         crate::semantic_resolver::WINDOW_ARRIVAL_CAP.with(|cap| cap.set(previous));
         let response = response.unwrap();
@@ -15500,6 +15746,7 @@ mod semantic_verification {
             book_paths: None,
             facets: None,
             include_pdf: None,
+            line_ranges: None,
         };
         assert_eq!(
             resolver.plan(&filters, &view, &cancel).err(),
@@ -15538,6 +15785,7 @@ mod semantic_verification {
             book_paths: None,
             facets: Some(vec![facet.to_string()]),
             include_pdf: None,
+            line_ranges: None,
         };
         let (root, other) = (filter("/root"), filter("/other"));
         assert!(resolver.plan(&root, &view, &cancel).unwrap().is_some());
@@ -15606,6 +15854,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap();
             assert!(
@@ -15639,6 +15888,7 @@ mod semantic_verification {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
         };
         crate::semantic_resolver::FAIL_PLANS.with(|fail| fail.set(true));
@@ -15700,6 +15950,7 @@ mod semantic_verification {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         );
         crate::semantic_resolver::FAIL_PLANS.with(|fail| fail.set(false));
         let response = response.unwrap();
@@ -15733,6 +15984,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -15789,6 +16041,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -15928,6 +16181,7 @@ fn pdf_layout_markers_work_on_both_exact_and_degraded_phrase_paths() {
                 true,
                 None,
                 &expansion_scope,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         assert!(!truncated);
@@ -16051,7 +16305,7 @@ fn scoped_degraded_cross_line_keeps_unselected_continuation() {
         }
         engine.commit().unwrap();
         let facets = vec!["/selected".to_string()];
-        let filter = engine.facet_filter_query(&facets).unwrap();
+        let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
         let scope = TermExpansionScope::new(
             engine.index_reader.searcher(),
             &facets,
@@ -16097,6 +16351,7 @@ fn scoped_degraded_cross_line_keeps_unselected_continuation() {
                 true,
                 Some(filter.as_ref()),
                 &scope,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         // Zero forces the production degrade branch even for this tiny corpus.
@@ -16109,6 +16364,7 @@ fn scoped_degraded_cross_line_keeps_unselected_continuation() {
                 true,
                 Some(filter.as_ref()),
                 &scope,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         let searcher = engine.index_reader.searcher();
@@ -16150,7 +16406,7 @@ fn cross_line_scope_adapts_without_losing_duplicate_ids_or_deleted_docs() {
             .unwrap();
         engine.commit().unwrap();
         let facets = vec!["/selected".to_string()];
-        let filter = engine.facet_filter_query(&facets).unwrap();
+        let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
         let searcher = engine.index_reader.searcher();
         let scope = TermExpansionScope::new(searcher.clone(), &facets, Some(filter.as_ref()))
             .including_next_line();
@@ -16213,7 +16469,7 @@ fn measure_cross_line_scope_on_many_segments() {
         engine.commit().unwrap();
     }
     let facets = vec!["/selected".to_string()];
-    let filter = engine.facet_filter_query(&facets).unwrap();
+    let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
     let searcher = engine.index_reader.searcher();
     let segment_count = searcher.segment_readers().len();
     let scope =

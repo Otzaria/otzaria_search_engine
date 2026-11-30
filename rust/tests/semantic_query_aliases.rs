@@ -57,6 +57,7 @@ fn search(
             marks.1,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap()
 }
@@ -84,6 +85,7 @@ fn catalogue(
             ResultsOrder::Catalogue,
             marks.0,
             marks.1,
+            None,
             None,
             None,
         )
@@ -313,6 +315,7 @@ fn smart_placeholder_expansion_respects_facets_and_leaves_regular_exact_unchange
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(regular.total_count, 1);
@@ -327,6 +330,7 @@ fn smart_placeholder_expansion_respects_facets_and_leaves_regular_exact_unchange
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
             None,
             None,
             None,
@@ -585,6 +589,7 @@ fn smart_catalogue_uses_book_ranks_and_the_existing_cancellation_handle() {
         false,
         false,
         Some(765),
+        None,
         None,
     );
     assert!(cancelled

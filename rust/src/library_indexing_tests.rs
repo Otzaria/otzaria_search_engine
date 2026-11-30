@@ -810,6 +810,7 @@ fn hit_books(engine: &SearchEngine, word: &str) -> Vec<(String, String)> {
             crate::api::search_engine::ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()

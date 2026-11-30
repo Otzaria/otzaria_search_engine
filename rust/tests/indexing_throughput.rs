@@ -177,6 +177,7 @@ fn measure_search_during_indexing() {
                 None,
                 None,
                 None, // measurement adapter: optional bold-only scope
+                None, // measurement adapter: optional line-range scope
             )
             .unwrap()
             .into_iter()

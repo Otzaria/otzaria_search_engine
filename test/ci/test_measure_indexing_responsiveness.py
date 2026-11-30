@@ -36,7 +36,7 @@ class CrossRevisionFixtureTest(unittest.TestCase):
             grouping: Option<ResultGrouping>, cancel_request_id: Option<u32>,
         ) -> anyhow::Result<Vec<SearchResult>> {"""
         adapted = MEASURE.fixture_for_revision(self.fixture, old_api)
-        self.assertEqual(adapted, self.fixture.replace(MEASURE._BOLD_ARGUMENT, "", 1))
+        self.assertEqual(adapted, self.fixture.replace(MEASURE._BOLD_ARGUMENT, "", 1).replace(MEASURE._RANGE_ARGUMENT, "", 1))
         self.assertIn("                false,\n                false,\n                None,\n                None,\n            )", adapted)
 
     def test_unknown_signature_is_rejected(self):

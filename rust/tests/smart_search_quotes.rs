@@ -61,6 +61,7 @@ fn search(
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap()
 }
@@ -250,6 +251,7 @@ fn ordinary_approximate_quoted_phrases_keep_dictionary_expansion() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     let mut got: Vec<_> = results.iter().map(|hit| hit.id & 0xFFFF_FFFF).collect();
@@ -257,7 +259,7 @@ fn ordinary_approximate_quoted_phrases_keep_dictionary_expansion() {
     assert_eq!(got, [1, 2]);
     assert_eq!(
         engine
-            .count_fuzzy("\"הלך שמע\"".into(), vec![], 0, false, false, None, None,)
+            .count_fuzzy("\"הלך שמע\"".into(), vec![], 0, false, false, None, None, None)
             .unwrap(),
         2
     );

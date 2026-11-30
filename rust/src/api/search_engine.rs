@@ -535,6 +535,14 @@ pub struct CountResult {
     pub truncated: bool,
 }
 
+/// טווח שורות בספר בעל זהות יציבה; ההתחלה כלולה והסוף אינו כלול.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookLineRange {
+    pub file_path: String,
+    pub start: u32,
+    pub end: Option<u32>,
+}
+
 /// Per-`filePath` live-document counts paired with the truncation flag — the
 /// status-bearing return of [`SearchEngine::count_by_book_with_status`] and
 /// its advanced/exact/fuzzy variants. When `truncated`, the per-book counts
@@ -2725,6 +2733,7 @@ const PLAN_FOUNDATIONAL_QUERY: bool = true;
 struct SemanticRequest<'a> {
     query: &'a str,
     facets: &'a [String],
+    ranges: &'a Arc<crate::line_ranges::LineRanges>,
     lexical_mode: SemanticLexicalMode,
     fuzzy_max_distance: u8,
     retrieval_mode: SemanticRetrievalMode,
@@ -2758,7 +2767,7 @@ impl SemanticRequest<'_> {
             query: self.query.to_string(),
             facets,
             options: format!(
-                "{:?} {} {:?} {:?} {:?} {} {} {:?} page_size={}",
+                "{:?} {} {:?} {:?} {:?} {} {} {:?} page_size={} ranges={:?}",
                 self.lexical_mode,
                 self.fuzzy_max_distance,
                 self.retrieval_mode,
@@ -2767,7 +2776,8 @@ impl SemanticRequest<'_> {
                 self.match_nikud,
                 self.match_taamim,
                 self.ranking,
-                page_size
+                page_size,
+                self.ranges
             ),
             index_content: crate::semantic_resolver::index_content(searcher),
             library_generation: crate::line_source::query_cache_generation(),
@@ -6692,14 +6702,15 @@ impl SearchEngine {
         facets: &[String],
         window: u32,
         fuzzy_distance: Option<u8>,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<BenchLexicalPhase> {
         let searcher = self.index_reader.searcher();
         let phase = match fuzzy_distance {
             None => self.semantic_exact_lexical_candidates(
-                &searcher, query, facets, window, false, false, true,
+                &searcher, query, facets, window, false, false, true, ranges,
             )?,
             Some(distance) => self.semantic_fuzzy_lexical_candidates(
-                &searcher, query, facets, window, distance, false, false, true,
+                &searcher, query, facets, window, distance, false, false, true, ranges,
             )?,
         };
         Ok(BenchLexicalPhase {
@@ -8270,6 +8281,7 @@ impl SearchEngine {
             book_paths,
             facets: (!input.facets.is_empty()).then_some(input.facets),
             include_pdf: None,
+            line_ranges: None,
         };
         let filters_ref = Some(&filters);
         let scan_started = Instant::now();
@@ -9096,7 +9108,11 @@ impl SearchEngine {
         votes: Option<Vec<SemanticVote>>,
         pagination_session_id: Option<String>,
         cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         // FRB 2.13 hashes exported Rust function names, so the wire name changes when the
         // arguments or response change. Dart's public name remains searchSemantic.
         self.search_semantic_in_session(
@@ -9115,6 +9131,7 @@ impl SearchEngine {
             pagination_session_id,
             ResultsOrder::Relevance,
             cancellation,
+            &ranges,
         )
     }
 
@@ -9143,6 +9160,7 @@ impl SearchEngine {
         match_taamim: bool,
         ranking: Option<SemanticRankingOptions>,
         cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         self.search_semantic_voted(
             query,
@@ -9158,6 +9176,7 @@ impl SearchEngine {
             ranking,
             &[],
             cancellation,
+            line_ranges.clone(),
         )
     }
 
@@ -9184,7 +9203,11 @@ impl SearchEngine {
         ranking: Option<SemanticRankingOptions>,
         votes: &[SemanticVote],
         cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         self.search_semantic_in_session(
             query,
             facets,
@@ -9201,6 +9224,7 @@ impl SearchEngine {
             None,
             ResultsOrder::Relevance,
             cancellation,
+            &ranges,
         )
     }
 
@@ -9231,7 +9255,11 @@ impl SearchEngine {
         pagination_session_id: Option<String>,
         order: Option<ResultsOrder>,
         cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         self.search_semantic_in_session(
             query,
             facets,
@@ -9248,6 +9276,7 @@ impl SearchEngine {
             pagination_session_id,
             order.unwrap_or(ResultsOrder::Relevance),
             cancellation,
+            &ranges,
         )
     }
 
@@ -9270,6 +9299,7 @@ impl SearchEngine {
         pagination_session_id: Option<String>,
         order: ResultsOrder,
         cancellation: &SemanticCancellationToken,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         if cancellation.flag.is_cancelled() {
             return Err(SemanticError::cancelled());
@@ -9369,6 +9399,7 @@ impl SearchEngine {
                     order,
                     mapping_epoch,
                     normalized_votes,
+                    ranges,
                     page_cache::snapshot_of(&self.index_reader.searcher())
                 )
             )
@@ -9398,6 +9429,7 @@ impl SearchEngine {
                 pagination_session_id.clone(),
                 order,
                 cancellation,
+                ranges,
             )
         };
         let mut response = run(if restart { 0 } else { offset })?;
@@ -9438,6 +9470,7 @@ impl SearchEngine {
         pagination_session_id: Option<String>,
         order: ResultsOrder,
         cancellation: &SemanticCancellationToken,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         #[cfg(not(feature = "semantic-integration"))]
         let _ = (votes, pagination_session_id);
@@ -9479,11 +9512,13 @@ impl SearchEngine {
                     ),
                     started.elapsed().as_millis() as u64,
                     cancel,
+                    ranges,
                 );
             };
             let request = SemanticRequest {
                 query: &query,
                 facets: &facets,
+                ranges,
                 lexical_mode,
                 fuzzy_max_distance,
                 retrieval_mode,
@@ -9946,6 +9981,7 @@ impl SearchEngine {
                 ),
                 started.elapsed().as_millis() as u64,
                 cancel,
+                ranges,
             )
         }
     }
@@ -10396,6 +10432,7 @@ impl SearchEngine {
             book_paths: None,
             facets: (!request.facets.is_empty()).then(|| request.facets.to_vec()),
             include_pdf: None,
+            line_ranges: request.ranges.sidecar_ranges(),
         };
         let params = HybridSearchParams {
             limit: window as usize,
@@ -10608,6 +10645,7 @@ impl SearchEngine {
                         request.facets,
                         request.match_nikud,
                         request.match_taamim,
+                        request.ranges,
                     )?,
                     SemanticLexicalMode::Fuzzy => self.count_smart_fuzzy(
                         request.query,
@@ -10615,6 +10653,7 @@ impl SearchEngine {
                         request.fuzzy_max_distance,
                         request.match_nikud,
                         request.match_taamim,
+                        request.ranges,
                     )?,
                 })
             };
@@ -10636,6 +10675,7 @@ impl SearchEngine {
                 request.match_nikud,
                 request.match_taamim,
                 first,
+                request.ranges,
             )?,
             SemanticLexicalMode::Fuzzy => self.semantic_fuzzy_lexical_candidates(
                 searcher,
@@ -10646,6 +10686,7 @@ impl SearchEngine {
                 request.match_nikud,
                 request.match_taamim,
                 first,
+                request.ranges,
             )?,
         })
     }
@@ -10666,7 +10707,7 @@ impl SearchEngine {
             return Ok(());
         };
         if matches!(request.retrieval_mode, SemanticRetrievalMode::LexicalOnly)
-            || !resolver.has_column()
+            || (!resolver.has_column() && request.ranges.is_empty())
         {
             return Ok(());
         }
@@ -10682,6 +10723,12 @@ impl SearchEngine {
         match resolver.plan(filters, &view, cancel) {
             Ok(_) => {}
             Err(ResolveError::Cancelled) => return Err(SemanticError::cancelled()),
+            Err(error) if !request.ranges.is_empty() => {
+                return Err(SemanticError::new(
+                    SemanticErrorKind::Internal,
+                    format!("the selected line ranges could not be planned: {error}"),
+                ))
+            }
             Err(error) => warn!("a filtered semantic search goes unplanned: {error}"),
         }
         if !PLAN_FOUNDATIONAL_QUERY
@@ -10701,6 +10748,12 @@ impl SearchEngine {
         match resolver.plan(&foundational, &view, cancel) {
             Ok(_) => {}
             Err(ResolveError::Cancelled) => return Err(SemanticError::cancelled()),
+            Err(error) if !request.ranges.is_empty() => {
+                return Err(SemanticError::new(
+                    SemanticErrorKind::Internal,
+                    format!("the selected foundational line ranges could not be planned: {error}"),
+                ))
+            }
             // Unplanned, the foundational query scans the books it admits, without the texts
             // that moved into them: worse recall for it alone, not a failed search.
             Err(error) => warn!("the foundational books' semantic query goes unplanned: {error}"),
@@ -10791,13 +10844,14 @@ impl SearchEngine {
         why: SemanticError,
         latency_ms: u64,
         cancel: &SearchCancellation,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         let fallback_reason = Some(why.message);
         let fallback_kind = Some(why.kind);
         if matches!(requested_mode, SemanticRetrievalMode::SemanticOnly) {
             let count = match lexical_mode {
                 SemanticLexicalMode::Exact => {
-                    self.count_smart_exact(query, facets, match_nikud, match_taamim)?
+                    self.count_smart_exact(query, facets, match_nikud, match_taamim, ranges)?
                 }
                 SemanticLexicalMode::Fuzzy => self.count_smart_fuzzy(
                     query,
@@ -10805,6 +10859,7 @@ impl SearchEngine {
                     fuzzy_max_distance,
                     match_nikud,
                     match_taamim,
+                    ranges,
                 )?,
             };
             search_cancellation::look(cancel, SearchCheckpoint::Fallback)?;
@@ -10842,6 +10897,7 @@ impl SearchEngine {
                 match_taamim,
                 grouping,
                 order,
+                ranges,
             )?,
             SemanticLexicalMode::Fuzzy => self.search_and_count_smart_fuzzy(
                 query,
@@ -10853,6 +10909,7 @@ impl SearchEngine {
                 match_taamim,
                 grouping,
                 order,
+                ranges,
             )?,
         };
         let hl = HighlightConfig::default();
@@ -12878,10 +12935,15 @@ impl SearchEngine {
         order: ResultsOrder,
         highlight: Option<HighlightConfig>,
         cancel_request_id: Option<u32>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let (query, _) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+            let (query, _) =
+                self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
             self.run_search(
                 query,
@@ -12909,10 +12971,15 @@ impl SearchEngine {
         order: ResultsOrder,
         highlight: Option<HighlightConfig>,
         cancel_request_id: Option<u32>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let (query, truncated) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+            let (query, truncated) =
+                self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
             self.run_search_and_count(
                 query,
@@ -12939,9 +13006,16 @@ impl SearchEngine {
         facets: &[String],
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<u32> {
         Ok(self
-            .count_with_status(regex_terms, facets, slop, max_expansions)?
+            .count_with_status(
+                regex_terms,
+                facets,
+                slop,
+                max_expansions,
+                line_ranges.clone(),
+            )?
             .count)
     }
 
@@ -12953,9 +13027,13 @@ impl SearchEngine {
         facets: &[String],
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let (query, truncated) =
-            self.build_query(regex_terms, facets.to_vec(), slop, max_expansions)?;
+            self.build_query(regex_terms, facets.to_vec(), slop, max_expansions, &ranges)?;
         Ok(CountResult {
             count: self.run_count(query)?,
             truncated,
@@ -12970,9 +13048,16 @@ impl SearchEngine {
         facets: Vec<String>,
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
-            .count_by_book_with_status(regex_terms, facets, slop, max_expansions)?
+            .count_by_book_with_status(
+                regex_terms,
+                facets,
+                slop,
+                max_expansions,
+                line_ranges.clone(),
+            )?
             .counts)
     }
 
@@ -12983,8 +13068,13 @@ impl SearchEngine {
         facets: Vec<String>,
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
-        let (query, truncated) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let (query, truncated) =
+            self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
         Ok(BookCountResult {
             counts: self.run_count_by_book(query)?,
             truncated,
@@ -13008,9 +13098,17 @@ impl SearchEngine {
         facet_prefix: String,
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
-            .get_facet_counts_with_status(regex_terms, facets, facet_prefix, slop, max_expansions)?
+            .get_facet_counts_with_status(
+                regex_terms,
+                facets,
+                facet_prefix,
+                slop,
+                max_expansions,
+                line_ranges.clone(),
+            )?
             .counts)
     }
 
@@ -13022,8 +13120,13 @@ impl SearchEngine {
         facet_prefix: String,
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
-        let (query, truncated) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let (query, truncated) =
+            self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(query, facet_prefix)?,
             truncated,
@@ -13506,7 +13609,11 @@ impl SearchEngine {
         max_distance: u8,
         order: ResultsOrder,
         highlight: Option<HighlightConfig>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let rank = matches!(order, ResultsOrder::Relevance);
         let query = self.build_fuzzy_search_query(
             &terms,
@@ -13515,6 +13622,7 @@ impl SearchEngine {
             max_distance,
             rank,
             self.schema.get_field("text")?,
+            &ranges,
         )?;
         let hl = highlight.unwrap_or_else(HighlightConfig::default);
         self.run_search(
@@ -13563,9 +13671,14 @@ impl SearchEngine {
         highlight: Option<HighlightConfig>,
         chunk_size: u32,
         sink: StreamSink<Vec<SearchResult>>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let result = (|| {
-            let (query, _) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+            let (query, _) =
+                self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
             self.run_search_stream(
                 query,
@@ -13610,7 +13723,11 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             request.check()?;
@@ -13622,7 +13739,7 @@ impl SearchEngine {
             let exact = matches!(lexical_mode, SemanticLexicalMode::Exact)
                 || self.whole_query_quoted(&query)?;
             let (search_query, _) = if exact {
-                self.build_smart_exact_query(&query, &facets, &voc, true)?
+                self.build_smart_exact_query(&query, &facets, &voc, true, &ranges)?
             } else {
                 self.build_smart_fuzzy_query(
                     &query,
@@ -13630,6 +13747,7 @@ impl SearchEngine {
                     fuzzy_max_distance,
                     &voc,
                     matches!(order, ResultsOrder::Relevance),
+                    &ranges,
                 )?
             };
             self.run_search(
@@ -13664,12 +13782,16 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
-            let (q, _) = self.build_exact_query(&query, &facets, &voc)?;
+            let (q, _) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
             self.run_search(
                 q,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -13696,12 +13818,16 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
-            let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+            let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
             self.run_search_and_count(
                 q,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -13726,9 +13852,10 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         order: &ResultsOrder,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SearchPageResult> {
         let voc = SearchText::new(match_nikud, match_taamim);
-        let (q, truncated) = self.build_smart_exact_query(query, facets, &voc, true)?;
+        let (q, truncated) = self.build_smart_exact_query(query, facets, &voc, true, ranges)?;
         self.run_search_and_count(
             q,
             |s| self.smart_exact_highlight_plan(s, query, &voc),
@@ -13748,9 +13875,10 @@ impl SearchEngine {
         facets: &[String],
         match_nikud: bool,
         match_taamim: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<CountResult> {
         let voc = SearchText::new(match_nikud, match_taamim);
-        let (query, truncated) = self.build_smart_exact_query(query, facets, &voc, true)?;
+        let (query, truncated) = self.build_smart_exact_query(query, facets, &voc, true, ranges)?;
         Ok(CountResult {
             count: self.run_count(query)?,
             truncated,
@@ -13771,9 +13899,11 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         with_highlight: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SemanticLexicalPhase> {
         let voc = SearchText::new(match_nikud, match_taamim);
-        let (search_query, truncated) = self.build_smart_exact_query(query, facets, &voc, false)?;
+        let (search_query, truncated) =
+            self.build_smart_exact_query(query, facets, &voc, false, ranges)?;
         if !with_highlight {
             return self.semantic_candidates_from_query(
                 searcher,
@@ -13790,7 +13920,7 @@ impl SearchEngine {
         // expose no terms for it and leave every line unpainted. Facets are
         // dropped here — they filter documents, never highlights.
         let plain = SearchText::new(false, false);
-        let (display_query, _) = self.build_smart_exact_query(query, &[], &plain, false)?;
+        let (display_query, _) = self.build_smart_exact_query(query, &[], &plain, false, ranges)?;
         let HighlightPlan {
             query: plan_query,
             phrase,
@@ -13821,10 +13951,11 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         with_highlight: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SemanticLexicalPhase> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
-            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true)?;
+            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true, ranges)?;
 
         if !with_highlight {
             return self.semantic_candidates_from_query(
@@ -14010,13 +14141,17 @@ impl SearchEngine {
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
-            let (q, _) = self.build_exact_query(&query, &facets, &voc)?;
+            let (q, _) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
             self.run_search_stream(
                 q,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -14054,7 +14189,11 @@ impl SearchEngine {
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
@@ -14063,7 +14202,7 @@ impl SearchEngine {
             // The mark-free exact path never degrades under a collection
             // budget; the vocalized single-word path can (its term set is
             // materialized like an advanced word).
-            let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+            let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
             self.run_search_stream_with_counts(
                 q,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -14097,7 +14236,8 @@ impl SearchEngine {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let voc = SearchText::new(false, false);
-            let (query_built, truncated) = self.build_exact_query(&query, &[], &voc)?;
+            let (query_built, truncated) =
+                self.build_exact_query(&query, &[], &voc, &std::sync::Arc::default())?;
             self.run_search_stream_with_counts(
                 query_built,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -14127,6 +14267,7 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<u32> {
         Ok(self
             .count_exact_with_status(
@@ -14136,6 +14277,7 @@ impl SearchEngine {
                 match_taamim,
                 cancel_request_id,
                 bold_only,
+                line_ranges.clone(),
             )?
             .count)
     }
@@ -14150,13 +14292,17 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+        let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
             truncated,
@@ -14173,6 +14319,7 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_exact_with_status(
@@ -14182,6 +14329,7 @@ impl SearchEngine {
                 match_taamim,
                 cancel_request_id,
                 bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -14196,13 +14344,17 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+        let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
             truncated,
@@ -14220,6 +14372,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_exact_with_status(
@@ -14229,6 +14382,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -14243,10 +14397,14 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+        let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
             truncated,
@@ -14281,7 +14439,11 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
@@ -14305,6 +14467,7 @@ impl SearchEngine {
                     &match_mode,
                     true,
                     matches!(order, ResultsOrder::Relevance),
+                    &ranges,
                 )?;
             let (q, _) = self.apply_advanced_negative_query(
                 q,
@@ -14317,6 +14480,7 @@ impl SearchEngine {
                 &voc,
                 &negative_scope,
                 any_order.unwrap_or(false),
+                &ranges,
             )?;
             self.run_search(
                 q,
@@ -14367,7 +14531,11 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
@@ -14388,6 +14556,7 @@ impl SearchEngine {
                     &match_mode,
                     true,
                     matches!(order, ResultsOrder::Relevance),
+                    &ranges,
                 )?;
             let (q, truncated) = self.apply_advanced_negative_query(
                 q,
@@ -14400,6 +14569,7 @@ impl SearchEngine {
                 &voc,
                 &negative_scope,
                 any_order.unwrap_or(false),
+                &ranges,
             )?;
             self.run_search_and_count(
                 q,
@@ -14458,7 +14628,11 @@ impl SearchEngine {
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
@@ -14480,6 +14654,7 @@ impl SearchEngine {
                     &match_mode,
                     true,
                     matches!(order, ResultsOrder::Relevance),
+                    &ranges,
                 )?;
             let (q, _) = self.apply_advanced_negative_query(
                 q,
@@ -14492,6 +14667,7 @@ impl SearchEngine {
                 &voc,
                 &negative_scope,
                 any_order.unwrap_or(false),
+                &ranges,
             )?;
             self.run_search_stream(
                 q,
@@ -14554,7 +14730,11 @@ impl SearchEngine {
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
@@ -14576,6 +14756,7 @@ impl SearchEngine {
                     &match_mode,
                     true,
                     matches!(order, ResultsOrder::Relevance),
+                    &ranges,
                 )?;
             let (q, truncated) = self.apply_advanced_negative_query(
                 q,
@@ -14588,6 +14769,7 @@ impl SearchEngine {
                 &voc,
                 &negative_scope,
                 any_order.unwrap_or(false),
+                &ranges,
             )?;
             self.run_search_stream_with_counts(
                 q,
@@ -14642,6 +14824,7 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<u32> {
         Ok(self
             .count_advanced_with_status(
@@ -14665,6 +14848,7 @@ impl SearchEngine {
                 any_order,
                 cancel_request_id,
                 bold_only,
+                line_ranges.clone(),
             )?
             .count)
     }
@@ -14693,7 +14877,11 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
@@ -14711,6 +14899,7 @@ impl SearchEngine {
             &scope,
             &WordMatch::from_api(word_match_mode, word_match_count),
             true,
+            &ranges,
         )?;
         let (q, truncated) = self.apply_advanced_negative_query(
             q,
@@ -14723,6 +14912,7 @@ impl SearchEngine {
             &voc,
             &negative_scope,
             any_order.unwrap_or(false),
+            &ranges,
         )?;
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
@@ -14755,6 +14945,7 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_advanced_with_status(
@@ -14778,6 +14969,7 @@ impl SearchEngine {
                 any_order,
                 cancel_request_id,
                 bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -14806,7 +14998,11 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
@@ -14824,6 +15020,7 @@ impl SearchEngine {
             &scope,
             &WordMatch::from_api(word_match_mode, word_match_count),
             true,
+            &ranges,
         )?;
         let (q, truncated) = self.apply_advanced_negative_query(
             q,
@@ -14836,6 +15033,7 @@ impl SearchEngine {
             &voc,
             &negative_scope,
             any_order.unwrap_or(false),
+            &ranges,
         )?;
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
@@ -14869,6 +15067,7 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_advanced_with_status(
@@ -14892,6 +15091,7 @@ impl SearchEngine {
                 word_match_count,
                 any_order,
                 bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -14920,7 +15120,11 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
         let (q, _, _, truncated, _) = self.build_advanced_query(
@@ -14935,6 +15139,7 @@ impl SearchEngine {
             &scope,
             &WordMatch::from_api(word_match_mode, word_match_count),
             true,
+            &ranges,
         )?;
         let (q, truncated) = self.apply_advanced_negative_query(
             q,
@@ -14947,6 +15152,7 @@ impl SearchEngine {
             &voc,
             &negative_scope,
             any_order.unwrap_or(false),
+            &ranges,
         )?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
@@ -14970,7 +15176,11 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
@@ -14979,7 +15189,7 @@ impl SearchEngine {
                 // The vocalized query is a materialized TermSetQuery per token —
                 // it exposes its terms to the snippet generator by itself.
                 let (q, _) =
-                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
+                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc, &ranges)?;
                 return self.run_search(
                     q,
                     |_| Ok(HighlightPlan::none()),
@@ -15001,6 +15211,7 @@ impl SearchEngine {
                 max_distance,
                 rank,
                 self.search_text_field(&voc)?,
+                &ranges,
             )?;
             self.run_search(
                 q,
@@ -15037,14 +15248,18 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, truncated) =
-                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
+                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc, &ranges)?;
                 return self.run_search_and_count(
                     q,
                     |_| Ok(HighlightPlan::none()),
@@ -15067,6 +15282,7 @@ impl SearchEngine {
                 max_distance,
                 rank,
                 self.search_text_field(&voc)?,
+                &ranges,
             )?;
             self.run_search_and_count(
                 q,
@@ -15107,7 +15323,11 @@ impl SearchEngine {
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
@@ -15115,7 +15335,7 @@ impl SearchEngine {
             self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, _) =
-                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
+                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc, &ranges)?;
                 return self.run_search_stream(
                     q,
                     |_| Ok(HighlightPlan::none()),
@@ -15140,6 +15360,7 @@ impl SearchEngine {
                 max_distance,
                 rank,
                 self.search_text_field(&voc)?,
+                &ranges,
             )?;
             self.run_search_stream(
                 q,
@@ -15187,7 +15408,11 @@ impl SearchEngine {
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
             request.check()?;
@@ -15195,7 +15420,7 @@ impl SearchEngine {
             self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, truncated) =
-                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
+                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc, &ranges)?;
                 return self.run_search_stream_with_counts(
                     q,
                     |_| Ok(HighlightPlan::none()),
@@ -15221,6 +15446,7 @@ impl SearchEngine {
                 max_distance,
                 rank,
                 self.search_text_field(&voc)?,
+                &ranges,
             )?;
             self.run_search_stream_with_counts(
                 q,
@@ -15259,12 +15485,19 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         voc: &SearchText,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         if voc.any() {
-            self.build_fuzzy_query_vocalized(query, facets, max_distance, voc)
+            self.build_fuzzy_query_vocalized(query, facets, max_distance, voc, ranges)
         } else {
             Ok((
-                self.build_fuzzy_query(query, facets, max_distance, self.search_text_field(voc)?)?,
+                self.build_fuzzy_query(
+                    query,
+                    facets,
+                    max_distance,
+                    self.search_text_field(voc)?,
+                    ranges,
+                )?,
                 false,
             ))
         }
@@ -15283,6 +15516,7 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<u32> {
         Ok(self
             .count_fuzzy_with_status(
@@ -15293,6 +15527,7 @@ impl SearchEngine {
                 match_taamim,
                 cancel_request_id,
                 bold_only,
+                line_ranges.clone(),
             )?
             .count)
     }
@@ -15308,13 +15543,18 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
+        let (q, truncated) =
+            self.build_fuzzy_count_query(&query, &facets, max_distance, &voc, &ranges)?;
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
             truncated,
@@ -15332,6 +15572,7 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_fuzzy_with_status(
@@ -15342,6 +15583,7 @@ impl SearchEngine {
                 match_taamim,
                 cancel_request_id,
                 bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -15357,13 +15599,18 @@ impl SearchEngine {
         match_taamim: bool,
         cancel_request_id: Option<u32>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
+        let (q, truncated) =
+            self.build_fuzzy_count_query(&query, &facets, max_distance, &voc, &ranges)?;
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
             truncated,
@@ -15382,6 +15629,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_fuzzy_with_status(
@@ -15392,6 +15640,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -15407,10 +15656,15 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
+        let (q, truncated) =
+            self.build_fuzzy_count_query(&query, &facets, max_distance, &voc, &ranges)?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
             truncated,
@@ -15453,7 +15707,13 @@ impl SearchEngine {
         distance: Option<u32>,
         cross_line: bool,
     ) -> Box<dyn Query> {
-        self.filtered_phrase_query_for_tests(query, distance, cross_line, &[])
+        self.filtered_phrase_query_for_tests(
+            query,
+            distance,
+            cross_line,
+            &[],
+            &std::sync::Arc::default(),
+        )
     }
 
     #[cfg(test)]
@@ -15463,11 +15723,12 @@ impl SearchEngine {
         distance: Option<u32>,
         cross_line: bool,
         facets: &[String],
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Box<dyn Query> {
         let plain = SearchText::new(false, false);
         match distance {
             None => {
-                self.build_exact_query_with(query, facets, &plain, cross_line)
+                self.build_exact_query_with(query, facets, &plain, cross_line, ranges)
                     .unwrap()
                     .0
             }
@@ -15484,6 +15745,7 @@ impl SearchEngine {
                     &SearchScope::WordDistance,
                     &WordMatch::All,
                     cross_line,
+                    ranges,
                 )
                 .unwrap()
                 .0
@@ -15688,6 +15950,7 @@ impl SearchEngine {
         facets: Vec<String>,
         slop: u32,
         max_expansions: u32,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         let patterns: Vec<hebrew_query::WordPattern> = regex_terms
             .iter()
@@ -15707,6 +15970,7 @@ impl SearchEngine {
             &WordMatch::All,
             true,
             None,
+            ranges,
         )
     }
 
@@ -15723,6 +15987,7 @@ impl SearchEngine {
         voc: &SearchText,
         negative_scope: &SearchScope,
         any_order: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         if hebrew_query::split_query_words(negative_query).is_empty() {
             return Ok((positive_query, positive_truncated));
@@ -15742,6 +16007,7 @@ impl SearchEngine {
             negative_scope,
             &WordMatch::All,
             false,
+            ranges,
         )?;
 
         // שלילה בטווח "תחת אותה כותרת" פוסלת *סעיפים שלמים*: השאילתה שנבנתה
@@ -15804,15 +16070,16 @@ impl SearchEngine {
         match_mode: &WordMatch,
         cross_line: bool,
         ranking_roots: Option<&[Vec<String>]>,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         // Resolved up front: the same facet filter both narrows the section
         // pre-pass (fewer candidate sections to intersect) and gates the
         // final result set. סמנטיקת הממדים (OR בתוך ממד, AND ביניהם)
         // נבנית ב-facet_filter_query.
-        let facets_query: Option<Box<dyn Query>> = if facets.is_empty() {
+        let facets_query: Option<Box<dyn Query>> = if facets.is_empty() && ranges.is_empty() {
             None
         } else {
-            Some(self.facet_filter_query(&facets)?)
+            Some(self.facet_filter_query(&facets, ranges)?)
         };
         let expansion_scope = TermExpansionScope::new(
             self.index_reader.searcher(),
@@ -15868,6 +16135,7 @@ impl SearchEngine {
                         cross_line,
                         facets_query.as_deref(),
                         &expansion_scope,
+                        ranges,
                     )?;
                     let ranked = match ranking_roots {
                         Some(roots) => self.with_exact_phrase_boost(
@@ -15880,6 +16148,7 @@ impl SearchEngine {
                             cross_line,
                             facets_query.as_deref(),
                             &expansion_scope,
+                            ranges,
                         )?,
                         None => phrase,
                     };
@@ -15917,6 +16186,7 @@ impl SearchEngine {
         cross_line: bool,
         facets_query: Option<&dyn Query>,
         expansion_scope: &TermExpansionScope,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         let exact: Vec<hebrew_query::WordPattern> = roots
             .iter()
@@ -15951,6 +16221,7 @@ impl SearchEngine {
             cross_line,
             facets_query,
             expansion_scope,
+            ranges,
         )?;
         Ok(Box::new(BooleanQuery::new(vec![
             (Occur::Must, phrase),
@@ -15998,6 +16269,7 @@ impl SearchEngine {
         cross_line: bool,
         facets_query: Option<&dyn Query>,
         expansion_scope: &TermExpansionScope,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         let Proximity::Ordered(gaps) = proximity else {
             // Cross-line matching assumes an order; any-order stays within a line.
@@ -16008,6 +16280,7 @@ impl SearchEngine {
                 false,
                 facets_query,
                 expansion_scope,
+                ranges,
             );
         };
         debug_assert_eq!(gaps.len() + 1, regex_terms.len());
@@ -16056,12 +16329,12 @@ impl SearchEngine {
                 .collect();
             if !cross_line {
                 return Ok((
-                    self.with_pdf_layout(inline, text_field, &words, gaps, facets_query)?,
+                    self.with_pdf_layout(inline, text_field, &words, gaps, facets_query, ranges)?,
                     false,
                 ));
             }
             return Ok((
-                self.with_cross_line(inline, text_field, &words, gaps, facets_query)?,
+                self.with_cross_line(inline, text_field, &words, gaps, facets_query, ranges)?,
                 false,
             ));
         }
@@ -16084,6 +16357,7 @@ impl SearchEngine {
             cross_line,
             facets_query,
             expansion_scope,
+            ranges,
         )
     }
 
@@ -16097,6 +16371,7 @@ impl SearchEngine {
         cross_line: bool,
         facets_query: Option<&dyn Query>,
         expansion_scope: &TermExpansionScope,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         // Materialize every *distinct* branch set once, in parallel, only
         // after the exact engine is known to be unusable. This is the costly
@@ -16165,12 +16440,12 @@ impl SearchEngine {
         };
         if !cross_line {
             return Ok((
-                self.with_pdf_layout(inline, text_field, &words, gaps, facets_query)?,
+                self.with_pdf_layout(inline, text_field, &words, gaps, facets_query, ranges)?,
                 truncated,
             ));
         }
         Ok((
-            self.with_cross_line(inline, text_field, &words, gaps, facets_query)?,
+            self.with_cross_line(inline, text_field, &words, gaps, facets_query, ranges)?,
             truncated,
         ))
     }
@@ -16716,7 +16991,11 @@ impl SearchEngine {
     /// `TermSetQuery` (OR, בהתאמת-קידומת של facet); בין קבוצות — AND.
     /// כך "תקופת ראשונים AND המדף הנבחר" מתנהג נכון, בעוד קריאה עם
     /// נתיבי קטגוריות בלבד שקולה בדיוק להתנהגות הקודמת (קבוצה אחת).
-    fn facet_filter_query(&self, facets: &[String]) -> Result<Box<dyn Query>> {
+    fn facet_filter_query(
+        &self,
+        facets: &[String],
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+    ) -> Result<Box<dyn Query>> {
         let topics_f = self.schema.get_field("topics")?;
         // הסדר דטרמיניסטי: קטגוריות תחילה ואז הממדים לפי סדר ההגדרה —
         // אינדקס 0 = קטגוריות, i+1 = הממד ה-i.
@@ -16740,19 +17019,19 @@ impl SearchEngine {
                 )
             })
             .collect();
-        Ok(match clauses.len() {
+        Ok(ranges.apply(match clauses.len() {
             // אין facets — פילטר ריק לא אמור להיקרא, אבל אם כן: הכל עובר.
             0 => Box::new(AllQuery),
             1 => clauses.pop().expect("one clause").1,
             _ => Box::new(BooleanQuery::new(clauses)),
-        })
+        }))
     }
 
     fn term_expansion_scope(&self, facets: &[String]) -> Result<TermExpansionScope> {
         let filter = if facets.is_empty() {
             None
         } else {
-            Some(self.facet_filter_query(facets)?)
+            Some(self.facet_filter_query(facets, &Arc::default())?)
         };
         Ok(TermExpansionScope::new(
             self.index_reader.searcher(),
@@ -16773,8 +17052,9 @@ impl SearchEngine {
         query_str: &str,
         facets: &[String],
         voc: &SearchText,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
-        self.build_exact_query_with(query_str, facets, voc, true)
+        self.build_exact_query_with(query_str, facets, voc, true, ranges)
     }
 
     /// [`Self::build_exact_query`]; `cross_line: false` keeps a phrase inside one line.
@@ -16784,12 +17064,13 @@ impl SearchEngine {
         facets: &[String],
         voc: &SearchText,
         cross_line: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         if voc.any() {
-            return self.build_exact_query_vocalized(query_str, facets, voc);
+            return self.build_exact_query_vocalized(query_str, facets, voc, ranges);
         }
-        let facets_query = (!facets.is_empty())
-            .then(|| self.facet_filter_query(facets))
+        let facets_query = (!facets.is_empty() || !ranges.is_empty())
+            .then(|| self.facet_filter_query(facets, ranges))
             .transpose()?;
         let text_f = self.search_text_field(voc)?;
         let token_texts = self.index_token_texts(query_str)?;
@@ -16813,9 +17094,23 @@ impl SearchEngine {
                 let gaps = vec![0; words.len() - 1];
                 let inline = quote_expansion::phrase_query(&searcher, text_f, &token_texts, 0)?;
                 if cross_line {
-                    self.with_cross_line(inline, text_f, &words, &gaps, facets_query.as_deref())?
+                    self.with_cross_line(
+                        inline,
+                        text_f,
+                        &words,
+                        &gaps,
+                        facets_query.as_deref(),
+                        ranges,
+                    )?
                 } else {
-                    self.with_pdf_layout(inline, text_f, &words, &gaps, facets_query.as_deref())?
+                    self.with_pdf_layout(
+                        inline,
+                        text_f,
+                        &words,
+                        &gaps,
+                        facets_query.as_deref(),
+                        ranges,
+                    )?
                 }
             }
             _ => quote_expansion::phrase_query(&searcher, text_f, &token_texts, 0)?,
@@ -16840,9 +17135,10 @@ impl SearchEngine {
         facets: &[String],
         voc: &SearchText,
         cross_line: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         if !smart_query::has_alternatives(query) {
-            return self.build_exact_query_with(query, facets, voc, cross_line);
+            return self.build_exact_query_with(query, facets, voc, cross_line, ranges);
         }
         if voc.any() {
             let patterns = self
@@ -16854,6 +17150,7 @@ impl SearchEngine {
                 &patterns,
                 facets,
                 self.search_text_field(voc)?,
+                ranges,
             );
         }
         let alternatives = self
@@ -16863,8 +17160,8 @@ impl SearchEngine {
             .collect::<Vec<_>>();
         let searcher = self.index_reader.searcher();
         let field = self.search_text_field(voc)?;
-        let filter = (!facets.is_empty())
-            .then(|| self.facet_filter_query(facets))
+        let filter = (!facets.is_empty() || !ranges.is_empty())
+            .then(|| self.facet_filter_query(facets, ranges))
             .transpose()?;
         let query = match alternatives.as_slice() {
             [] => Box::new(EmptyQuery) as Box<dyn Query>,
@@ -16895,6 +17192,7 @@ impl SearchEngine {
                         &words,
                         &vec![0; words.len() - 1],
                         filter.as_deref(),
+                        ranges,
                     )?
                 } else {
                     phrase
@@ -16922,6 +17220,7 @@ impl SearchEngine {
         words: &[cross_line::CrossLineWord],
         gaps: &[u32],
         facets_query: Option<&dyn Query>,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         if text_field != self.schema.get_field("text")?
             && self.schema.get_field(bold_text::TEXT_FIELD).ok() != Some(text_field)
@@ -16934,7 +17233,11 @@ impl SearchEngine {
                     (Occur::Should, inline),
                     (
                         Occur::Should,
-                        Box::new(cross.with_filter(facets_query.map(|query| query.box_clone()))),
+                        Box::new(
+                            cross
+                                .with_line_ranges(ranges)
+                                .with_filter(facets_query.map(|query| query.box_clone())),
+                        ),
                     ),
                 ])),
                 None => inline,
@@ -16959,6 +17262,7 @@ impl SearchEngine {
         words: &[cross_line::CrossLineWord],
         gaps: &[u32],
         facets_query: Option<&dyn Query>,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         if text_field != self.schema.get_field("text")? || !self.has_pdf_layout_markers()? {
             return Ok(inline);
@@ -16971,6 +17275,7 @@ impl SearchEngine {
                         Occur::Should,
                         Box::new(
                             query
+                                .with_line_ranges(ranges)
                                 .only_pdf_layouts()
                                 .with_filter(facets_query.map(|query| query.box_clone())),
                         ),
@@ -16987,13 +17292,14 @@ impl SearchEngine {
         query_str: &str,
         facets: &[String],
         voc: &SearchText,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         let tokens = self.index_token_texts_with("hebrew_vocalized_query", query_str)?;
         let patterns: Vec<String> = tokens
             .iter()
             .map(|t| hebrew_query::vocalized_token_pattern(t, voc))
             .collect();
-        self.build_vocalized_exact_patterns(&patterns, facets, self.search_text_field(voc)?)
+        self.build_vocalized_exact_patterns(&patterns, facets, self.search_text_field(voc)?, ranges)
     }
 
     fn build_vocalized_exact_patterns(
@@ -17001,6 +17307,7 @@ impl SearchEngine {
         patterns: &[String],
         facets: &[String],
         text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         let voc_field = text_f;
         let (main_query, truncated): (Box<dyn Query>, bool) = match patterns.len() {
@@ -17031,6 +17338,7 @@ impl SearchEngine {
                     false,
                     None,
                     &self.term_expansion_scope(facets)?,
+                    ranges,
                 )?
             }
         };
@@ -17040,7 +17348,7 @@ impl SearchEngine {
             Ok((
                 Box::new(BooleanQuery::new(vec![
                     (Occur::Must, main_query),
-                    (Occur::Must, self.facet_filter_query(facets)?),
+                    (Occur::Must, self.facet_filter_query(facets, ranges)?),
                 ])),
                 truncated,
             ))
@@ -17105,6 +17413,7 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         voc: &SearchText,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -17116,10 +17425,10 @@ impl SearchEngine {
         }
         let voc_field = self.search_text_field(voc)?;
         let searcher = self.index_reader.searcher();
-        let facets_query = if facets.is_empty() {
+        let facets_query = if facets.is_empty() && ranges.is_empty() {
             None
         } else {
-            Some(self.facet_filter_query(facets)?)
+            Some(self.facet_filter_query(facets, ranges)?)
         };
         let expansion_scope =
             TermExpansionScope::new(searcher.clone(), facets, facets_query.as_deref());
@@ -17223,6 +17532,7 @@ impl SearchEngine {
         max_distance: u8,
         rank: bool,
         text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         // Tantivy only rejects distances above 2 when the query executes
         // (InvalidArgument from FuzzyTermQuery's weight); validate upfront so
@@ -17288,8 +17598,8 @@ impl SearchEngine {
         if rank {
             clauses.extend(Self::exact_phrase_boost(&searcher, text_f, term_texts)?);
         }
-        if !facets.is_empty() {
-            clauses.push((Occur::Must, self.facet_filter_query(facets)?));
+        if !facets.is_empty() || !ranges.is_empty() {
+            clauses.push((Occur::Must, self.facet_filter_query(facets, ranges)?));
         }
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
@@ -17348,11 +17658,12 @@ impl SearchEngine {
         max_distance: u8,
         voc: &SearchText,
         rank: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         let (fuzzy, mut truncated) = if smart_query::has_alternatives(query) {
-            self.build_smart_fuzzy_alternatives(query, facets, max_distance, voc, rank)?
+            self.build_smart_fuzzy_alternatives(query, facets, max_distance, voc, rank, ranges)?
         } else if voc.any() {
-            self.build_fuzzy_query_vocalized(query, facets, max_distance, voc)?
+            self.build_fuzzy_query_vocalized(query, facets, max_distance, voc, ranges)?
         } else {
             let words = self.index_token_texts(query)?;
             (
@@ -17363,6 +17674,7 @@ impl SearchEngine {
                     max_distance,
                     rank,
                     self.search_text_field(voc)?,
+                    ranges,
                 )?,
                 false,
             )
@@ -17376,7 +17688,7 @@ impl SearchEngine {
             // A quote's own words must occur literally and consecutively. This includes
             // single-word quotes and works without lexical.db. Preserve typed vocalization.
             let (literal, literal_truncated) =
-                self.build_smart_exact_query(&phrase, &[], voc, false)?;
+                self.build_smart_exact_query(&phrase, &[], voc, false, ranges)?;
             truncated |= literal_truncated;
             clauses.push((Occur::Must, literal));
         }
@@ -17390,6 +17702,7 @@ impl SearchEngine {
         max_distance: u8,
         voc: &SearchText,
         rank: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -17414,7 +17727,7 @@ impl SearchEngine {
             let mut choices = Vec::new();
             for word in alternatives {
                 let (query, capped) = if voc.any() {
-                    self.build_fuzzy_query_vocalized(word, &[], max_distance, voc)?
+                    self.build_fuzzy_query_vocalized(word, &[], max_distance, voc, ranges)?
                 } else {
                     (
                         self.build_fuzzy_search_query(
@@ -17424,6 +17737,7 @@ impl SearchEngine {
                             max_distance,
                             rank,
                             self.search_text_field(voc)?,
+                            ranges,
                         )?,
                         false,
                     )
@@ -17482,8 +17796,8 @@ impl SearchEngine {
                 }
             }
         }
-        if !facets.is_empty() {
-            clauses.push((Occur::Must, self.facet_filter_query(facets)?));
+        if !facets.is_empty() || !ranges.is_empty() {
+            clauses.push((Occur::Must, self.facet_filter_query(facets, ranges)?));
         }
         Ok((Box::new(BooleanQuery::new(clauses)), truncated))
     }
@@ -17495,10 +17809,11 @@ impl SearchEngine {
         max_distance: u8,
         match_nikud: bool,
         match_taamim: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<CountResult> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (query, truncated) =
-            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, false)?;
+            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, false, ranges)?;
         Ok(CountResult {
             count: self.run_count(query)?,
             truncated,
@@ -17516,10 +17831,11 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         order: &ResultsOrder,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SearchPageResult> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
-            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true)?;
+            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true, ranges)?;
         self.run_search_and_count(
             search_query,
             |searcher| self.smart_fuzzy_highlight_plan(searcher, query, max_distance, &voc),
@@ -17576,10 +17892,19 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         let token_texts = self.index_token_texts(query)?;
         let phrases = self.quoted_phrase_token_groups(query)?;
-        self.build_fuzzy_search_query(&token_texts, &phrases, facets, max_distance, false, text_f)
+        self.build_fuzzy_search_query(
+            &token_texts,
+            &phrases,
+            facets,
+            max_distance,
+            false,
+            text_f,
+            ranges,
+        )
     }
 
     /// Approximate (`fuzzy`) recall query. Routes through the lexical builder
@@ -17600,11 +17925,27 @@ impl SearchEngine {
         max_distance: u8,
         rank: bool,
         text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         if self.magic_dict.is_some() {
-            self.build_lexical_fuzzy_query(term_texts, phrases, facets, max_distance, rank, text_f)
+            self.build_lexical_fuzzy_query(
+                term_texts,
+                phrases,
+                facets,
+                max_distance,
+                rank,
+                text_f,
+                ranges,
+            )
         } else {
-            self.build_fuzzy_query_from_terms(term_texts, facets, max_distance, rank, text_f)
+            self.build_fuzzy_query_from_terms(
+                term_texts,
+                facets,
+                max_distance,
+                rank,
+                text_f,
+                ranges,
+            )
         }
     }
 
@@ -17623,6 +17964,7 @@ impl SearchEngine {
         max_distance: u8,
         rank: bool,
         text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -17751,8 +18093,8 @@ impl SearchEngine {
                 ));
             }
         }
-        if !facets.is_empty() {
-            clauses.push((Occur::Must, self.facet_filter_query(facets)?));
+        if !facets.is_empty() || !ranges.is_empty() {
+            clauses.push((Occur::Must, self.facet_filter_query(facets, ranges)?));
         }
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
@@ -17872,6 +18214,7 @@ impl SearchEngine {
         scope: &SearchScope,
         match_mode: &WordMatch,
         cross_line: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<AdvancedQueryBuild> {
         self.build_advanced_query_ranked(
             query,
@@ -17886,6 +18229,7 @@ impl SearchEngine {
             match_mode,
             cross_line,
             false,
+            ranges,
         )
     }
 
@@ -17907,6 +18251,7 @@ impl SearchEngine {
         match_mode: &WordMatch,
         cross_line: bool,
         rank: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<AdvancedQueryBuild> {
         // The vocalized mode is requested either by the global API flags or
         // by a per-word "ניקוד"/"טעמים" option; the per-word requirement
@@ -17989,6 +18334,7 @@ impl SearchEngine {
             text_field,
             scope,
             cross_line,
+            ranges,
         )?;
         // Tiers compare mark-free text, so the vocalized field stays unranked.
         // One root list per query word: the typed form and its alternatives.
@@ -18030,6 +18376,7 @@ impl SearchEngine {
             match_mode,
             cross_line,
             ranking_roots.as_deref(),
+            ranges,
         )?;
         let (query, truncated, acronym_patterns) = if acronym_alts.is_empty() {
             (main_query, main_truncated, Vec::new())
@@ -18077,6 +18424,7 @@ impl SearchEngine {
         text_field: Field,
         scope: &SearchScope,
         cross_line: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Vec<AcronymAlternative>> {
         let Some(dict) = self.acronym_dict.as_ref() else {
             return Ok(Vec::new());
@@ -18143,6 +18491,7 @@ impl SearchEngine {
                 &WordMatch::All,
                 cross_line,
                 None,
+                ranges,
             )?;
             out.push((alt_query, truncated, literal_patterns));
         }
@@ -21633,7 +21982,11 @@ impl SearchEngine {
         cancellation: &UserRegexCancellationToken,
         sink: StreamSink<UserRegexStreamUpdate>,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let mut emit = |update: UserRegexStreamUpdate| sink.add(update).is_ok();
         let result = self.user_regex_stream_into(
             &raw,
@@ -21645,6 +21998,7 @@ impl SearchEngine {
             &cancellation.flag,
             &mut emit,
             bold_only.unwrap_or(false),
+            &ranges,
         );
         Self::surface_stream_error(&sink, result)
     }
@@ -21664,11 +22018,12 @@ impl SearchEngine {
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         emit: &mut dyn FnMut(UserRegexStreamUpdate) -> bool,
         bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<()> {
         let regex = Self::user_regex(raw)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
-            let ctx = self.user_regex_line_search(&searcher, facets, cancel, bold_only)?;
+            let ctx = self.user_regex_line_search(&searcher, facets, cancel, bold_only, ranges)?;
             let hl = HighlightConfig::default();
             let page = crate::user_regex::Page {
                 offset,
@@ -21683,6 +22038,7 @@ impl SearchEngine {
         }
         self.user_regex_term_stream(
             &searcher, &regex, facets, limit, offset, order, chunk_size, cancel, emit, bold_only,
+            ranges,
         )
     }
 
@@ -21693,7 +22049,11 @@ impl SearchEngine {
         facets: Vec<String>,
         cancellation: &UserRegexCancellationToken,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
@@ -21703,6 +22063,7 @@ impl SearchEngine {
                 &facets,
                 cancellation,
                 bold_only.unwrap_or(false),
+                &ranges,
             )?;
             return Ok(CountResult {
                 count: outcome.count(),
@@ -21715,6 +22076,7 @@ impl SearchEngine {
             &facets,
             &cancellation.flag,
             bold_only.unwrap_or(false),
+            &ranges,
         )?;
         let count = Self::user_regex_checked(&cancellation.flag, searcher.search(&*query, &Count))?;
         Ok(CountResult {
@@ -21730,7 +22092,11 @@ impl SearchEngine {
         facets: Vec<String>,
         cancellation: &UserRegexCancellationToken,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
@@ -21740,6 +22106,7 @@ impl SearchEngine {
                 &facets,
                 cancellation,
                 bold_only.unwrap_or(false),
+                &ranges,
             )?;
             return Ok(BookCountResult {
                 counts: outcome.book_counts.clone(),
@@ -21752,6 +22119,7 @@ impl SearchEngine {
             &facets,
             &cancellation.flag,
             bold_only.unwrap_or(false),
+            &ranges,
         )?;
         let counts = Self::user_regex_checked(
             &cancellation.flag,
@@ -21770,7 +22138,11 @@ impl SearchEngine {
         facet_prefix: String,
         cancellation: &UserRegexCancellationToken,
         bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
         let (query, truncated): (Box<dyn Query>, bool) =
@@ -21781,6 +22153,7 @@ impl SearchEngine {
                     &facets,
                     cancellation,
                     bold_only.unwrap_or(false),
+                    &ranges,
                 )?;
                 (
                     Box::new(crate::user_regex::HitSetQuery::new(&searcher, &outcome)),
@@ -21793,6 +22166,7 @@ impl SearchEngine {
                     &facets,
                     &cancellation.flag,
                     bold_only.unwrap_or(false),
+                    &ranges,
                 )?;
                 (query, truncated)
             };
@@ -21834,16 +22208,18 @@ impl SearchEngine {
         facets: &[String],
         cancel: &'a std::sync::atomic::AtomicBool,
         bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<crate::user_regex::LineSearch<'a>> {
         self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
         let (order_epoch, order) = self.order_tables()?;
         Ok(crate::user_regex::LineSearch {
             searcher,
             schema: &self.schema,
-            scope: (!facets.is_empty())
-                .then(|| self.facet_filter_query(facets))
+            scope: (!facets.is_empty() || !ranges.is_empty())
+                .then(|| self.facet_filter_query(facets, ranges))
                 .transpose()?,
             facets: facets.to_vec(),
+            ranges: Arc::clone(ranges),
             cancel,
             max_hits: crate::user_regex::MAX_LINE_HITS,
             order,
@@ -21859,8 +22235,10 @@ impl SearchEngine {
         facets: &[String],
         cancellation: &UserRegexCancellationToken,
         bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Arc<crate::user_regex::LineOutcome>> {
-        let ctx = self.user_regex_line_search(searcher, facets, &cancellation.flag, bold_only)?;
+        let ctx =
+            self.user_regex_line_search(searcher, facets, &cancellation.flag, bold_only, ranges)?;
         let outcome = crate::user_regex::run_line_search(&ctx, regex, None, &mut |_| true)?;
         anyhow::ensure!(!cancellation.is_cancelled(), crate::user_regex::CANCELLED);
         outcome.ok_or_else(|| anyhow::anyhow!(crate::user_regex::CANCELLED))
@@ -21876,6 +22254,7 @@ impl SearchEngine {
         facets: &[String],
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<UserRegexTermQuery> {
         let text_field =
             self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
@@ -21897,8 +22276,8 @@ impl SearchEngine {
             truncated |= found.truncated;
             sets.push(found.terms);
         }
-        let facets_query = (!facets.is_empty())
-            .then(|| self.facet_filter_query(facets))
+        let facets_query = (!facets.is_empty() || !ranges.is_empty())
+            .then(|| self.facet_filter_query(facets, ranges))
             .transpose()?;
         let terms_of = |set: &Vec<String>| -> Vec<Term> {
             set.iter()
@@ -21926,6 +22305,7 @@ impl SearchEngine {
                 &words,
                 &vec![0; n - 1],
                 facets_query.as_deref(),
+                ranges,
             )?
         };
         let query: Box<dyn Query> = match facets_query {
@@ -21956,6 +22336,7 @@ impl SearchEngine {
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         emit: &mut dyn FnMut(UserRegexStreamUpdate) -> bool,
         bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<()> {
         use std::sync::atomic::Ordering;
         let kind = regex.kind.api();
@@ -21979,7 +22360,7 @@ impl SearchEngine {
             done,
             cancelled,
         };
-        let built = self.user_regex_term_query(searcher, regex, facets, cancel, bold_only);
+        let built = self.user_regex_term_query(searcher, regex, facets, cancel, bold_only, ranges);
         if cancel.load(Ordering::Relaxed) {
             emit(event(Vec::new(), None, false, true, true));
             return Ok(());

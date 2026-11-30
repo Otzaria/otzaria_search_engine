@@ -1,0 +1,399 @@
+use crate::api::search_engine::*;
+use std::collections::HashMap;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+fn engine(books: &[(&str, &str, String)]) -> (SearchEngine, TempDir) {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    for (number, (path, facet, text)) in books.iter().enumerate() {
+        engine
+            .add_text_book_placed(
+                format!("ספר {number}"),
+                (*facet).into(),
+                (*path).into(),
+                number as u32,
+                5,
+                text.clone(),
+                None,
+                TextStorage::InIndex,
+                None,
+            )
+            .unwrap();
+    }
+    engine.commit().unwrap();
+    (engine, dir)
+}
+
+fn range(path: &str, start: u32, end: Option<u32>) -> BookLineRange {
+    BookLineRange {
+        file_path: path.into(),
+        start,
+        end,
+    }
+}
+
+fn exact(
+    engine: &SearchEngine,
+    query: &str,
+    ranges: Vec<BookLineRange>,
+    limit: u32,
+    offset: u32,
+) -> Vec<SearchResult> {
+    engine
+        .search_exact(
+            query.into(),
+            vec![],
+            limit,
+            offset,
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            None,
+            None,
+            None,
+            Some(ranges),
+        )
+        .unwrap()
+}
+
+fn advanced(
+    engine: &SearchEngine,
+    query: &str,
+    negative: &str,
+    scope: SearchScope,
+    ranges: Vec<BookLineRange>,
+) -> Vec<SearchResult> {
+    engine
+        .search_advanced(
+            query.into(),
+            negative.into(),
+            vec![],
+            100,
+            0,
+            0,
+            0,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            scope,
+            SearchScope::SameSection,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(ranges),
+        )
+        .unwrap()
+}
+
+fn regex(
+    engine: &SearchEngine,
+    query: &str,
+    ranges: Vec<BookLineRange>,
+) -> (Vec<SearchResult>, u32) {
+    let mut results = Vec::new();
+    let mut total = None;
+    engine
+        .user_regex_stream_into(
+            query,
+            &[],
+            100,
+            0,
+            &ResultsOrder::Catalogue,
+            2,
+            &Arc::default(),
+            &mut |update| {
+                results.extend(update.results);
+                total = update.total_count.or(total);
+                true
+            },
+            false,
+            &crate::line_ranges::LineRanges::new(&ranges).unwrap(),
+        )
+        .unwrap();
+    (results, total.unwrap())
+}
+
+#[test]
+fn heading_range_filters_before_pagination_total_book_and_facet_counts() {
+    let text = (0..100)
+        .map(|i| format!("מחט מופע {i} בתוך הספר"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (engine, _dir) = engine(&[
+        ("id:7", "/א", text.clone()),
+        ("uid:7", "/ב", text.clone()),
+        ("db:shelf:7", "/ג", text),
+    ]);
+    let ranges = vec![range("id:7", 40, Some(45))];
+    let page = exact(&engine, "מחט", ranges.clone(), 2, 2);
+    assert_eq!(
+        page.iter()
+            .map(|r| (r.file_path.as_str(), r.segment))
+            .collect::<Vec<_>>(),
+        [("id:7", 42), ("id:7", 43)]
+    );
+    assert_eq!(
+        engine
+            .count_exact(
+                "מחט".into(),
+                vec![],
+                false,
+                false,
+                None,
+                None,
+                Some(ranges.clone()),
+            )
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        engine
+            .count_by_book_exact(
+                "מחט".into(),
+                vec![],
+                false,
+                false,
+                None,
+                None,
+                Some(ranges.clone()),
+            )
+            .unwrap(),
+        HashMap::from([("id:7".into(), 5)])
+    );
+    let facets = engine
+        .get_facet_counts_exact("מחט".into(), vec![], "/".into(), false, false, None, Some(ranges))
+        .unwrap();
+    assert_eq!(
+        facets
+            .iter()
+            .map(|f| (f.path.as_str(), f.count))
+            .collect::<Vec<_>>(),
+        [("/א", 5)]
+    );
+}
+
+#[test]
+fn heading_ranges_union_overlap_intersect_facets_and_clear_without_leaking_cache() {
+    let text = "מחט אחת\nמחט שתים\nמחט שלוש\nמחט ארבע".to_string();
+    let (engine, _dir) = engine(&[("id:7", "/א", text.clone()), ("uid:7", "/ב", text)]);
+    let ranges = vec![
+        range("id:7", 1, Some(3)),
+        range("id:7", 2, None),
+        range("uid:7", 3, None),
+    ];
+    assert_eq!(exact(&engine, "מחט", ranges.clone(), 100, 0).len(), 4);
+    assert_eq!(
+        engine
+            .count_exact(
+                "מחט".into(),
+                vec!["/ב".into()],
+                false,
+                false,
+                None,
+                None,
+                Some(ranges),
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(exact(&engine, "מחט", vec![], 100, 0).len(), 8);
+    assert!(exact(&engine, "מחט", vec![range("db:other:7", 0, None)], 100, 0).is_empty());
+}
+
+#[test]
+fn heading_range_requires_both_sides_of_supported_cross_line_phrases() {
+    let (engine, _dir) = engine(&[("id:7", "/א", "מילים לפני שמע\nישראל מילים אחרי".into())]);
+    assert_eq!(
+        exact(&engine, "שמע ישראל", vec![], 100, 0).len(),
+        1,
+        "the unfiltered fixture must match the cross-line phrase"
+    );
+    for (end, expected) in [(1, 0), (2, 1)] {
+        let ranges = vec![range("id:7", 0, Some(end))];
+        assert_eq!(
+            exact(&engine, "שמע ישראל", ranges.clone(), 100, 0).len(),
+            expected
+        );
+        assert_eq!(
+            engine
+                .count_exact(
+                    "שמע ישראל".into(),
+                    vec![],
+                    false,
+                    false,
+                    None,
+                    None,
+                    Some(ranges.clone()),
+                )
+                .unwrap(),
+            expected as u32,
+        );
+        assert_eq!(
+            advanced(
+                &engine,
+                "שמע ישראל",
+                "",
+                SearchScope::WordDistance,
+                ranges.clone()
+            )
+            .len(),
+            expected
+        );
+        assert_eq!(regex(&engine, "/שמע ישראל/", ranges).0.len(), expected);
+    }
+    assert!(exact(
+        &engine,
+        "שמע ישראל",
+        vec![range("id:7", 1, Some(2))],
+        100,
+        0
+    )
+    .is_empty());
+}
+
+#[test]
+fn heading_range_fuzzy_matches_stay_in_the_allowed_lines() {
+    let (engine, _dir) = engine(&[("id:7", "/א", "מילים לפני שמע\nישראל מילים אחרי".into())]);
+    let search = |query: &str, ranges: Vec<BookLineRange>| {
+        engine
+            .search_fuzzy(
+                query.into(),
+                vec![],
+                100,
+                0,
+                1,
+                ResultsOrder::Catalogue,
+                false,
+                false,
+                None,
+                None,
+                None,
+                Some(ranges),
+            )
+            .unwrap()
+    };
+    // Fuzzy mode requires all words in one line; ranges preserve that contract.
+    assert!(search("שמע ישראל", vec![]).is_empty());
+    assert_eq!(search("ישרל", vec![]).len(), 1);
+    assert!(search("ישרל", vec![range("id:7", 0, Some(1))]).is_empty());
+    let found = search("ישרל", vec![range("id:7", 1, Some(2))]);
+    assert_eq!(
+        found
+            .iter()
+            .map(|result| result.segment)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+}
+
+#[test]
+fn heading_range_constrains_same_section_intersection_and_negative_prepasses() {
+    let (engine, _dir) = engine(&[("id:7", "/א", "ראשון\nנוסף".into())]);
+    let narrow = vec![range("id:7", 0, Some(1))];
+    let both = vec![range("id:7", 0, Some(2))];
+    assert!(advanced(
+        &engine,
+        "ראשון נוסף",
+        "",
+        SearchScope::SameSection,
+        narrow.clone()
+    )
+    .is_empty());
+    assert_eq!(
+        advanced(
+            &engine,
+            "ראשון נוסף",
+            "",
+            SearchScope::SameSection,
+            both.clone()
+        )
+        .len(),
+        2
+    );
+    assert_eq!(
+        advanced(&engine, "ראשון", "נוסף", SearchScope::SameSection, narrow).len(),
+        1
+    );
+    assert!(advanced(&engine, "ראשון", "נוסף", SearchScope::SameSection, both).is_empty());
+}
+
+#[test]
+fn heading_range_changes_user_regex_line_cache_without_changing_facets() {
+    let (engine, _dir) = engine(&[("id:7", "/א", "מחט אחת\nמחט שתים\nמחט שלוש".into())]);
+    for (start, end, expected) in [
+        (0, 3, vec![0, 1, 2]),
+        (1, 2, vec![1]),
+        (2, 3, vec![2]),
+        (0, 3, vec![0, 1, 2]),
+    ] {
+        let (results, count) = regex(&engine, "/^מחט.*$/", vec![range("id:7", start, Some(end))]);
+        assert_eq!(
+            results.iter().map(|r| r.segment).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(count as usize, expected.len());
+    }
+}
+
+#[test]
+fn heading_range_is_preserved_by_smart_lexical_and_semantic_fallback_pages() {
+    let (engine, _dir) = engine(&[("id:7", "/א", "מחט אחת\nמחט שתים\nמחט שלוש\nמחט ארבע".into())]);
+    let ranges = vec![range("id:7", 1, Some(4))];
+    let lexical = engine
+        .search_smart_lexical(
+            "מחט".into(),
+            vec![],
+            1,
+            1,
+            SemanticLexicalMode::Exact,
+            1,
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            None,
+            None,
+            Some(ranges.clone()),
+        )
+        .unwrap();
+    assert_eq!(lexical.iter().map(|r| r.segment).collect::<Vec<_>>(), [2]);
+    let semantic = engine
+        .search_semantic_ordered(
+            "מחט".into(),
+            vec![],
+            1,
+            1,
+            SemanticLexicalMode::Exact,
+            1,
+            SemanticRetrievalMode::Hybrid,
+            None,
+            false,
+            false,
+            None,
+            None,
+            Some("range-fallback".into()),
+            Some(ResultsOrder::Catalogue),
+            &SemanticCancellationToken::new(),
+            Some(ranges),
+        )
+        .unwrap();
+    assert_eq!(
+        semantic
+            .results
+            .iter()
+            .map(|r| r.segment)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(semantic.total_count, 3);
+    assert!(semantic.fallback_reason.is_some());
+}
