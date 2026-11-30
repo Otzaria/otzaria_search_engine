@@ -4513,6 +4513,487 @@ fn phrase_position_over_budget_truncates_with_flag() {
         .unwrap();
     assert!(status.truncated, "per-position overflow must surface");
     assert_eq!(status.count, 1, "the surviving target phrase still matches");
+    let empty_partial = engine
+        .count_with_status(
+            vec!["מלה.*".into(), "איןמילהכזאת".into()],
+            &["/root".into()],
+            0,
+            100,
+        )
+        .unwrap();
+    assert_eq!(empty_partial.count, 0);
+    assert!(
+        empty_partial.truncated,
+        "an empty phrase must retain every position's partial flag"
+    );
+}
+
+const ISSUE_5903_QUERY: &str = "לא נתכונו אצלי אותן הדברים שכתבת";
+
+fn issue_5903_page(
+    engine: &SearchEngine,
+    facets: Vec<String>,
+    prefix_option: Option<&str>,
+    any_order: bool,
+    limit: u32,
+    offset: u32,
+) -> SearchPageResult {
+    let options = if let Some(prefix_option) = prefix_option {
+        ISSUE_5903_QUERY
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, word)| {
+                (
+                    format!("{word}_{i}"),
+                    HashMap::from([
+                        (prefix_option.to_string(), true),
+                        ("כתיב מלא/חסר".to_string(), true),
+                    ]),
+                )
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    engine
+        .search_and_count_advanced(
+            ISSUE_5903_QUERY.into(),
+            String::new(),
+            facets,
+            limit,
+            offset,
+            7,
+            7,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            options,
+            HashMap::new(),
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            SearchScope::WordDistance,
+            SearchScope::WordDistance,
+            None,
+            None,
+            None,
+            Some(any_order),
+            None,
+        )
+        .unwrap()
+}
+
+#[test]
+fn issue_5903_external_prefixes_do_not_consume_scoped_budget() {
+    let (mut engine, _dir) = make_engine();
+    engine
+        .take_writer()
+        .unwrap()
+        .wait_merging_threads()
+        .unwrap();
+    engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+    disable_auto_merge(&mut engine);
+    for (id, text) in [
+        (1, ISSUE_5903_QUERY),
+        (2, "תתתלא נתכוונו אצלי אותן הדברים שכתבת"),
+    ] {
+        engine
+            .add_document_at(
+                id,
+                "title",
+                "ref",
+                "/selected",
+                text,
+                0,
+                false,
+                "/books/selected.txt",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    engine.commit().unwrap();
+    let selected = || vec!["/selected".to_string()];
+    let before = issue_5903_page(&engine, selected(), Some("קידומות"), false, 100, 0);
+    assert_eq!(ids(before.results), [1, 2]);
+    assert!(!before.truncated);
+
+    // 9,000 distinct three-letter prefixes sort before the rare תתת prefix.
+    // They live in another book, so they must not evict a selected-book form.
+    let letters: Vec<char> = "אבגדהוזחטיכלמנסעפצקרשת".chars().collect();
+    let mut outside = Vec::with_capacity(9_000);
+    'prefixes: for a in &letters {
+        for b in &letters {
+            for c in &letters {
+                outside.push(format!("{a}{b}{c}לא"));
+                if outside.len() == 9_000 {
+                    break 'prefixes;
+                }
+            }
+        }
+    }
+    engine
+        .add_document_at(
+            100,
+            "outside",
+            "ref",
+            "/outside",
+            &outside.join(" "),
+            0,
+            false,
+            "/books/outside.txt",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+
+    let started = Instant::now();
+    let after = issue_5903_page(&engine, selected(), Some("קידומות"), false, 100, 0);
+    eprintln!(
+        "issue #5903 scoped cold: {:?}, count={}, truncated={}",
+        started.elapsed(),
+        after.total_count,
+        after.truncated
+    );
+    assert_eq!(ids(after.results), [1, 2]);
+    assert!(!after.truncated);
+    let exact = issue_5903_page(&engine, selected(), None, false, 100, 0);
+    assert_eq!(ids(exact.results), [1]);
+    assert!(!exact.truncated);
+    for any_order in [false, true] {
+        for offset in 0..2 {
+            let page = issue_5903_page(&engine, selected(), Some("קידומות"), any_order, 1, offset);
+            assert_eq!(page.total_count, 2);
+            assert_eq!(page.results.len(), 1);
+            assert_eq!(page.results[0].id, u64::from(offset) + 1);
+            assert!(!page.truncated);
+        }
+    }
+    let unrestricted = issue_5903_page(&engine, vec![], Some("קידומות"), false, 100, 0);
+    assert_eq!(unrestricted.total_count, 1);
+    assert!(
+        unrestricted.truncated,
+        "the unchanged global term budget still applies"
+    );
+}
+
+#[test]
+fn issue_5903_scoped_options_keep_grammar_order_and_gap_semantics() {
+    let (mut engine, _dir) = make_engine();
+    // Grammatical prefixes require a root of at least three letters. Put
+    // the grammatical control on נתכונו; the short לא remains unprefixed.
+    for (id, text) in [
+        (1, "לא ונתכוונו אצלי אותן הדברים שכתבת".to_string()),
+        (2, "תתתלא נתכוונו אצלי אותן הדברים שכתבת".to_string()),
+        (
+            3,
+            format!("לא {}ונתכוונו אצלי אותן הדברים שכתבת", "מלה ".repeat(8)),
+        ),
+        (4, "ונתכוונו לא אצלי אותן הדברים שכתבת".to_string()),
+        (5, ISSUE_5903_QUERY.to_string()),
+        (
+            7,
+            format!("לא {}ונתכוונו אצלי אותן הדברים שכתבת", "מלה ".repeat(41)),
+        ),
+    ] {
+        add_with_facets(&mut engine, id, &text, "/selected", "selected", &[]);
+    }
+    add_with_facets(&mut engine, 6, ISSUE_5903_QUERY, "/outside", "outside", &[]);
+    engine.commit().unwrap();
+    for (option, ordered, unordered) in [
+        ("קידומות דקדוקיות", vec![1, 5], vec![1, 3, 4, 5]),
+        ("קידומות", vec![1, 2, 5], vec![1, 2, 3, 4, 5]),
+    ] {
+        for (any_order, expected) in [(false, ordered), (true, unordered)] {
+            let page = issue_5903_page(
+                &engine,
+                vec!["/selected".into()],
+                Some(option),
+                any_order,
+                100,
+                0,
+            );
+            assert_eq!(
+                ids(page.results),
+                expected,
+                "{option}, any_order={any_order}"
+            );
+            assert!(!page.truncated);
+        }
+    }
+}
+
+#[test]
+fn scoped_term_budget_isolates_canonical_facets_and_keeps_partial_counts() {
+    let (mut engine, _dir) = make_engine();
+    for (id, text, topic, author) in [
+        (1, "אספר", "/outside", "/author/a"),
+        (2, "בספר", "/selected/a", "/author/a"),
+        (3, "גספר", "/selected/b", "/author/b"),
+        (4, "דספר שער", "/selected/b", "/author/a"),
+    ] {
+        add_with_facets(
+            &mut engine,
+            id,
+            text,
+            topic,
+            &format!("book{id}"),
+            &[author],
+        );
+    }
+    engine.commit().unwrap();
+    let page = |facets: &[&str]| {
+        engine
+            .search_and_count(
+                vec![".*ספר".into()],
+                facets.iter().map(|f| (*f).into()).collect(),
+                10,
+                0,
+                0,
+                1,
+                ResultsOrder::Catalogue,
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let global = page(&[]);
+    assert_eq!(ids(global.results), [1]);
+    assert!(global.truncated);
+    let a = page(&["/selected/a"]);
+    assert_eq!(ids(a.results), [2]);
+    assert!(!a.truncated);
+    let b = page(&["/selected/b"]);
+    assert_eq!(ids(b.results), [3]);
+    assert!(b.truncated);
+    let mixed = page(&["/selected/b", "/author/a"]);
+    assert_eq!(ids(mixed.results), [4]);
+    assert!(!mixed.truncated);
+    let cached = engine.term_cache.lock().unwrap().len();
+    let canonical = page(&["/author/a", "/selected/b", "/author/a"]);
+    assert_eq!(ids(canonical.results), [4]);
+    assert!(!canonical.truncated);
+    assert_eq!(engine.term_cache.lock().unwrap().len(), cached);
+    let or_authors = page(&["/selected/b", "/author/a", "/author/b"]);
+    assert_eq!(ids(or_authors.results), [3]);
+    assert!(or_authors.truncated);
+    let missing = page(&["/missing"]);
+    assert_eq!(missing.total_count, 0);
+    assert!(!missing.truncated);
+
+    // A real scoped overflow may still hide the only complete combination.
+    // Keep its zero count explicitly partial, rather than claiming no match.
+    let (query, truncated) = engine
+        .build_query_from_patterns(
+            [".*ספר", "שער"]
+                .into_iter()
+                .map(hebrew_query::WordPattern::parse)
+                .collect(),
+            &[],
+            &[],
+            vec!["/selected/b".into()],
+            &Proximity::adjacent(2),
+            1,
+            engine.schema.get_field("text").unwrap(),
+            &SearchScope::SameParagraph,
+            &WordMatch::All,
+            false,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        engine
+            .index_reader
+            .searcher()
+            .search(query.as_ref(), &Count)
+            .unwrap(),
+        0
+    );
+    assert!(truncated);
+
+    engine.delete_document_by_id(3).unwrap();
+    engine.commit().unwrap();
+    let after_delete = engine
+        .search_and_count(
+            vec![".*ספר".into()],
+            vec!["/selected/b".into()],
+            10,
+            0,
+            0,
+            1,
+            ResultsOrder::Catalogue,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ids(after_delete.results), [4]);
+    assert!(!after_delete.truncated);
+}
+
+#[test]
+fn scoped_term_budget_root_scope_skips_document_collection() {
+    #[derive(Clone, Debug)]
+    struct MustNotEnumerate;
+    impl Query for MustNotEnumerate {
+        fn weight(
+            &self,
+            _: tantivy::query::EnableScoring<'_>,
+        ) -> tantivy::Result<Box<dyn tantivy::query::Weight>> {
+            panic!("the proven all-books scope must not create a document scorer");
+        }
+    }
+
+    let (mut engine, _dir) = make_engine();
+    add_with_facets(&mut engine, 1, "ספר", "/one", "one", &["/author/a"]);
+    add_with_facets(&mut engine, 2, "הספר", "/two", "two", &["/author/b"]);
+    engine.commit().unwrap();
+    engine.delete_document_by_id(2).unwrap();
+    engine.commit().unwrap();
+    for facets in [vec!["/".into()], vec!["/one".into(), "/".into()]] {
+        let scope = TermExpansionScope::new(
+            engine.index_reader.searcher(),
+            &facets,
+            Some(&MustNotEnumerate),
+        );
+        assert!(scope
+            .documents()
+            .unwrap()
+            .unwrap()
+            .iter()
+            .all(|segment| matches!(segment, term_automaton::SegmentTermScope::All)));
+        let field = engine.schema.get_field("text").unwrap();
+        let global = engine
+            .materialize_term_set(&[".*ספר".into()], &[], field, 100, 100)
+            .unwrap();
+        let root = engine
+            .materialize_term_set_in_scope(&[".*ספר".into()], &[], field, 100, 100, Some(&scope))
+            .unwrap();
+        assert_eq!(
+            root.terms, global.terms,
+            "all-books scope retains unrestricted deleted-term behavior"
+        );
+        assert_eq!(root.truncated, global.truncated);
+    }
+    let facets = vec!["/".into(), "/author/b".into()];
+    let filter = engine.facet_filter_query(&facets).unwrap();
+    let scope = TermExpansionScope::new(
+        engine.index_reader.searcher(),
+        &facets,
+        Some(filter.as_ref()),
+    );
+    let selected = engine
+        .materialize_term_set_in_scope(
+            &[".*ספר".into()],
+            &[],
+            engine.schema.get_field("text").unwrap(),
+            100,
+            100,
+            Some(&scope),
+        )
+        .unwrap();
+    assert!(
+        selected.terms.is_empty(),
+        "dimension scope must exclude deleted documents"
+    );
+    assert!(!selected.truncated);
+}
+
+#[test]
+fn scoped_term_budget_keeps_global_postings_cost_across_segments() {
+    let (mut engine, _dir) = make_engine();
+    disable_auto_merge(&mut engine);
+    add_with_facets(&mut engine, 1, "אספר בספר", "/selected", "selected", &[]);
+    engine.commit().unwrap();
+    for id in 2..=6 {
+        add_with_facets(&mut engine, id, "אספר גספר", "/outside", "outside", &[]);
+    }
+    engine.commit().unwrap();
+    assert!(engine.index_reader.searcher().segment_readers().len() > 1);
+    let facets = vec!["/selected".into()];
+    let filter = engine.facet_filter_query(&facets).unwrap();
+    let scope = TermExpansionScope::new(
+        engine.index_reader.searcher(),
+        &facets,
+        Some(filter.as_ref()),
+    );
+    let field = engine.schema.get_field("text").unwrap();
+    let terms = |budget| {
+        engine
+            .materialize_term_set_in_scope(&[".*ספר".into()], &[], field, 100, budget, Some(&scope))
+            .unwrap()
+    };
+    let limited = terms(4);
+    assert_eq!(
+        limited
+            .terms
+            .iter()
+            .map(|t| t.value().as_str().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        ["אספר"]
+    );
+    assert!(
+        limited.truncated,
+        "the retained term costs six global postings, not one scoped posting"
+    );
+    let complete = terms(8);
+    assert_eq!(
+        complete
+            .terms
+            .iter()
+            .map(|t| t.value().as_str().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        ["אספר", "בספר"]
+    );
+    assert!(!complete.truncated);
+}
+
+#[test]
+fn scoped_term_budget_carries_cancellation_to_word_workers_without_caching() {
+    let (mut engine, _dir) = make_engine();
+    add_with_facets(&mut engine, 1, "ספר", "/selected", "selected", &[]);
+    engine.commit().unwrap();
+    let facets = vec!["/selected".into()];
+    let filter = engine.facet_filter_query(&facets).unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let request = engine.lexical_cancellations.begin(Some(5903));
+    let result = request.scope(|| {
+        let scope = TermExpansionScope::new(
+            engine.index_reader.searcher(),
+            &facets,
+            Some(filter.as_ref()),
+        );
+        engine.cancel_lexical_search(5903);
+        let worker = pool.install(|| {
+            engine.materialize_term_set_in_scope(
+                &[".*ספר".into()],
+                &[],
+                engine.schema.get_field("text").unwrap(),
+                100,
+                100,
+                Some(&scope),
+            )
+        });
+        assert!(LexicalSearchCancelled::is(
+            &worker
+                .err()
+                .expect("worker must observe the captured request")
+        ));
+        assert_eq!(engine.term_cache.lock().unwrap().len(), 0);
+        Ok(())
+    });
+    assert!(LexicalSearchCancelled::is(&result.unwrap_err()));
+    let next = engine
+        .count_with_status(vec![".*ספר".into()], &facets, 0, 100)
+        .unwrap();
+    assert_eq!(next.count, 1);
+    assert!(!next.truncated);
 }
 
 // ── Per-pair gap enforcement (GapVerifiedPhraseQuery) ─────────────────
@@ -15286,6 +15767,7 @@ fn pdf_layout_markers_work_on_both_exact_and_degraded_phrase_paths() {
         .map(hebrew_query::WordPattern::parse)
         .collect();
     let field = engine.schema.get_field("text").unwrap();
+    let expansion_scope = TermExpansionScope::new(engine.index_reader.searcher(), &[], None);
     for max_expansions in [1, 64] {
         let (query, truncated) = engine
             .phrase_query_with_degrade(
@@ -15295,6 +15777,7 @@ fn pdf_layout_markers_work_on_both_exact_and_degraded_phrase_paths() {
                 max_expansions,
                 true,
                 None,
+                &expansion_scope,
             )
             .unwrap();
         assert!(!truncated);
