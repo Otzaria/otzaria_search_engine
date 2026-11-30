@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `semanticEmbed` encodes a bounded batch of supplied query or passage texts with
+  the already-open official model. It returns ordered float32 vectors and matching
+  model/role/token-cap metadata, and discards the entire batch on cancellation,
+  a model-session replacement or a vector-generation change. No model is downloaded
+  and no stored library vectors are rebuilt. This is the text-encoding step of
+  Otzaria/otzaria#5595; vector extraction, pair scoring and plugin feedback are separate.
+
 ## 7.5.3 – 2026-11-26
 
 ### Added

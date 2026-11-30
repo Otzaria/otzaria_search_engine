@@ -389,12 +389,13 @@ Keeping the set, all on `SearchEngine` and all cheap except where noted:
 `searchSemantic` answers one query for the search screen. A tool beside the
 reader — the passages near the section being read, or near a group of sources —
 needs the vector set itself: the live lines nearest several texts at once,
-without a lexical half or snippets. Two calls on an opened set serve it:
+without a lexical half or snippets. These calls use an opened set:
 
 | call | does |
 | --- | --- |
 | `semanticQueryTokens` | how long each text is as a query (role prefix and special tokens included), the cap a query is cut at, and what an empty query counts: for cutting a long passage into windows that each fit. Up to 5,000 texts |
 | `semanticNearest` | up to 64 points — texts embedded as queries or passages, or vectors of the set's width — scanned in groups to bound memory. Each vector resolves to live lines under `searchSemantic`'s window and alias penalties |
+| `semanticEmbed` | 1–64 supplied texts encoded as queries or passages, with one normalized float32 vector per text and the model/role metadata for that batch |
 
 ```dart
 final response = await engine.semanticNearest(
@@ -431,6 +432,27 @@ the nearest candidates. The same scan plan
 includes texts copied into an admitted book after the vectors were built when
 the index has the matching chunk-key column and the plan is available.
 `semanticQueryTokens` needs a backend with a tokenizer.
+
+`semanticEmbed(texts: texts, asPassage: false, cancellation: token)` returns a
+`SemanticEmbeddingBatch`. `asPassage: false` uses exactly the cached query encoding
+that `semanticNearest` uses; `true` applies the installed set's passage recipe and
+passage runtime. The host must make the corresponding model available first. The
+call never downloads a model, reads book text, or changes stored library vectors.
+
+Each raw input must contain non-whitespace text and be at most 20,000 UTF-16 code
+units. Validation does not trim or rewrite the inputs. The selected recipe still
+performs its normal text normalization and role prefixing. Each result is a finite,
+L2-normalized float32 vector of `embeddingDim` elements, in input order; it is not
+a decoded quantized vector from the installed set. `asPassage`, `modelFamilyId`,
+`maxTokens`, `generation` and `vectorsLibraryVersion` describe that same batch.
+`maxTokens` is the selected role's sequence cap, including prefix/special tokens;
+longer inputs are truncated by the encoder, not automatically split into windows.
+
+A failure or cancellation returns no prefix of a batch. Cancellation is checked
+between encoder invocations and before returning. A model-session replacement or
+vector-generation change discards the batch with `vectorsBusy`. A batch is only
+comparable with vectors of the same model family and recipe; the plugin host also
+applies its consent, permission, lifetime and scheduling rules.
 
 Every refusal names every field that disagreed, and leaves the set and the
 session as they were. It is a `SemanticError`, whose `kind` says which refusal
@@ -473,12 +495,12 @@ On the application's path:
 | `onnxRuntimeMissing`, `onnxRuntimeUnusable` | `openSemanticArtifact` | no ONNX Runtime where one is looked for, `onnxRuntimePath` first, or one that does not load (see "The ONNX Runtime library") |
 | `backendNotInBuild` | `openSemanticArtifact` | this build has no ONNX backend, as on Android and iOS |
 | `sessionConflict` | `openSemanticArtifact`, `configureSemantic` | another session is open: `disableSemantic` first |
-| `vectorsBusy` | installing, compacting, verifying, `semanticNearest` | an install or compaction is running or replaced the generation being read. The affected call can be retried once it finishes |
+| `vectorsBusy` | installing, compacting, verifying, `semanticNearest`, `semanticEmbed` | an install or compaction is running or replaced the generation being read, or an embedding batch's model session changed. The affected call can be retried once it finishes |
 | `readOnlySession` | the calls that build vectors | refused on an opened set; nothing to fix |
-| `notConfigured`, `featureNotInBuild` | `state`, `fallbackKind`, `semanticNearest`, `semanticQueryTokens` | no session is open, or the build has no semantic support. `semanticNearest` also needs an installed set, not a session built on the device |
+| `notConfigured`, `featureNotInBuild` | `state`, `fallbackKind`, `semanticNearest`, `semanticQueryTokens`, `semanticEmbed` | no session is open, or the build has no semantic support. `semanticNearest` and `semanticEmbed` also need an installed set, not a session built on the device |
 | `queryFailed` | `fallbackKind` | the semantic half of that one search failed; its lexical results were served |
-| `cancelled` | `searchSemantic`, `semanticNearest`, and the calls that install, compact, verify, count or list covered books | its `SemanticCancellationToken` was cancelled (see "Cancelling a search"): nothing failed, and nothing changed |
-| `invalidInput` | `openSemanticArtifact`, `configureSemantic`, `searchSemantic`, `semanticNearest`, `semanticQueryTokens`, `compactSemanticVectors` | a value the call cannot take, a point that is not one text or one vector of the set's width, a ranking option or a compaction threshold out of its range among them: fix the call |
+| `cancelled` | `searchSemantic`, `semanticNearest`, `semanticEmbed`, and the calls that install, compact, verify, count or list covered books | its `SemanticCancellationToken` was cancelled (see "Cancelling a search"): nothing failed, and nothing changed |
+| `invalidInput` | `openSemanticArtifact`, `configureSemantic`, `searchSemantic`, `semanticNearest`, `semanticQueryTokens`, `semanticEmbed`, `compactSemanticVectors` | a value the call cannot take, a point that is not one text or one vector of the set's width, a ranking option or a compaction threshold out of its range among them: fix the call |
 | `internal` | any call | a fault, including the lexical index failing under `searchSemantic`: report `message` |
 
 The development path adds `reindexRequired`, and the states `empty` (nothing

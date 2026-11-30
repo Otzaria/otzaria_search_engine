@@ -1021,6 +1021,11 @@ pub const MAX_NEAREST_TOP_K: u32 = 2_000;
 pub const MAX_NEAREST_CANDIDATES: u32 = 5_000;
 /// Most texts one [`SearchEngine::semantic_query_tokens`] call counts.
 pub const MAX_QUERY_TOKEN_TEXTS: usize = 5_000;
+/// Most texts one [`SearchEngine::semantic_embed`] call embeds atomically.
+pub const MAX_EMBED_TEXTS: usize = 64;
+/// Longest raw text accepted by [`SearchEngine::semantic_embed`], in UTF-16 code units
+/// (the same length that Dart and the plugin SDK count). The model's token cap still applies.
+pub const MAX_EMBED_TEXT_LENGTH: usize = 20_000;
 
 /// How long texts are as queries, as [`SearchEngine::semantic_query_tokens`] counts them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1032,6 +1037,23 @@ pub struct SemanticQueryTokens {
     pub query_max_tokens: u32,
     /// What an empty query counts: the role prefix and the special tokens.
     pub overhead_tokens: u32,
+}
+
+/// One atomic batch of freshly encoded text vectors, in input order. These are the
+/// runtime's finite, L2-normalized float32 vectors, not decoded/quantized stored vectors.
+/// The metadata belongs to the same open model and vector generation as the whole batch.
+#[derive(Clone, Debug)]
+pub struct SemanticEmbeddingBatch {
+    pub vectors: Vec<Vec<f32>>,
+    /// `false`: the query recipe/cache; `true`: the stored-passage recipe/runtime.
+    pub as_passage: bool,
+    pub model_family_id: String,
+    pub embedding_dim: u32,
+    /// The role's sequence cap, including its prefix and special tokens. Longer texts
+    /// are truncated by the encoder; this API does not split them into windows.
+    pub max_tokens: u32,
+    pub generation: u64,
+    pub vectors_library_version: u32,
 }
 
 /// A point a [`SearchEngine::semantic_nearest`] search starts from: a text, or a vector of
@@ -7644,6 +7666,117 @@ impl SearchEngine {
             let _ = texts;
             Err(Self::semantic_not_in_build())
         }
+    }
+
+    /// Encode 1 to [`MAX_EMBED_TEXTS`] texts with the installed vector set's model.
+    /// `as_passage = false` uses exactly the query normalization, role prefix, token
+    /// cap and cache of `semantic_nearest`; `true` uses its passage encoder instead.
+    /// Texts must be non-blank and at most [`MAX_EMBED_TEXT_LENGTH`] UTF-16 units.
+    /// Their order and raw contents are preserved; preprocessing belongs to the recipe.
+    ///
+    /// Returns no partial batch on failure or cancellation. The runtime validates each
+    /// vector's width, finiteness and norm before normalizing it. A replaced session or
+    /// vector generation is `VectorsBusy`, so old vectors never acquire new metadata.
+    /// No model is downloaded and no library text is read by this call. An installed
+    /// vector set must already be open; a self-built session is `NotConfigured`.
+    pub fn semantic_embed(
+        &self,
+        texts: Vec<String>,
+        as_passage: bool,
+        cancellation: &SemanticCancellationToken,
+    ) -> Result<SemanticEmbeddingBatch, SemanticError> {
+        let cancel = &cancellation.flag;
+        search_cancellation::look(cancel, SearchCheckpoint::Start)?;
+        #[cfg(feature = "semantic-integration")]
+        {
+            let invalid = |message| SemanticError::new(SemanticErrorKind::InvalidInput, message);
+            if texts.is_empty() || texts.len() > MAX_EMBED_TEXTS {
+                return Err(invalid(format!(
+                    "semantic_embed takes 1 to {MAX_EMBED_TEXTS} texts, not {}",
+                    texts.len()
+                )));
+            }
+            for (index, text) in texts.iter().enumerate() {
+                if text.trim().is_empty()
+                    || text.encode_utf16().take(MAX_EMBED_TEXT_LENGTH + 1).count()
+                        > MAX_EMBED_TEXT_LENGTH
+                {
+                    return Err(invalid(format!(
+                        "text {index} must be non-blank and at most {MAX_EMBED_TEXT_LENGTH} UTF-16 units"
+                    )));
+                }
+            }
+            let open = self.semantic_engine().ok_or_else(|| {
+                SemanticError::new(
+                    SemanticErrorKind::NotConfigured,
+                    "semantic sidecar has not been configured",
+                )
+            })?;
+            let info = open.coordinator.vector_set_info().ok_or_else(|| {
+                SemanticError::new(
+                    SemanticErrorKind::NotConfigured,
+                    "semantic_embed requires an installed vector set",
+                )
+            })?;
+            let mut vectors = Vec::with_capacity(texts.len());
+            for text in &texts {
+                let encoded = if as_passage {
+                    open.coordinator.embed_passages(&[text.as_str()], cancel)
+                } else {
+                    open.coordinator.embed_queries(&[text.as_str()], cancel)
+                }
+                .map_err(|err| semantic_errors::search_error(&err, open.call()))?;
+                vectors.extend(encoded);
+                // Keep an unfinished batch private, including a cancel/session change
+                // seen after one encoder invocation and before the next text starts.
+                search_cancellation::look(cancel, SearchCheckpoint::Embedded)?;
+                self.check_embedding_snapshot(&open, info.generation, &info.identity_digest)?;
+            }
+            let model = info.identity.model;
+            let max_tokens = if as_passage {
+                model.max_tokens
+            } else {
+                model.query_max_tokens.unwrap_or(model.max_tokens)
+            };
+            Ok(SemanticEmbeddingBatch {
+                vectors,
+                as_passage,
+                model_family_id: model.family_id,
+                embedding_dim: model.embedding_dim,
+                max_tokens: max_tokens as u32,
+                generation: info.generation,
+                vectors_library_version: info.library_version,
+            })
+        }
+        #[cfg(not(feature = "semantic-integration"))]
+        {
+            let _ = (texts, as_passage);
+            Err(Self::semantic_not_in_build())
+        }
+    }
+
+    #[cfg(feature = "semantic-integration")]
+    fn check_embedding_snapshot(
+        &self,
+        open: &OpenSession,
+        generation: u64,
+        identity_digest: &str,
+    ) -> Result<(), SemanticError> {
+        let current = self.semantic_engine();
+        let same_session = current
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.coordinator, &open.coordinator));
+        let same_generation = open.coordinator.vector_set_info().is_some_and(|info| {
+            info.generation == generation && info.identity_digest == identity_digest
+        });
+        if !same_session || !same_generation {
+            return Err(SemanticError::new(
+                SemanticErrorKind::VectorsBusy,
+                "the model session or vector generation changed during semantic_embed; try again",
+            )
+            .with_field("vectors_dir"));
+        }
+        Ok(())
     }
 
     /// The live lines nearest each of several points in an installed vector set.

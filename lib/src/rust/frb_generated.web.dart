@@ -441,6 +441,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<List<HighlightRange>> dco_decode_list_list_highlight_range(dynamic raw);
 
   @protected
+  List<Float32List> dco_decode_list_list_prim_f_32_strict(dynamic raw);
+
+  @protected
   List<MergedSibling> dco_decode_list_merged_sibling(dynamic raw);
 
   @protected
@@ -704,6 +707,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SemanticCoveredBooks dco_decode_semantic_covered_books(dynamic raw);
+
+  @protected
+  SemanticEmbeddingBatch dco_decode_semantic_embedding_batch(dynamic raw);
 
   @protected
   SemanticError dco_decode_semantic_error(dynamic raw);
@@ -1310,6 +1316,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<Float32List> sse_decode_list_list_prim_f_32_strict(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MergedSibling> sse_decode_list_merged_sibling(
     SseDeserializer deserializer,
   );
@@ -1653,6 +1664,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SemanticCoveredBooks sse_decode_semantic_covered_books(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SemanticEmbeddingBatch sse_decode_semantic_embedding_batch(
     SseDeserializer deserializer,
   );
 
@@ -2421,6 +2437,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_list_prim_f_32_strict(
+    List<Float32List> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_merged_sibling(
     List<MergedSibling> self,
     SseSerializer serializer,
@@ -2845,6 +2867,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_semantic_covered_books(
     SemanticCoveredBooks self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_semantic_embedding_batch(
+    SemanticEmbeddingBatch self,
     SseSerializer serializer,
   );
 

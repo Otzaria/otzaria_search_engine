@@ -13556,6 +13556,154 @@ mod semantic_verification {
         open(dir, built(dir))
     }
 
+    #[test]
+    fn semantic_embed_keeps_each_roles_vectors_order_and_model_metadata() {
+        let dir = TempDir::new().unwrap();
+        let engine = opened(&dir);
+        let session = engine.semantic_engine().unwrap();
+        let info = session.coordinator.vector_set_info().unwrap();
+        let texts = [PROBE, "  בראשית ברא אלהים את השמים ואת הארץ  ", PROBE];
+        let cancel = SemanticCancellationToken::new();
+        let mut by_role = Vec::new();
+        for as_passage in [false, true] {
+            let expected = if as_passage {
+                session.coordinator.embed_passages(&texts, &cancel.flag)
+            } else {
+                session.coordinator.embed_queries(&texts, &cancel.flag)
+            }
+            .unwrap();
+            let batch = engine
+                .semantic_embed(
+                    texts.iter().map(|s| s.to_string()).collect(),
+                    as_passage,
+                    &cancel,
+                )
+                .unwrap();
+            assert_eq!(
+                batch.vectors, expected,
+                "exact existing recipe for role {as_passage}"
+            );
+            assert_eq!(batch.vectors.len(), texts.len());
+            assert_eq!(batch.as_passage, as_passage);
+            assert_eq!(batch.model_family_id, info.identity.model.family_id);
+            assert_eq!(batch.embedding_dim, info.identity.model.embedding_dim);
+            assert_eq!(batch.generation, info.generation);
+            assert_eq!(batch.vectors_library_version, info.library_version);
+            assert_eq!(
+                batch.max_tokens as usize,
+                if as_passage {
+                    info.identity.model.max_tokens
+                } else {
+                    info.identity
+                        .model
+                        .query_max_tokens
+                        .unwrap_or(info.identity.model.max_tokens)
+                }
+            );
+            for (text, vector) in texts.iter().zip(&batch.vectors) {
+                assert_eq!(vector.len(), batch.embedding_dim as usize);
+                assert!(vector.iter().all(|value| value.is_finite()));
+                assert!((vector.iter().map(|v| v * v).sum::<f32>().sqrt() - 1.0).abs() < 1e-5);
+                let single = engine
+                    .semantic_embed(vec![text.to_string()], as_passage, &cancel)
+                    .unwrap();
+                assert_eq!(
+                    &single.vectors[0], vector,
+                    "batch and single preserve input order"
+                );
+            }
+            by_role.push(batch.vectors);
+        }
+        assert_ne!(
+            by_role[0], by_role[1],
+            "the query and passage role prefixes differ"
+        );
+    }
+
+    #[test]
+    fn semantic_embed_cancellation_discards_an_encoded_prefix_of_the_batch() {
+        use crate::search_cancellation::{cancelling_at, SearchCheckpoint as At};
+        let dir = TempDir::new().unwrap();
+        let engine = opened(&dir);
+        for as_passage in [false, true] {
+            let token = SemanticCancellationToken::new();
+            let (result, reached) = cancelling_at(Some(At::Embedded), || {
+                engine.semantic_embed(vec![PROBE.to_string(); 3], as_passage, &token)
+            });
+            assert_eq!(result.unwrap_err().kind, SemanticErrorKind::Cancelled);
+            assert_eq!(
+                reached,
+                [At::Start, At::Embedded],
+                "stop after text one, before text two"
+            );
+            let fresh = engine
+                .semantic_embed(
+                    vec![PROBE.to_string(); 3],
+                    as_passage,
+                    &SemanticCancellationToken::new(),
+                )
+                .unwrap();
+            assert_eq!(
+                fresh.vectors.len(),
+                3,
+                "cancellation does not poison a later batch"
+            );
+        }
+    }
+
+    #[test]
+    fn semantic_embed_rejects_a_replaced_snapshot_even_with_the_same_generation() {
+        let dir = TempDir::new().unwrap();
+        let mut engine = opened(&dir);
+        let held = engine.semantic_engine().unwrap();
+        let info = held.coordinator.vector_set_info().unwrap();
+        let check = |engine: &SearchEngine| {
+            engine.check_embedding_snapshot(&held, info.generation, &info.identity_digest)
+        };
+        assert!(check(&engine).is_ok());
+        assert_eq!(
+            engine
+                .check_embedding_snapshot(&held, info.generation + 1, &info.identity_digest)
+                .unwrap_err()
+                .kind,
+            SemanticErrorKind::VectorsBusy,
+        );
+        engine.disable_semantic();
+        assert_eq!(
+            check(&engine).unwrap_err().kind,
+            SemanticErrorKind::VectorsBusy
+        );
+        engine
+            .open_semantic_artifact(SemanticArtifactInput {
+                vectors_dir: held
+                    .vectors_dir
+                    .as_ref()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                model_path: held.model_path.to_string_lossy().into_owned(),
+                model_identity_json: serde_json::to_string(&info.identity.model).unwrap(),
+                onnx_runtime_path: None,
+                scan_threads: None,
+            })
+            .unwrap();
+        assert_eq!(
+            check(&engine).unwrap_err().kind,
+            SemanticErrorKind::VectorsBusy
+        );
+        let fresh = engine
+            .semantic_embed(
+                vec![PROBE.to_string()],
+                false,
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            fresh.generation, info.generation,
+            "a generation number alone cannot identify a model session"
+        );
+    }
+
     /// `built` installed into `dir`'s vector set, and the set open.
     fn open(dir: &TempDir, built: Built) -> SearchEngine {
         let vectors = dir.path().join("vectors");
