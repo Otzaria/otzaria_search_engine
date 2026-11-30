@@ -5228,11 +5228,113 @@ struct TermCacheKey {
     /// path); part of the key because the same branches with different typo
     /// tokens materialize different term sets.
     typo_tokens: Vec<String>,
+    /// Sorted, distinct facet paths. Scope changes the candidate vocabulary;
+    /// it must not reuse either an unrestricted or another book's term set.
+    facets: Vec<String>,
     max_expansions: u32,
     /// The postings-cost ceiling the terms were collected under (differs
     /// between the single-word path and the phrase-position path, which can
     /// otherwise share every other key component through the string API).
     postings_budget: u64,
+}
+
+/// One snapshot and facet selection shared by a query's word tasks. Resolve
+/// document ids only on a term-cache miss, once for the whole query. They are
+/// transient: the bounded LRU stores terms, never another copy of the scope.
+struct TermExpansionScope {
+    searcher: Searcher,
+    facets: Vec<String>,
+    filter: Option<Box<dyn Query>>,
+    documents: once_cell::sync::OnceCell<Vec<term_automaton::SegmentTermScope>>,
+    cancellation: crate::lexical_cancellation::LexicalFlag,
+}
+
+impl TermExpansionScope {
+    fn new(searcher: Searcher, facets: &[String], filter: Option<&dyn Query>) -> Self {
+        let mut facets = facets.to_vec();
+        facets.sort_unstable();
+        facets.dedup();
+        Self {
+            searcher,
+            facets,
+            filter: filter.map(|query| query.box_clone()),
+            documents: once_cell::sync::OnceCell::new(),
+            // Capture before entering parallel word tasks: thread-local request
+            // state is not inherited by another Rayon worker.
+            cancellation: crate::lexical_cancellation::LexicalFlag::current(),
+        }
+    }
+
+    fn documents(&self) -> Result<Option<&[term_automaton::SegmentTermScope]>> {
+        let Some(filter) = &self.filter else {
+            return Ok(None);
+        };
+        let documents = self.documents.get_or_try_init(|| -> Result<Vec<_>> {
+            use tantivy::query::EnableScoring;
+            use tantivy::TERMINATED;
+            self.cancellation.check()?;
+            // The app's ordinary all-books filter is ["/"]. Prove that it
+            // covers every raw document using one term-info lookup per segment,
+            // without enumerating millions of document ids or building a Vec.
+            // Keep unrestricted collection behavior, including deleted-only
+            // vocabulary, in this equivalent all-books case. Dimension filters
+            // are ANDed with the category root and must still collect live ids.
+            if self.facets.iter().any(|facet| facet == "/")
+                && !self.facets.iter().any(|facet| {
+                    let root = facet
+                        .trim_start_matches('/')
+                        .split('/')
+                        .next()
+                        .unwrap_or("");
+                    FACET_DIMENSION_ROOTS.contains(&root)
+                })
+            {
+                let topics = self.searcher.schema().get_field("topics")?;
+                let root = Term::from_facet(topics, &Facet::from_text("/")?);
+                let mut covers_all = true;
+                for reader in self.searcher.segment_readers() {
+                    self.cancellation.check()?;
+                    let info = reader.inverted_index(topics)?.get_term_info(&root)?;
+                    if info.map_or(0, |info| info.doc_freq) != reader.max_doc() {
+                        covers_all = false;
+                        break;
+                    }
+                }
+                if covers_all {
+                    return Ok(self
+                        .searcher
+                        .segment_readers()
+                        .iter()
+                        .map(|_| term_automaton::SegmentTermScope::All)
+                        .collect());
+                }
+            }
+            let weight = filter.weight(EnableScoring::disabled_from_searcher(&self.searcher))?;
+            self.searcher
+                .segment_readers()
+                .iter()
+                .map(|reader| {
+                    self.cancellation.check()?;
+                    let mut scorer = weight.scorer(reader, 1.0)?;
+                    let mut docs = Vec::new();
+                    let mut doc = scorer.doc();
+                    while doc != TERMINATED {
+                        self.cancellation.check()?;
+                        if !reader.is_deleted(doc) {
+                            docs.push(doc);
+                        }
+                        doc = scorer.advance();
+                    }
+                    Ok(if docs.len() == reader.max_doc() as usize {
+                        term_automaton::SegmentTermScope::All
+                    } else {
+                        term_automaton::SegmentTermScope::Documents(docs)
+                    })
+                })
+                .collect()
+        })?;
+        Ok(Some(documents.as_slice()))
+    }
 }
 
 /// Entries kept in [`SearchEngine::term_cache`]. Each entry holds at most
@@ -14598,6 +14700,11 @@ impl SearchEngine {
         } else {
             Some(self.facet_filter_query(&facets)?)
         };
+        let expansion_scope = TermExpansionScope::new(
+            self.index_reader.searcher(),
+            &facets,
+            facets_query.as_deref(),
+        );
 
         // Every word-materialization path (single word / paragraph / section
         // scopes / the phrase degrade path) degrades under its collection
@@ -14612,12 +14719,14 @@ impl SearchEngine {
                     text_field,
                     max_expansions,
                     roots,
+                    &expansion_scope,
                 )?,
                 None => self.single_regex_term_query(
                     regex_terms[0].branches(),
                     typo_tokens,
                     text_field,
                     max_expansions,
+                    &expansion_scope,
                 )?,
             },
             _ => match (scope, match_mode) {
@@ -14634,6 +14743,7 @@ impl SearchEngine {
                     scope,
                     facets_query.as_deref(),
                     match_mode,
+                    &expansion_scope,
                 )?,
                 (SearchScope::WordDistance, WordMatch::All) => {
                     let (phrase, truncated) = self.phrase_query_with_degrade(
@@ -14643,6 +14753,7 @@ impl SearchEngine {
                         max_expansions,
                         cross_line,
                         facets_query.as_deref(),
+                        &expansion_scope,
                     )?;
                     let ranked = match ranking_roots {
                         Some(roots) => self.with_exact_phrase_boost(
@@ -14654,6 +14765,7 @@ impl SearchEngine {
                             max_expansions,
                             cross_line,
                             facets_query.as_deref(),
+                            &expansion_scope,
                         )?,
                         None => phrase,
                     };
@@ -14690,6 +14802,7 @@ impl SearchEngine {
         max_expansions: u32,
         cross_line: bool,
         facets_query: Option<&dyn Query>,
+        expansion_scope: &TermExpansionScope,
     ) -> Result<Box<dyn Query>> {
         let exact: Vec<hebrew_query::WordPattern> = roots
             .iter()
@@ -14723,6 +14836,7 @@ impl SearchEngine {
             max_expansions,
             cross_line,
             facets_query,
+            expansion_scope,
         )?;
         Ok(Box::new(BooleanQuery::new(vec![
             (Occur::Must, phrase),
@@ -14760,6 +14874,7 @@ impl SearchEngine {
     ///
     /// An any-order proximity always takes the degrade path: tantivy's slop is
     /// no superset of every word order.
+    #[allow(clippy::too_many_arguments)]
     fn phrase_query_with_degrade(
         &self,
         regex_terms: &[hebrew_query::WordPattern],
@@ -14768,10 +14883,18 @@ impl SearchEngine {
         max_expansions: u32,
         cross_line: bool,
         facets_query: Option<&dyn Query>,
+        expansion_scope: &TermExpansionScope,
     ) -> Result<(Box<dyn Query>, bool)> {
         let Proximity::Ordered(gaps) = proximity else {
             // Cross-line matching assumes an order; any-order stays within a line.
-            return self.term_list_phrase_query(regex_terms, proximity, text_field, false, None);
+            return self.term_list_phrase_query(
+                regex_terms,
+                proximity,
+                text_field,
+                false,
+                facets_query,
+                expansion_scope,
+            );
         };
         debug_assert_eq!(gaps.len() + 1, regex_terms.len());
         let joined: Vec<String> = regex_terms
@@ -14840,7 +14963,14 @@ impl SearchEngine {
             );
         }
 
-        self.term_list_phrase_query(regex_terms, proximity, text_field, cross_line, facets_query)
+        self.term_list_phrase_query(
+            regex_terms,
+            proximity,
+            text_field,
+            cross_line,
+            facets_query,
+            expansion_scope,
+        )
     }
 
     /// The degrade path of [`Self::phrase_query_with_degrade`]: a
@@ -14852,6 +14982,7 @@ impl SearchEngine {
         text_field: Field,
         cross_line: bool,
         facets_query: Option<&dyn Query>,
+        expansion_scope: &TermExpansionScope,
     ) -> Result<(Box<dyn Query>, bool)> {
         // Materialize every *distinct* branch set once, in parallel, only
         // after the exact engine is known to be unusable. This is the costly
@@ -14875,24 +15006,26 @@ impl SearchEngine {
             .par_iter()
             .copied()
             .map(|branches| {
-                self.materialize_term_set(
+                self.materialize_term_set_in_scope(
                     branches,
                     &[],
                     text_field,
                     PHRASE_POSITION_MAX_EXPANSIONS,
                     PHRASE_POSITION_POSTINGS_BUDGET,
+                    Some(expansion_scope),
                 )
             })
             .collect::<Result<_>>()?;
 
-        let mut truncated = false;
+        let truncated = unique_sets.iter().any(|entry| entry.truncated);
         let mut position_terms: Vec<Vec<Term>> = Vec::with_capacity(regex_terms.len());
         for &set_i in &set_index {
             let entry = &unique_sets[set_i];
             if entry.terms.is_empty() {
-                return Ok((Box::new(EmptyQuery), false));
+                // A scan budget can leave no candidate in scope. Its empty
+                // result is still partial; it is not proof of no match.
+                return Ok((Box::new(EmptyQuery), truncated));
             }
-            truncated |= entry.truncated;
             position_terms.push(entry.terms.as_ref().clone());
         }
         let words: Vec<cross_line::CrossLineWord> = position_terms
@@ -14994,6 +15127,7 @@ impl SearchEngine {
         scope: &SearchScope,
         facets_query: Option<&dyn Query>,
         match_mode: &WordMatch,
+        expansion_scope: &TermExpansionScope,
     ) -> Result<(Box<dyn Query>, bool)> {
         let mut by_word: HashMap<String, usize> = HashMap::with_capacity(regex_terms.len());
         let mut merged_branches: Vec<Vec<String>> = Vec::with_capacity(regex_terms.len());
@@ -15022,7 +15156,15 @@ impl SearchEngine {
         use rayon::prelude::*;
         let materialized: Vec<(Box<dyn Query>, bool)> = merged_branches
             .par_iter()
-            .map(|branches| self.single_regex_term_query(branches, &[], text_field, max_expansions))
+            .map(|branches| {
+                self.single_regex_term_query(
+                    branches,
+                    &[],
+                    text_field,
+                    max_expansions,
+                    expansion_scope,
+                )
+            })
             .collect::<Result<_>>()?;
         let mut truncated = false;
         let mut word_queries: Vec<Box<dyn Query>> = Vec::with_capacity(materialized.len());
@@ -15140,13 +15282,15 @@ impl SearchEngine {
         typo_tokens: &[String],
         text_field: Field,
         max_expansions: u32,
+        expansion_scope: &TermExpansionScope,
     ) -> Result<(Box<dyn Query>, bool)> {
-        let entry = self.materialize_term_set(
+        let entry = self.materialize_term_set_in_scope(
             branches,
             typo_tokens,
             text_field,
             max_expansions,
             SINGLE_WORD_POSTINGS_BUDGET,
+            Some(expansion_scope),
         )?;
         Ok((
             Box::new(TermSetQuery::new(entry.terms.iter().cloned())),
@@ -15165,13 +15309,15 @@ impl SearchEngine {
         text_field: Field,
         max_expansions: u32,
         roots: &[String],
+        expansion_scope: &TermExpansionScope,
     ) -> Result<(Box<dyn Query>, bool)> {
-        let entry = self.materialize_term_set(
+        let entry = self.materialize_term_set_in_scope(
             branches,
             typo_tokens,
             text_field,
             max_expansions,
             SINGLE_WORD_POSTINGS_BUDGET,
+            Some(expansion_scope),
         )?;
         let mut tiers: [Vec<Term>; 4] = Default::default();
         for term in entry.terms.iter() {
@@ -15217,8 +15363,35 @@ impl SearchEngine {
         max_expansions: u32,
         postings_budget: u64,
     ) -> Result<CachedTermSet> {
+        self.materialize_term_set_in_scope(
+            branches,
+            typo_tokens,
+            text_field,
+            max_expansions,
+            postings_budget,
+            None,
+        )
+    }
+
+    fn materialize_term_set_in_scope(
+        &self,
+        branches: &[String],
+        typo_tokens: &[String],
+        text_field: Field,
+        max_expansions: u32,
+        postings_budget: u64,
+        scope: Option<&TermExpansionScope>,
+    ) -> Result<CachedTermSet> {
         let memory_epoch = self.memory_epoch.load(Ordering::Acquire);
-        let searcher = self.index_reader.searcher();
+        let searcher = scope.map_or_else(
+            || self.index_reader.searcher(),
+            |scope| scope.searcher.clone(),
+        );
+        let cancellation = scope
+            .map_or_else(crate::lexical_cancellation::LexicalFlag::current, |scope| {
+                scope.cancellation.clone()
+            });
+        cancellation.check()?;
         // The materialization below (per-branch DFA compile + one FST scan
         // per branch per segment) is the expensive part of a search, and one
         // user search repeats it verbatim across stream/count/count-by-book/
@@ -15229,6 +15402,7 @@ impl SearchEngine {
             field: text_field,
             branches: branches.to_vec(),
             typo_tokens: typo_tokens.to_vec(),
+            facets: scope.map_or_else(Vec::new, |scope| scope.facets.clone()),
             max_expansions,
             postings_budget,
         };
@@ -15242,7 +15416,7 @@ impl SearchEngine {
         }
         #[cfg(test)]
         search_concurrency_tests::after_materialize_gate(&cache_key);
-        crate::lexical_cancellation::check_current()?;
+        cancellation.check()?;
         let automata = term_automaton::compile_branches(branches).map_err(|e| {
             // Surface the failure loudly: the historical failure mode here
             // was a compile error silently becoming "0 results" in the UI.
@@ -15271,20 +15445,53 @@ impl SearchEngine {
         // Everything is gathered and ranked before a budget applies, so a
         // budget drops the lowest-ranked forms — not whatever the dictionary
         // order happened to reach last.
-        let (ranked, capped) = term_automaton::collect_ranked(
-            &inverted_indexes,
-            &automata,
-            &typo_automata,
-            term_automaton::COLLECT_CAP.max(max_expansions as usize),
-            // Rayon workers never wait for another owner. Keep their duplicate
-            // scan inline so it cannot recursively yield to more contenders;
-            // owners still fan out over segments even within outer word tasks.
-            if work.is_some() {
-                term_automaton::ScanMode::Parallel
-            } else {
-                term_automaton::ScanMode::Inline
-            },
-        )?;
+        let cap = term_automaton::COLLECT_CAP.max(max_expansions as usize);
+        // Rayon workers never wait for another owner. Keep their duplicate
+        // scan inline so it cannot recursively yield to more contenders;
+        // owners still fan out over segments even within outer word tasks.
+        let scan_mode = if work.is_some() {
+            term_automaton::ScanMode::Parallel
+        } else {
+            term_automaton::ScanMode::Inline
+        };
+        let scoped_documents = scope
+            .map(TermExpansionScope::documents)
+            .transpose()?
+            .flatten();
+        let (mut ranked, capped) = if scope.is_some() {
+            term_automaton::collect_ranked_in_scope(
+                &inverted_indexes,
+                &automata,
+                &typo_automata,
+                cap,
+                scan_mode,
+                scoped_documents,
+                &cancellation,
+            )?
+        } else {
+            term_automaton::collect_ranked(
+                &inverted_indexes,
+                &automata,
+                &typo_automata,
+                cap,
+                scan_mode,
+            )?
+        };
+        if scoped_documents.is_some_and(|segments| {
+            segments
+                .iter()
+                .any(|segment| matches!(segment, term_automaton::SegmentTermScope::Documents(_)))
+        }) {
+            // TermSetQuery still unions each retained term's GLOBAL postings.
+            // Filtering candidates must not undercount that execution cost,
+            // including occurrences in wholly out-of-scope segments.
+            for term in &mut ranked {
+                cancellation.check()?;
+                term.doc_freq =
+                    searcher.doc_freq(&Term::from_field_text(text_field, &term.term))?;
+            }
+            ranked = term_automaton::sort_ranked(ranked);
+        }
         let (kept, truncated) = term_automaton::within_budgets(
             ranked,
             capped,
@@ -15303,9 +15510,9 @@ impl SearchEngine {
                 .collect(),
         );
         let entry = CachedTermSet { terms, truncated };
-        crate::lexical_cancellation::check_current()?;
+        cancellation.check()?;
         let bytes = |key: &TermCacheKey, entry: &CachedTermSet| {
-            [&key.branches, &key.typo_tokens]
+            [&key.branches, &key.typo_tokens, &key.facets]
                 .into_iter()
                 .map(|terms| {
                     terms.capacity() * std::mem::size_of::<String>()
@@ -15412,6 +15619,19 @@ impl SearchEngine {
             1 => clauses.pop().expect("one clause").1,
             _ => Box::new(BooleanQuery::new(clauses)),
         })
+    }
+
+    fn term_expansion_scope(&self, facets: &[String]) -> Result<TermExpansionScope> {
+        let filter = if facets.is_empty() {
+            None
+        } else {
+            Some(self.facet_filter_query(facets)?)
+        };
+        Ok(TermExpansionScope::new(
+            self.index_reader.searcher(),
+            facets,
+            filter.as_deref(),
+        ))
     }
 
     /// Exact mode: a `TermQuery` (one token) or `PhraseQuery` (several), filtered
@@ -15656,6 +15876,7 @@ impl SearchEngine {
                 &[],
                 voc_field,
                 VOC_EXACT_SINGLE_MAX_EXPANSIONS,
+                &self.term_expansion_scope(facets)?,
             )?,
             _ => {
                 // Free-mark runs make every vocalized token an expansion, so
@@ -15675,6 +15896,7 @@ impl SearchEngine {
                     VOC_PHRASE_MAX_EXPANSIONS,
                     false,
                     None,
+                    &self.term_expansion_scope(facets)?,
                 )?
             }
         };
@@ -15759,6 +15981,13 @@ impl SearchEngine {
         }
         let voc_field = self.schema.get_field("textVocalized")?;
         let searcher = self.index_reader.searcher();
+        let facets_query = if facets.is_empty() {
+            None
+        } else {
+            Some(self.facet_filter_query(facets)?)
+        };
+        let expansion_scope =
+            TermExpansionScope::new(searcher.clone(), facets, facets_query.as_deref());
         let mut truncated = false;
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(tokens.len() + 1);
         for token in &tokens {
@@ -15785,13 +16014,18 @@ impl SearchEngine {
                     &mut seen,
                 )?);
             }
-            let (token_query, token_truncated) =
-                self.single_regex_term_query(&branches, &[], voc_field, VOC_FUZZY_MAX_EXPANSIONS)?;
+            let (token_query, token_truncated) = self.single_regex_term_query(
+                &branches,
+                &[],
+                voc_field,
+                VOC_FUZZY_MAX_EXPANSIONS,
+                &expansion_scope,
+            )?;
             truncated |= token_truncated;
             clauses.push((Occur::Must, token_query));
         }
-        if !facets.is_empty() {
-            clauses.push((Occur::Must, self.facet_filter_query(facets)?));
+        if let Some(facets_query) = facets_query {
+            clauses.push((Occur::Must, facets_query));
         }
         let query: Box<dyn Query> = if clauses.len() == 1 {
             clauses.pop().expect("one clause").1
