@@ -70,6 +70,9 @@ pub(crate) enum SearchCheckpoint {
     /// A passage highlight is about to embed the clauses of one more line.
     #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
     Highlight,
+    /// One text in an embedding batch is encoded; the unfinished batch remains private.
+    #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
+    Embedded,
 }
 
 /// End the search at `checkpoint` if its token has been cancelled.

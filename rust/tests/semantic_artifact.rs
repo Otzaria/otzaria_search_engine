@@ -2,7 +2,8 @@
 //! base package built from it by the build binary and installed into a vector set, and that
 //! set opened with `SearchEngine::open_semantic_artifact`.
 //!
-//! Everything here is what a device does and nothing it does not: it never embeds a line.
+//! Everything here is what a device does: it reads installed line vectors and may embed
+//! plugin-supplied query/passage texts, without rebuilding stored library vectors.
 //! The build binary stands in for the build machine, and the identity the device supplies
 //! is the model's identity file the build used.
 //!
@@ -5880,4 +5881,92 @@ fn query_tokens_are_refused_without_a_session_or_past_the_limit() {
     assert!(engine
         .semantic_query_tokens(vec![PROBE_LINE.to_string()])
         .is_err());
+}
+
+#[test]
+fn semantic_embed_validates_the_entire_input_before_encoding() {
+    use search_engine::api::search_engine::{MAX_EMBED_TEXTS, MAX_EMBED_TEXT_LENGTH};
+    let library = build_library();
+    let engine = library.engine();
+    let token = SemanticCancellationToken::new();
+    assert_eq!(
+        engine
+            .semantic_embed(vec![PROBE_LINE.to_string()], false, &token)
+            .unwrap_err()
+            .kind,
+        SemanticErrorKind::NotConfigured
+    );
+    engine.open_semantic_artifact(library.input()).unwrap();
+    for texts in [
+        Vec::new(),
+        vec![PROBE_LINE.to_string(); MAX_EMBED_TEXTS + 1],
+        vec![PROBE_LINE.to_string(), " \t\n".to_string()],
+        vec![
+            PROBE_LINE.to_string(),
+            "א".repeat(MAX_EMBED_TEXT_LENGTH + 1),
+        ],
+        vec!["😀".repeat(MAX_EMBED_TEXT_LENGTH / 2 + 1)],
+    ] {
+        for as_passage in [false, true] {
+            assert_eq!(
+                engine
+                    .semantic_embed(texts.clone(), as_passage, &token)
+                    .unwrap_err()
+                    .kind,
+                SemanticErrorKind::InvalidInput
+            );
+        }
+    }
+    let at_limit = engine
+        .semantic_embed(vec![PROBE_LINE.to_string(); MAX_EMBED_TEXTS], false, &token)
+        .unwrap();
+    assert_eq!(at_limit.vectors.len(), MAX_EMBED_TEXTS);
+    let utf16_limit = engine
+        .semantic_embed(
+            vec![format!(
+                "{}אא",
+                "😀".repeat((MAX_EMBED_TEXT_LENGTH - 2) / 2)
+            )],
+            false,
+            &token,
+        )
+        .unwrap();
+    assert_eq!(utf16_limit.vectors.len(), 1);
+    token.cancel();
+    assert_eq!(
+        engine
+            .semantic_embed(vec![PROBE_LINE.to_string()], false, &token)
+            .unwrap_err()
+            .kind,
+        SemanticErrorKind::Cancelled
+    );
+}
+
+#[test]
+fn semantic_embed_vectors_round_trip_through_nearest_for_each_role() {
+    let library = build_library();
+    let engine = library.engine();
+    engine.open_semantic_artifact(library.input()).unwrap();
+    for as_passage in [false, true] {
+        let batch = engine
+            .semantic_embed(
+                vec![PROBE_LINE.to_string(), FIRST_LINE.to_string()],
+                as_passage,
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        for (text, vector) in [PROBE_LINE, FIRST_LINE].into_iter().zip(batch.vectors) {
+            let mut point = text_point(text);
+            point.as_passage = as_passage;
+            let direct = nearest(&engine, nearest_input(vec![point], SemanticPool::Best));
+            let encoded = nearest(
+                &engine,
+                nearest_input(vec![vector_point(vector)], SemanticPool::Best),
+            );
+            assert_eq!(placed(&direct.hits), placed(&encoded.hits));
+            for (a, b) in direct.hits.iter().zip(encoded.hits) {
+                assert!((a.score - b.score).abs() < 1e-5);
+            }
+        }
+    }
 }
