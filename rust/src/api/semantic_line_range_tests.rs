@@ -440,7 +440,10 @@ mod line_ranges {
         resolver.share_keys(crate::line_source::query_cache_generation());
         let cancel = CancellationToken::new();
         crate::line_source::reset_for_tests();
-        let stale = resolver.plan(&filters, &view, &cancel).unwrap_err();
+        let stale = resolver
+            .plan(&filters, &view, &cancel)
+            .err()
+            .expect("a changed source generation must reject range planning");
         assert!(stale.to_string().contains("changed before planning"));
 
         resolver.share_keys(crate::line_source::query_cache_generation());
