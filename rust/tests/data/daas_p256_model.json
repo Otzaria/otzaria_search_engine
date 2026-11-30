@@ -1,0 +1,21 @@
+{
+  "family_id": "otzaria/Daas-P256-v1",
+  "tokenizer_checksum": "ad4573ad3076ecb58509d044a79578d05fa695f7ef32fcb287327e3586bff94b",
+  "embedding_dim": 256,
+  "pooling": "in-graph",
+  "max_tokens": 512,
+  "query_max_tokens": 128,
+  "embedding_text_version": 3,
+  "normalization_version": 4,
+  "chunking_identity": 5649720201833056504,
+  "query_packages": [
+    {
+      "checksum": "01fe459ce37d169522ac1d0eeee5f17b4e8c8fa199cf671607fa4730e58ba4a3",
+      "quantization": "int8"
+    },
+    {
+      "checksum": "42ef8fd6b4c75d5fae2831c7b685113809f660d33aba8be1326e0ed674864842",
+      "quantization": "fp32"
+    }
+  ]
+}

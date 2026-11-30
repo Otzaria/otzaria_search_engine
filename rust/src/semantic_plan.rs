@@ -28,7 +28,7 @@
 
 use crate::api::search_engine::{semantic_texts, TextStatus, LINE_TEXT_VERSION};
 use crate::semantic_keys::{
-    berel_qa387_chunking, keyed_chunkings, pardes_chunking, production_chunking,
+    berel_qa387_chunking, daas_p256_chunking, keyed_chunkings, pardes_chunking, production_chunking,
 };
 use anyhow::{Context, Result};
 use otzaria_semantic_search::distribution::ledger::{split, Ledger};
@@ -836,7 +836,11 @@ fn chunking_of(identity: u64) -> Result<ChunkerConfig> {
     let pardes = pardes_chunking();
     let supported: Vec<ChunkerConfig> = keyed_chunkings()
         .into_iter()
-        .chain([pardes.anchor(), berel_qa387_chunking()])
+        .chain([
+            pardes.anchor(),
+            berel_qa387_chunking(),
+            daas_p256_chunking(),
+        ])
         .collect();
     supported
         .iter()

@@ -93,6 +93,15 @@ pub fn berel_qa387_chunking() -> ChunkerConfig {
     }
 }
 
+/// Offline Daas-P256 recipe. This registration leaves production/default keys unchanged.
+pub fn daas_p256_chunking() -> ChunkerConfig {
+    ChunkerConfig {
+        embedding_text_version: 3,
+        normalization_version: 4,
+        ..next_production_chunking()
+    }
+}
+
 /// Every recipe currently supported by the application's live resolver. Keep this
 /// closed independently of offline build recipes: registering a plan does not prove
 /// that the interactive resolver can recompute that recipe's keys on a device.

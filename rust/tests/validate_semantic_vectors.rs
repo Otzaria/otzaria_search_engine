@@ -1436,3 +1436,30 @@ fn berel_recipe_passes_full_small_library_pipeline_with_original_column_audit() 
     let (status, _) = gate(&report, "G6");
     assert_eq!(status, "passed");
 }
+
+/// Daas crosses planner, assembly, installation, resolver and G3/G4/G6 together.
+#[test]
+fn daas_recipe_passes_full_small_library_pipeline_with_original_column_audit() {
+    let release = release_with_chunking(
+        &books(),
+        |_| EpochChoice::New(CodecSpec::I8SymVec),
+        None,
+        search_engine::semantic_keys::daas_p256_chunking(),
+    );
+    let out = release.path("daas-report.json");
+    let args = all_gates(&release, &release.warehouse, &out);
+    let (code, printed) = validate(&as_args(&args));
+    assert_eq!(code, 0, "{printed}");
+    let report = report(&out);
+    assert_eq!(report["passed"], true);
+    let (status, g3) = gate(&report, "G3");
+    assert_eq!(status, "passed");
+    assert_eq!(g3["uncoveredLines"], 0);
+    let (status, g4) = gate(&report, "G4");
+    assert_eq!(status, "passed");
+    assert_eq!(g4["columnChecked"], true);
+    assert_eq!(g4["columnMismatches"], 0);
+    assert_eq!(g4["unresolved"], 0);
+    let (status, _) = gate(&report, "G6");
+    assert_eq!(status, "passed");
+}

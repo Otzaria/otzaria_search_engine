@@ -762,3 +762,84 @@ fn berel_qa387_plan_uses_pinned_recipe_and_preserves_original_column_audit() {
     assert_eq!(manifest.parity.mismatches, 1);
     assert!(Plan::open(&out).is_err());
 }
+
+/// Daas registration audits old column keys while emitting its distinct norm4 keys.
+#[test]
+fn daas_p256_plan_uses_pinned_recipe_and_preserves_original_column_audit() {
+    use search_engine::semantic_keys::daas_p256_chunking;
+    let dir = TempDir::new().unwrap();
+    let selected: ModelIdentity =
+        serde_json::from_str(include_str!("data/daas_p256_model.json")).unwrap();
+    let chunking = daas_p256_chunking();
+    assert_eq!(chunking.identity(), 5649720201833056504);
+    assert_eq!(selected.chunking_identity, chunking.identity());
+    assert_eq!(selected.embedding_dim, 256);
+    assert_eq!(selected.embedding_text_version, 3);
+    assert_eq!(selected.normalization_version, 4);
+    let model_file = dir.path().join("daas-model.json");
+    std::fs::write(&model_file, serde_json::to_vec(&selected).unwrap()).unwrap();
+    let mut plans = Vec::new();
+    let mut indexed_with_column = None;
+    for without_column in [false, true] {
+        let root = dir.path().join(if without_column {
+            "no-column"
+        } else {
+            "column"
+        });
+        std::fs::create_dir(&root).unwrap();
+        let index = library(&root, without_column);
+        let out = root.join("plan");
+        let output = run_export(&index, &out, &model_file, None);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let plan = Plan::open(&out).unwrap();
+        assert_eq!(plan.manifest.parity.mismatches, 0);
+        assert_eq!(plan.manifest.parity.checked > 0, !without_column);
+        let embedding_texts = String::from_utf8(bytes(&out, EMBED_PLAN_FILE)).unwrap();
+        assert!(!embedding_texts.contains("[PASSAGE]"));
+        assert!(plan.manifest.counts.records > 0);
+        plans.push(out);
+        if !without_column {
+            indexed_with_column = Some(index);
+        }
+    }
+    for name in [
+        RECORDS_FILE,
+        BOOKS_FILE,
+        EMBED_PLAN_FILE,
+        EMBED_MANIFEST_FILE,
+        TOMBSTONES_FILE,
+    ] {
+        assert_eq!(bytes(&plans[0], name), bytes(&plans[1], name), "{name}");
+    }
+    // Still reject a forged zero key; accepting Daas must not waive G2.
+    let index = indexed_with_column.unwrap();
+    let mut engine = SearchEngine::new(index.to_str().unwrap());
+    engine
+        .add_document(
+            0,
+            "Forged",
+            "Forged1",
+            "/test",
+            "A forged line long enough to require a nonzero chunk key.",
+            0,
+            false,
+            "/books/forged.txt",
+            Some(0),
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    drop(engine);
+    let out = dir.path().join("forged-daas");
+    let output = run_export(&index, &out, &model_file, None);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("parity gate"));
+    let manifest: PlanManifest =
+        serde_json::from_slice(&bytes(&out, "plan-manifest.json")).unwrap();
+    assert_eq!(manifest.parity.mismatches, 1);
+    assert!(Plan::open(&out).is_err());
+}
