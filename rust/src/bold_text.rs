@@ -469,6 +469,46 @@ fn is_void(name: &str) -> bool {
     .any(|value| name.eq_ignore_ascii_case(value))
 }
 
+// HTML closes a paragraph before these block elements, even when </p> was
+// omitted. In particular, an ordinary sequence of <p> elements is not nested.
+fn closes_paragraph(name: &str) -> bool {
+    is_heading(name)
+        || [
+            "address",
+            "article",
+            "aside",
+            "blockquote",
+            "details",
+            "dialog",
+            "dir",
+            "div",
+            "dd",
+            "dl",
+            "dt",
+            "fieldset",
+            "figcaption",
+            "figure",
+            "footer",
+            "form",
+            "header",
+            "hgroup",
+            "hr",
+            "li",
+            "main",
+            "menu",
+            "nav",
+            "ol",
+            "p",
+            "pre",
+            "search",
+            "section",
+            "table",
+            "ul",
+        ]
+        .iter()
+        .any(|candidate| name.eq_ignore_ascii_case(candidate))
+}
+
 /// Inline font-weight only: a source file cannot depend on the reader's theme or
 /// external stylesheets. Invalid declarations preserve the preceding/inherited value.
 fn style_weight(style: &str) -> Option<u16> {
@@ -640,10 +680,10 @@ impl SourceParser {
             return;
         }
         let name = &body[..name_len];
-        if is_void(name) || body.trim_end().ends_with('/') {
+        if (is_void(name) || body.trim_end().ends_with('/')) && !name.eq_ignore_ascii_case("hr") {
             return;
         }
-        if body.len() > Self::MAX_TAG_BYTES || name_len > 128 {
+        if !is_void(name) && (body.len() > Self::MAX_TAG_BYTES || name_len > 128) {
             self.disable();
             return;
         }
@@ -655,6 +695,47 @@ impl SourceParser {
             {
                 self.stack.truncate(index);
             }
+            return;
+        }
+        if closes_paragraph(name) {
+            // Do not cross HTML's button scope while looking for an open p.
+            for index in (0..self.stack.len()).rev() {
+                let open = &self.stack[index].name;
+                if open.eq_ignore_ascii_case("p") {
+                    self.stack.truncate(index);
+                    break;
+                }
+                if ["button", "table", "td", "th", "html", "template"]
+                    .iter()
+                    .any(|boundary| open.eq_ignore_ascii_case(boundary))
+                {
+                    break;
+                }
+            }
+        }
+        // Adjacent list items and description-list entries likewise have
+        // optional end tags. Stop at the containing list so a nested list
+        // cannot close an item in its parent.
+        let item = name.eq_ignore_ascii_case("li");
+        let description = name.eq_ignore_ascii_case("dt") || name.eq_ignore_ascii_case("dd");
+        if item || description {
+            for index in (0..self.stack.len()).rev() {
+                let open = &self.stack[index].name;
+                if (item && open.eq_ignore_ascii_case("li"))
+                    || (description
+                        && (open.eq_ignore_ascii_case("dt") || open.eq_ignore_ascii_case("dd")))
+                {
+                    self.stack.truncate(index);
+                    break;
+                }
+                if (item && (open.eq_ignore_ascii_case("ul") || open.eq_ignore_ascii_case("ol")))
+                    || (description && open.eq_ignore_ascii_case("dl"))
+                {
+                    break;
+                }
+            }
+        }
+        if is_void(name) || body.trim_end().ends_with('/') {
             return;
         }
         if self.stack.len() == Self::MAX_DEPTH {
@@ -834,6 +915,31 @@ mod tests {
         assert!(parser.line("<!-- <b>א").is_empty());
         assert!(parser.line("<b>ב</b> --> ג").is_empty());
         assert!(parser.line("ד").is_empty());
+    }
+
+    #[test]
+    fn optional_end_tags_close_styles_without_exhausting_the_book_stack() {
+        let mut parser = SourceParser::default();
+        assert!(!parser.line("<p><b>מודגש").is_empty());
+        assert!(parser.line("<p>רגיל").is_empty());
+        for _ in 0..300 {
+            assert!(parser.line("<p>רגיל").is_empty());
+        }
+        assert!(!parser.line("<p><b>עדיין מודגש</b>").is_empty());
+
+        let mut parser = SourceParser::default();
+        assert!(!parser.line("<ul><li><b>ראשון").is_empty());
+        assert!(parser.line("<li>שני").is_empty());
+        for _ in 0..300 {
+            assert!(parser.line("<li>רגיל").is_empty());
+        }
+        assert!(!parser.line("<li><b>מודגש</b>").is_empty());
+
+        let mut parser = SourceParser::default();
+        assert!(!parser.line("<ul><li><b>חיצוני<ul><li>פנימי").is_empty());
+        assert!(!parser
+            .line("</li></ul>עדיין חיצוני</b></li></ul>")
+            .is_empty());
     }
 
     #[test]

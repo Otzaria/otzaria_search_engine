@@ -134,6 +134,22 @@ fn source_headings_and_bold_words_preserve_real_phrase_distances() {
 }
 
 #[test]
+fn omitted_paragraph_end_tags_do_not_disable_bold_search() {
+    let (mut engine, _dir) = engine();
+    let mut raw = "<p><b>ישן\n<p>רגיל\n".to_string();
+    for _ in 0..300 {
+        raw.push_str("<p>רגיל\n");
+    }
+    raw.push_str("<p><b>אור עולם</b>");
+    add_book(&mut engine, "paragraphs", &raw);
+    let page = exact(&engine, "אור עולם", 10, 0, Some(true));
+    assert_eq!(page.total_count, 1);
+    assert_eq!(page.results[0].segment, 302);
+    assert!(page.results[0].text.contains("<font"));
+    assert_eq!(exact(&engine, "רגיל", 10, 0, Some(true)).total_count, 0);
+}
+
+#[test]
 fn counts_facets_and_pages_filter_before_collecting() {
     let (mut engine, _dir) = engine();
     add_book(&mut engine, "a", RAW);
