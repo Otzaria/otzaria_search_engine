@@ -366,6 +366,27 @@ fn heading_range_is_preserved_by_smart_lexical_and_semantic_fallback_pages() {
         )
         .unwrap();
     assert_eq!(lexical.iter().map(|r| r.segment).collect::<Vec<_>>(), [2]);
+    // A continuation must have a prior page, just like a semantic session.
+    engine
+        .search_semantic_ordered(
+            "מחט".into(),
+            vec![],
+            1,
+            0,
+            SemanticLexicalMode::Exact,
+            1,
+            SemanticRetrievalMode::Hybrid,
+            None,
+            false,
+            false,
+            None,
+            None,
+            Some("range-fallback".into()),
+            Some(ResultsOrder::Catalogue),
+            &SemanticCancellationToken::new(),
+            Some(ranges.clone()),
+        )
+        .unwrap();
     let semantic = engine
         .search_semantic_ordered(
             "מחט".into(),
@@ -396,4 +417,49 @@ fn heading_range_is_preserved_by_smart_lexical_and_semantic_fallback_pages() {
     );
     assert_eq!(semantic.total_count, 3);
     assert!(semantic.fallback_reason.is_some());
+}
+
+#[test]
+fn semantic_fallback_restarts_when_line_ranges_change() {
+    let (engine, _dir) = engine(&[("id:7", "/א", "מחט אחת\nמחט שתים\nמחט שלוש\nמחט ארבע".into())]);
+    let search = |offset, ranges| {
+        engine
+            .search_semantic_ordered(
+                "מחט".into(),
+                vec![],
+                1,
+                offset,
+                SemanticLexicalMode::Exact,
+                1,
+                SemanticRetrievalMode::Hybrid,
+                None,
+                false,
+                false,
+                None,
+                None,
+                Some("fallback-range-change".into()),
+                Some(ResultsOrder::Catalogue),
+                &SemanticCancellationToken::new(),
+                Some(ranges),
+            )
+            .unwrap()
+    };
+    let first = search(0, vec![range("id:7", 0, Some(4))]);
+    assert!(!first.session_restarted);
+    assert_eq!(first.results[0].segment, 0);
+    let continuation = search(
+        1,
+        vec![range("id:7", 0, Some(2)), range("id:7", 2, Some(4))],
+    );
+    assert!(
+        !continuation.session_restarted,
+        "equivalent normalized ranges must keep the session"
+    );
+    assert_eq!(continuation.results[0].segment, 1);
+    let changed = search(2, vec![range("id:7", 2, Some(4))]);
+    assert!(changed.session_restarted);
+    assert_eq!(changed.results[0].segment, 2);
+    let next = search(1, vec![range("id:7", 2, Some(4))]);
+    assert!(!next.session_restarted);
+    assert_eq!(next.results[0].segment, 3);
 }
