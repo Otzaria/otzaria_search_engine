@@ -19,18 +19,23 @@ _EXACT_PARAMETERS = (
     "grouping:Option<ResultGrouping>,cancel_request_id:Option<u32>,"
 )
 _BOLD_ARGUMENT = "                None, // measurement adapter: optional bold-only scope\n"
+_RANGE_ARGUMENT = "                None, // measurement adapter: optional line-range scope\n"
 
 
 def fixture_for_revision(fixture, engine_source):
     """Keep the workload identical across the one optional-argument API change."""
     signature = re.search(r"pub fn search_exact\((.*?)\)\s*->", engine_source, re.S)
-    if signature is None or fixture.count(_BOLD_ARGUMENT) != 1:
+    if signature is None or fixture.count(_BOLD_ARGUMENT) != 1 or fixture.count(_RANGE_ARGUMENT) != 1:
         raise ValueError("cannot identify the exact-search measurement call")
     parameters = re.sub(r"\s+", "", signature.group(1))
-    if parameters == _EXACT_PARAMETERS + "bold_only:Option<bool>,":
+    if parameters == _EXACT_PARAMETERS + "bold_only:Option<bool>,line_ranges:Option<Vec<BookLineRange>>,":
         return fixture
-    if parameters == _EXACT_PARAMETERS:
+    if parameters == _EXACT_PARAMETERS + "bold_only:Option<bool>,":
+        return fixture.replace(_RANGE_ARGUMENT, "", 1)
+    if parameters == _EXACT_PARAMETERS + "line_ranges:Option<Vec<BookLineRange>>,":
         return fixture.replace(_BOLD_ARGUMENT, "", 1)
+    if parameters == _EXACT_PARAMETERS:
+        return fixture.replace(_BOLD_ARGUMENT, "", 1).replace(_RANGE_ARGUMENT, "", 1)
     raise ValueError("unsupported exact-search signature; refusing to change the workload")
 
 

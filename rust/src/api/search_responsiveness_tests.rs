@@ -80,6 +80,7 @@ fn exact(
         grouping,
         request,
         None,
+        None,
     )
 }
 
@@ -173,6 +174,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 None,
                 Some(7),
                 None,
+                None,
             )
             .err()
             .unwrap(),
@@ -188,6 +190,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 false,
                 None,
                 Some(7),
+                None,
                 None,
             )
             .err()
@@ -205,6 +208,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 None,
                 Some(7),
                 None,
+                None,
             )
             .err()
             .unwrap(),
@@ -219,6 +223,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 ResultsOrder::Catalogue,
                 None,
                 Some(7),
+                None,
             )
             .err()
             .unwrap(),
@@ -233,6 +238,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 ResultsOrder::Catalogue,
                 None,
                 Some(7),
+                None,
             )
             .err()
             .unwrap(),
@@ -262,6 +268,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 None,
                 Some(7),
                 None,
+                None,
             )
             .err()
             .unwrap(),
@@ -290,6 +297,7 @@ fn non_streamed_pages_and_counts_respect_cancellation_and_leave_other_requests_u
                 None,
                 None,
                 Some(7),
+                None,
                 None,
             )
             .err()
@@ -411,6 +419,7 @@ fn streamed_small_and_large_chunks_keep_the_paged_results_and_highlights() {
                 false,
                 false,
                 grouping,
+                None,
                 None,
                 None,
             )
@@ -606,7 +615,14 @@ fn user_regex_queries_cancel_after_term_materialization_and_before_collection() 
         let searcher = engine.index_reader.searcher();
         let regex = SearchEngine::user_regex(raw).unwrap();
         let (query, _, _) = engine
-            .user_regex_term_query(&searcher, &regex, &[], &token.flag, false)
+            .user_regex_term_query(
+                &searcher,
+                &regex,
+                &[],
+                &token.flag,
+                false,
+                &std::sync::Arc::default(),
+            )
             .unwrap();
         token.cancel();
         assert!(searcher.search(query.as_ref(), &Count).is_err());
@@ -645,6 +661,7 @@ fn user_regex_streams_stop_after_callback_cancellation_even_when_cached_or_empty
                 &warm,
                 &mut |_| true,
                 false,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         for limit in [0, 100] {
@@ -673,6 +690,7 @@ fn user_regex_streams_stop_after_callback_cancellation_even_when_cached_or_empty
                         true
                     },
                     false,
+                    &std::sync::Arc::default(),
                 )
                 .unwrap();
             let final_event = events.last().unwrap();

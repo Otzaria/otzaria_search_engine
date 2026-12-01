@@ -256,6 +256,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BookCountResult dco_decode_book_count_result(dynamic raw);
 
   @protected
+  BookLineRange dco_decode_book_line_range(dynamic raw);
+
+  @protected
   BookOrderEntry dco_decode_book_order_entry(dynamic raw);
 
   @protected
@@ -412,6 +415,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BenchmarkResult> dco_decode_list_benchmark_result(dynamic raw);
+
+  @protected
+  List<BookLineRange> dco_decode_list_book_line_range(dynamic raw);
 
   @protected
   List<BookOrderEntry> dco_decode_list_book_order_entry(dynamic raw);
@@ -630,6 +636,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  List<BookLineRange>? dco_decode_opt_list_book_line_range(dynamic raw);
 
   @protected
   List<HighlightRange>? dco_decode_opt_list_highlight_range(dynamic raw);
@@ -1091,6 +1100,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BookCountResult sse_decode_book_count_result(SseDeserializer deserializer);
 
   @protected
+  BookLineRange sse_decode_book_line_range(SseDeserializer deserializer);
+
+  @protected
   BookOrderEntry sse_decode_book_order_entry(SseDeserializer deserializer);
 
   @protected
@@ -1279,6 +1291,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BenchmarkResult> sse_decode_list_benchmark_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BookLineRange> sse_decode_list_book_line_range(
     SseDeserializer deserializer,
   );
 
@@ -1571,6 +1588,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<BookLineRange>? sse_decode_opt_list_book_line_range(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<HighlightRange>? sse_decode_opt_list_highlight_range(
@@ -2163,6 +2185,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_book_line_range(BookLineRange self, SseSerializer serializer);
+
+  @protected
   void sse_encode_book_order_entry(
     BookOrderEntry self,
     SseSerializer serializer,
@@ -2398,6 +2423,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_benchmark_result(
     List<BenchmarkResult> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_book_line_range(
+    List<BookLineRange> self,
     SseSerializer serializer,
   );
 
@@ -2753,6 +2784,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_book_line_range(
+    List<BookLineRange>? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_highlight_range(

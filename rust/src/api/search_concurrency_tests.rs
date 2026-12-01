@@ -63,8 +63,6 @@ fn any_order_search(engine: &SearchEngine) -> Result<Vec<SearchResult>> {
     engine.search_advanced(
         "אלהים ברא".into(),
         String::new(),
-        // The primer has no book filter. Keep this call unrestricted too so
-        // the test still exercises two contenders for the very same cache key.
         vec![],
         10,
         0,
@@ -85,6 +83,7 @@ fn any_order_search(engine: &SearchEngine) -> Result<Vec<SearchResult>> {
         None,
         None,
         Some(true),
+        None,
         None,
         None,
     )

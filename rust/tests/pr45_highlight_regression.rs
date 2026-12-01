@@ -70,6 +70,7 @@ fn search_advanced_default(
         None,
         None,
         None,
+        None,
     )
 }
 

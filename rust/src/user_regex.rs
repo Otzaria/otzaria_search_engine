@@ -1664,6 +1664,7 @@ pub(crate) struct LineSearch<'a> {
     pub(crate) scope: Option<Box<dyn Query>>,
     /// The filter's facets, for the result cache.
     pub(crate) facets: Vec<String>,
+    pub(crate) ranges: Arc<crate::line_ranges::LineRanges>,
     pub(crate) cancel: &'a AtomicBool,
     /// Line hits kept; more end the search with `truncated` ([`MAX_LINE_HITS`]).
     pub(crate) max_hits: usize,
@@ -1743,6 +1744,7 @@ struct LineCacheKey {
     order: u64,
     sources: Vec<(Source, line_source::SourceGeneration)>,
     facets: Vec<String>,
+    ranges: Arc<crate::line_ranges::LineRanges>,
     pattern: String,
     max_hits: usize,
     bold_only: bool,
@@ -1839,6 +1841,7 @@ pub(crate) fn run_line_search(
             .map(|source| (source, line_source::scan_cache_generation(source)))
             .collect(),
         facets,
+        ranges: Arc::clone(&ctx.ranges),
         pattern: regex.pattern.clone(),
         max_hits: ctx.max_hits,
         bold_only: ctx.bold_only,
@@ -2027,7 +2030,9 @@ fn narrowed_outcome(
         .lock()
         .unwrap()
         .iter()
-        .filter(|(other, _)| other.facets != key.facets && other.same_search(key))
+        .filter(|(other, _)| {
+            (other.facets != key.facets || other.ranges != key.ranges) && other.same_search(key)
+        })
         .map(|(_, scan)| scan.clone())
         .collect();
     for other in others {

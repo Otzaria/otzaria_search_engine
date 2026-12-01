@@ -7,6 +7,7 @@ This document describes the API exposed by the Otzaria Search Engine through Flu
 1. [Classes](#classes)
    - [SearchEngine](#searchengine)
      - [User regex (`/…/`)](#user-regex-)
+     - [Line ranges](#line-ranges)
      - [Semantic search](#semantic-search)
 2. [Top-Level Functions](#top-level-functions)
   - [checkIndexCompatibility](#checkindexcompatibility)
@@ -366,6 +367,53 @@ Returns the distinct `filePath` values present in the index — i.e. which books
 **Returns:** Future<List<String>> - List of indexed file paths (unordered)
 
 ---
+
+##### Line ranges
+
+The lexical, user-regex, smart-lexical and semantic search/count/stream APIs accept
+an optional `lineRanges` argument. Omission or an empty list preserves the previous
+whole-book behavior. A nonempty list is an **exclusive union** of source ranges,
+intersected with the normal facets. It is applied before totals, book/facet counts,
+grouping, sorting and pagination; filtering an already returned page is not equivalent.
+
+```dart
+final selected = [
+  BookLineRange(filePath: 'id:81', start: 120, end: 245),
+  BookLineRange(filePath: 'db:another-library:81', start: 30, end: null),
+];
+// Pass the same selected list to every page and count of this search.
+```
+
+`filePath` is the exact indexed source identity, including the database/source prefix;
+a book title or a catalogue facet is not interchangeable with it. `start` is a
+zero-based text-line ordinal, inclusive. `end` is exclusive; `null` means through the
+end of the book. A client choosing a heading supplies the next heading at the same
+or a shallower level as `end`, so all nested headings remain included. Empty identities
+and reversed/empty intervals are rejected. Overlapping and adjacent ranges for the
+same source are normalized into one interval. This is a text-line selection; the
+application does not offer text headings for PDF page identities.
+
+For supported cross-line searches both the anchor and continuation must be selected.
+The existing fuzzy path remains a single-line search. Same-section positive and
+negative prepasses are restricted to the selection too. Range identity participates
+in the regex cache and semantic session key, so changing it cannot continue an old page.
+
+Semantic selection uses the current index and line source to plan eligible vector
+slots and their occurrence roles **before** top-k. The resolver does not trust stored
+record hints as the boundary: it recomputes anchors and inner windows and finds live
+copies and aliases inside the selected lines. A missing/failed plan, changed source or
+vector generation, cancellation, or an exceeded planning budget returns an explicit
+error, never unfiltered semantic candidates. Planning admits at most 200,000 live
+occurrence entries and 200,000 selected slot/role entries; cached plans share a combined
+200,000-entry budget. A larger selection must be narrowed.
+
+Existing semantic result limits still apply: at most 32 verified line occurrences per
+vector hit and the bounded candidate session (with its existing truncation indicators).
+A heading filter does not claim exhaustive semantic recall beyond those limits.
+The lexical path retains its existing count/completeness contract. No index schema or
+official artifact format changes are required by this filter. Generated bindings and
+the matching native library must be deployed together; official signed binary availability
+remains a separate release gate.
 
 ##### Semantic search
 

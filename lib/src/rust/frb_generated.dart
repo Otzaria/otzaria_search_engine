@@ -264,6 +264,7 @@ abstract class RustLibApi extends BaseApi {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<int> crateApiSearchEngineSearchEngineCountAdvanced({
@@ -288,6 +289,7 @@ abstract class RustLibApi extends BaseApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<CountResult> crateApiSearchEngineSearchEngineCountAdvancedWithStatus({
@@ -312,6 +314,7 @@ abstract class RustLibApi extends BaseApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<Map<String, int>> crateApiSearchEngineSearchEngineCountByBook({
@@ -320,6 +323,7 @@ abstract class RustLibApi extends BaseApi {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<Map<String, int>> crateApiSearchEngineSearchEngineCountByBookAdvanced({
@@ -344,6 +348,7 @@ abstract class RustLibApi extends BaseApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<BookCountResult>
@@ -369,6 +374,7 @@ abstract class RustLibApi extends BaseApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<Map<String, int>> crateApiSearchEngineSearchEngineCountByBookExact({
@@ -379,6 +385,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<BookCountResult>
@@ -390,6 +397,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<Map<String, int>> crateApiSearchEngineSearchEngineCountByBookFuzzy({
@@ -401,6 +409,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<BookCountResult>
@@ -413,6 +422,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<BookCountResult> crateApiSearchEngineSearchEngineCountByBookUserRegex({
@@ -421,6 +431,7 @@ abstract class RustLibApi extends BaseApi {
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<BookCountResult>
@@ -430,6 +441,7 @@ abstract class RustLibApi extends BaseApi {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<Map<String, int>>
@@ -445,6 +457,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<CountResult> crateApiSearchEngineSearchEngineCountExactWithStatus({
@@ -455,6 +468,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<int> crateApiSearchEngineSearchEngineCountFuzzy({
@@ -466,6 +480,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<CountResult> crateApiSearchEngineSearchEngineCountFuzzyWithStatus({
@@ -477,6 +492,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<CountResult> crateApiSearchEngineSearchEngineCountUserRegex({
@@ -485,6 +501,7 @@ abstract class RustLibApi extends BaseApi {
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<CountResult> crateApiSearchEngineSearchEngineCountWithStatus({
@@ -493,6 +510,7 @@ abstract class RustLibApi extends BaseApi {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<void> crateApiSearchEngineSearchEngineDeleteDocumentById({
@@ -581,6 +599,7 @@ abstract class RustLibApi extends BaseApi {
     required String facetPrefix,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<FacetCount>>
@@ -606,6 +625,7 @@ abstract class RustLibApi extends BaseApi {
     int? wordMatchCount,
     bool? anyOrder,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<FacetCountsResult>
@@ -631,6 +651,7 @@ abstract class RustLibApi extends BaseApi {
     int? wordMatchCount,
     bool? anyOrder,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<FacetCount>> crateApiSearchEngineSearchEngineGetFacetCountsExact({
@@ -641,6 +662,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<FacetCountsResult>
@@ -652,6 +674,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<FacetCount>> crateApiSearchEngineSearchEngineGetFacetCountsFuzzy({
@@ -663,6 +686,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<FacetCountsResult>
@@ -675,6 +699,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<FacetCountsResult>
@@ -685,6 +710,7 @@ abstract class RustLibApi extends BaseApi {
     required String facetPrefix,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<FacetCountsResult>
@@ -695,6 +721,7 @@ abstract class RustLibApi extends BaseApi {
     required String facetPrefix,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<String>> crateApiSearchEngineSearchEngineGetIndexedFilePaths({
@@ -794,6 +821,7 @@ abstract class RustLibApi extends BaseApi {
     required ResultsOrder order,
     HighlightConfig? highlight,
     int? cancelRequestId,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<SearchResult>> crateApiSearchEngineSearchEngineSearchAdvanced({
@@ -822,6 +850,7 @@ abstract class RustLibApi extends BaseApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<List<SearchResult>>
@@ -852,6 +881,7 @@ abstract class RustLibApi extends BaseApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<SearchStreamUpdate>
@@ -882,6 +912,7 @@ abstract class RustLibApi extends BaseApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SearchPageResult> crateApiSearchEngineSearchEngineSearchAndCount({
@@ -895,6 +926,7 @@ abstract class RustLibApi extends BaseApi {
     required ResultsOrder order,
     HighlightConfig? highlight,
     int? cancelRequestId,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SearchPageResult>
@@ -924,6 +956,7 @@ abstract class RustLibApi extends BaseApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SearchPageResult> crateApiSearchEngineSearchEngineSearchAndCountExact({
@@ -938,6 +971,7 @@ abstract class RustLibApi extends BaseApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SearchPageResult> crateApiSearchEngineSearchEngineSearchAndCountFuzzy({
@@ -953,6 +987,7 @@ abstract class RustLibApi extends BaseApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<SearchResult>> crateApiSearchEngineSearchEngineSearchExact({
@@ -967,6 +1002,7 @@ abstract class RustLibApi extends BaseApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<List<SearchResult>> crateApiSearchEngineSearchEngineSearchExactStream({
@@ -982,6 +1018,7 @@ abstract class RustLibApi extends BaseApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<SearchStreamUpdate>
@@ -998,6 +1035,7 @@ abstract class RustLibApi extends BaseApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<SearchResult>> crateApiSearchEngineSearchEngineSearchFuzzy({
@@ -1013,6 +1051,7 @@ abstract class RustLibApi extends BaseApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<List<SearchResult>> crateApiSearchEngineSearchEngineSearchFuzzyStream({
@@ -1029,6 +1068,7 @@ abstract class RustLibApi extends BaseApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<SearchStreamUpdate>
@@ -1046,6 +1086,7 @@ abstract class RustLibApi extends BaseApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<SearchResult>> crateApiSearchEngineSearchEngineSearchFuzzyTerms({
@@ -1057,6 +1098,7 @@ abstract class RustLibApi extends BaseApi {
     required int maxDistance,
     required ResultsOrder order,
     HighlightConfig? highlight,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SemanticSearchResponse>
@@ -1077,6 +1119,7 @@ abstract class RustLibApi extends BaseApi {
     String? paginationSessionId,
     ResultsOrder? order,
     required SemanticCancellationToken cancellation,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<SearchResult>>
@@ -1093,6 +1136,7 @@ abstract class RustLibApi extends BaseApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<String> crateApiSearchEngineSearchEngineSearchSnapshot({
@@ -1110,6 +1154,7 @@ abstract class RustLibApi extends BaseApi {
     required ResultsOrder order,
     HighlightConfig? highlight,
     required int chunkSize,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<UserRegexStreamUpdate>
@@ -1123,6 +1168,7 @@ abstract class RustLibApi extends BaseApi {
     required int chunkSize,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SemanticCoverage> crateApiSearchEngineSearchEngineSemanticCoverage({
@@ -2718,6 +2764,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2731,6 +2778,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_list_String(facets, serializer);
           sse_encode_u_32(slop, serializer);
           sse_encode_u_32(maxExpansions, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2743,7 +2791,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiSearchEngineSearchEngineCountConstMeta,
-        argValues: [that, regexTerms, facets, slop, maxExpansions],
+        argValues: [that, regexTerms, facets, slop, maxExpansions, lineRanges],
         apiImpl: this,
       ),
     );
@@ -2752,7 +2800,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiSearchEngineSearchEngineCountConstMeta =>
       const TaskConstMeta(
         debugName: "SearchEngine_count",
-        argNames: ["that", "regexTerms", "facets", "slop", "maxExpansions"],
+        argNames: [
+          "that",
+          "regexTerms",
+          "facets",
+          "slop",
+          "maxExpansions",
+          "lineRanges",
+        ],
       );
 
   @override
@@ -2778,6 +2833,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2816,6 +2872,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_bool(anyOrder, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2850,6 +2907,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           anyOrder,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -2881,6 +2939,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "anyOrder",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -2907,6 +2966,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2945,6 +3005,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_bool(anyOrder, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2980,6 +3041,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           anyOrder,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3012,6 +3074,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "anyOrder",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3022,6 +3085,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3035,6 +3099,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_list_String(facets, serializer);
           sse_encode_u_32(slop, serializer);
           sse_encode_u_32(maxExpansions, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3047,7 +3112,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiSearchEngineSearchEngineCountByBookConstMeta,
-        argValues: [that, regexTerms, facets, slop, maxExpansions],
+        argValues: [that, regexTerms, facets, slop, maxExpansions, lineRanges],
         apiImpl: this,
       ),
     );
@@ -3056,7 +3121,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiSearchEngineSearchEngineCountByBookConstMeta =>
       const TaskConstMeta(
         debugName: "SearchEngine_count_by_book",
-        argNames: ["that", "regexTerms", "facets", "slop", "maxExpansions"],
+        argNames: [
+          "that",
+          "regexTerms",
+          "facets",
+          "slop",
+          "maxExpansions",
+          "lineRanges",
+        ],
       );
 
   @override
@@ -3082,6 +3154,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3120,6 +3193,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_bool(anyOrder, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3155,6 +3229,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           anyOrder,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3187,6 +3262,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "anyOrder",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3214,6 +3290,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3252,6 +3329,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_bool(anyOrder, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3287,6 +3365,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           anyOrder,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3319,6 +3398,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "anyOrder",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3331,6 +3411,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3346,6 +3427,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3366,6 +3448,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3384,6 +3467,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3397,6 +3481,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3412,6 +3497,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3433,6 +3519,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3451,6 +3538,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3464,6 +3552,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3480,6 +3569,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3501,6 +3591,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3520,6 +3611,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3534,6 +3626,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3550,6 +3643,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3572,6 +3666,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3591,6 +3686,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3601,6 +3697,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3617,6 +3714,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3630,7 +3728,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         ),
         constMeta:
             kCrateApiSearchEngineSearchEngineCountByBookUserRegexConstMeta,
-        argValues: [that, raw, facets, cancellation, boldOnly],
+        argValues: [that, raw, facets, cancellation, boldOnly, lineRanges],
         apiImpl: this,
       ),
     );
@@ -3640,7 +3738,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiSearchEngineSearchEngineCountByBookUserRegexConstMeta =>
       const TaskConstMeta(
         debugName: "SearchEngine_count_by_book_user_regex",
-        argNames: ["that", "raw", "facets", "cancellation", "boldOnly"],
+        argNames: [
+          "that",
+          "raw",
+          "facets",
+          "cancellation",
+          "boldOnly",
+          "lineRanges",
+        ],
       );
 
   @override
@@ -3651,6 +3756,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3664,6 +3770,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_list_String(facets, serializer);
           sse_encode_u_32(slop, serializer);
           sse_encode_u_32(maxExpansions, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3677,7 +3784,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         ),
         constMeta:
             kCrateApiSearchEngineSearchEngineCountByBookWithStatusConstMeta,
-        argValues: [that, regexTerms, facets, slop, maxExpansions],
+        argValues: [that, regexTerms, facets, slop, maxExpansions, lineRanges],
         apiImpl: this,
       ),
     );
@@ -3687,7 +3794,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiSearchEngineSearchEngineCountByBookWithStatusConstMeta =>
       const TaskConstMeta(
         debugName: "SearchEngine_count_by_book_with_status",
-        argNames: ["that", "regexTerms", "facets", "slop", "maxExpansions"],
+        argNames: [
+          "that",
+          "regexTerms",
+          "facets",
+          "slop",
+          "maxExpansions",
+          "lineRanges",
+        ],
       );
 
   @override
@@ -3738,6 +3852,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3753,6 +3868,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3773,6 +3889,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3790,6 +3907,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3802,6 +3920,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3817,6 +3936,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3838,6 +3958,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3856,6 +3977,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3869,6 +3991,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3885,6 +4008,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3906,6 +4030,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3924,6 +4049,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -3937,6 +4063,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -3953,6 +4080,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3975,6 +4103,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -3994,6 +4123,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -4004,6 +4134,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4020,6 +4151,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4032,7 +4164,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiSearchEngineSearchEngineCountUserRegexConstMeta,
-        argValues: [that, raw, facets, cancellation, boldOnly],
+        argValues: [that, raw, facets, cancellation, boldOnly, lineRanges],
         apiImpl: this,
       ),
     );
@@ -4041,7 +4173,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiSearchEngineSearchEngineCountUserRegexConstMeta =>
       const TaskConstMeta(
         debugName: "SearchEngine_count_user_regex",
-        argNames: ["that", "raw", "facets", "cancellation", "boldOnly"],
+        argNames: [
+          "that",
+          "raw",
+          "facets",
+          "cancellation",
+          "boldOnly",
+          "lineRanges",
+        ],
       );
 
   @override
@@ -4051,6 +4190,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4064,6 +4204,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_list_String(facets, serializer);
           sse_encode_u_32(slop, serializer);
           sse_encode_u_32(maxExpansions, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4076,7 +4217,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiSearchEngineSearchEngineCountWithStatusConstMeta,
-        argValues: [that, regexTerms, facets, slop, maxExpansions],
+        argValues: [that, regexTerms, facets, slop, maxExpansions, lineRanges],
         apiImpl: this,
       ),
     );
@@ -4085,7 +4226,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiSearchEngineSearchEngineCountWithStatusConstMeta =>
       const TaskConstMeta(
         debugName: "SearchEngine_count_with_status",
-        argNames: ["that", "regexTerms", "facets", "slop", "maxExpansions"],
+        argNames: [
+          "that",
+          "regexTerms",
+          "facets",
+          "slop",
+          "maxExpansions",
+          "lineRanges",
+        ],
       );
 
   @override
@@ -4674,6 +4822,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String facetPrefix,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4688,6 +4837,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(facetPrefix, serializer);
           sse_encode_u_32(slop, serializer);
           sse_encode_u_32(maxExpansions, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4700,7 +4850,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_AnyhowException,
         ),
         constMeta: kCrateApiSearchEngineSearchEngineGetFacetCountsConstMeta,
-        argValues: [that, regexTerms, facets, facetPrefix, slop, maxExpansions],
+        argValues: [
+          that,
+          regexTerms,
+          facets,
+          facetPrefix,
+          slop,
+          maxExpansions,
+          lineRanges,
+        ],
         apiImpl: this,
       ),
     );
@@ -4716,6 +4874,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "facetPrefix",
           "slop",
           "maxExpansions",
+          "lineRanges",
         ],
       );
 
@@ -4743,6 +4902,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     int? wordMatchCount,
     bool? anyOrder,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4781,6 +4941,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_u_32(wordMatchCount, serializer);
           sse_encode_opt_box_autoadd_bool(anyOrder, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4816,6 +4977,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           wordMatchCount,
           anyOrder,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -4848,6 +5010,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "wordMatchCount",
           "anyOrder",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -4875,6 +5038,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     int? wordMatchCount,
     bool? anyOrder,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4913,6 +5077,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_u_32(wordMatchCount, serializer);
           sse_encode_opt_box_autoadd_bool(anyOrder, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4948,6 +5113,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           wordMatchCount,
           anyOrder,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -4980,6 +5146,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "wordMatchCount",
           "anyOrder",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -4992,6 +5159,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -5007,6 +5175,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchNikud, serializer);
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -5028,6 +5197,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchNikud,
           matchTaamim,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -5046,6 +5216,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchNikud",
           "matchTaamim",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -5059,6 +5230,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -5074,6 +5246,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchNikud, serializer);
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -5095,6 +5268,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchNikud,
           matchTaamim,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -5113,6 +5287,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchNikud",
           "matchTaamim",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -5126,6 +5301,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -5142,6 +5318,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchNikud, serializer);
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -5164,6 +5341,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchNikud,
           matchTaamim,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -5183,6 +5361,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchNikud",
           "matchTaamim",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -5197,6 +5376,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -5213,6 +5393,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchNikud, serializer);
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -5235,6 +5416,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchNikud,
           matchTaamim,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -5254,6 +5436,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchNikud",
           "matchTaamim",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -5266,6 +5449,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String facetPrefix,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -5283,6 +5467,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -5296,7 +5481,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         ),
         constMeta:
             kCrateApiSearchEngineSearchEngineGetFacetCountsUserRegexConstMeta,
-        argValues: [that, raw, facets, facetPrefix, cancellation, boldOnly],
+        argValues: [
+          that,
+          raw,
+          facets,
+          facetPrefix,
+          cancellation,
+          boldOnly,
+          lineRanges,
+        ],
         apiImpl: this,
       ),
     );
@@ -5313,6 +5506,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "facetPrefix",
           "cancellation",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -5325,6 +5519,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String facetPrefix,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -5339,6 +5534,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(facetPrefix, serializer);
           sse_encode_u_32(slop, serializer);
           sse_encode_u_32(maxExpansions, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -5352,7 +5548,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         ),
         constMeta:
             kCrateApiSearchEngineSearchEngineGetFacetCountsWithStatusConstMeta,
-        argValues: [that, regexTerms, facets, facetPrefix, slop, maxExpansions],
+        argValues: [
+          that,
+          regexTerms,
+          facets,
+          facetPrefix,
+          slop,
+          maxExpansions,
+          lineRanges,
+        ],
         apiImpl: this,
       ),
     );
@@ -5369,6 +5573,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "facetPrefix",
           "slop",
           "maxExpansions",
+          "lineRanges",
         ],
       );
 
@@ -6081,6 +6286,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required ResultsOrder order,
     HighlightConfig? highlight,
     int? cancelRequestId,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -6099,6 +6305,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_results_order(order, serializer);
           sse_encode_opt_box_autoadd_highlight_config(highlight, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -6122,6 +6329,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           order,
           highlight,
           cancelRequestId,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -6142,6 +6350,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "order",
           "highlight",
           "cancelRequestId",
+          "lineRanges",
         ],
       );
 
@@ -6172,6 +6381,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -6214,6 +6424,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_bool(anyOrder, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -6252,6 +6463,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           anyOrder,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -6287,6 +6499,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "anyOrder",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -6319,6 +6532,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     final sink = RustStreamSink<List<SearchResult>>();
     unawaited(
@@ -6371,6 +6585,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
             sse_encode_StreamSink_list_search_result_Sse(sink, serializer);
             sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+            sse_encode_opt_list_book_line_range(lineRanges, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -6412,6 +6627,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             cancelRequestId,
             sink,
             boldOnly,
+            lineRanges,
           ],
           apiImpl: this,
         ),
@@ -6452,6 +6668,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "cancelRequestId",
           "sink",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -6484,6 +6701,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     final sink = RustStreamSink<SearchStreamUpdate>();
     unawaited(
@@ -6536,6 +6754,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
             sse_encode_StreamSink_search_stream_update_Sse(sink, serializer);
             sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+            sse_encode_opt_list_book_line_range(lineRanges, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -6577,6 +6796,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             cancelRequestId,
             sink,
             boldOnly,
+            lineRanges,
           ],
           apiImpl: this,
         ),
@@ -6617,6 +6837,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "cancelRequestId",
           "sink",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -6632,6 +6853,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required ResultsOrder order,
     HighlightConfig? highlight,
     int? cancelRequestId,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -6650,6 +6872,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_results_order(order, serializer);
           sse_encode_opt_box_autoadd_highlight_config(highlight, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -6673,6 +6896,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           order,
           highlight,
           cancelRequestId,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -6693,6 +6917,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "order",
           "highlight",
           "cancelRequestId",
+          "lineRanges",
         ],
       );
 
@@ -6724,6 +6949,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -6766,6 +6992,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_bool(anyOrder, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -6805,6 +7032,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           anyOrder,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -6841,6 +7069,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "anyOrder",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -6857,6 +7086,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -6876,6 +7106,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_result_grouping(grouping, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -6901,6 +7132,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           grouping,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -6923,6 +7155,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "grouping",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -6940,6 +7173,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -6960,6 +7194,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_result_grouping(grouping, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -6986,6 +7221,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           grouping,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -7009,6 +7245,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "grouping",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -7025,6 +7262,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -7044,6 +7282,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_result_grouping(grouping, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -7068,6 +7307,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           grouping,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -7089,6 +7329,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "grouping",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -7106,6 +7347,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     final sink = RustStreamSink<List<SearchResult>>();
     unawaited(
@@ -7129,6 +7371,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
             sse_encode_StreamSink_list_search_result_Sse(sink, serializer);
             sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+            sse_encode_opt_list_book_line_range(lineRanges, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -7156,6 +7399,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             cancelRequestId,
             sink,
             boldOnly,
+            lineRanges,
           ],
           apiImpl: this,
         ),
@@ -7182,6 +7426,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "cancelRequestId",
           "sink",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -7200,6 +7445,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     final sink = RustStreamSink<SearchStreamUpdate>();
     unawaited(
@@ -7223,6 +7469,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
             sse_encode_StreamSink_search_stream_update_Sse(sink, serializer);
             sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+            sse_encode_opt_list_book_line_range(lineRanges, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -7250,6 +7497,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             cancelRequestId,
             sink,
             boldOnly,
+            lineRanges,
           ],
           apiImpl: this,
         ),
@@ -7276,6 +7524,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "cancelRequestId",
           "sink",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -7293,6 +7542,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -7313,6 +7563,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_result_grouping(grouping, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -7338,6 +7589,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           grouping,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -7360,6 +7612,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "grouping",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -7378,6 +7631,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     final sink = RustStreamSink<List<SearchResult>>();
     unawaited(
@@ -7402,6 +7656,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
             sse_encode_StreamSink_list_search_result_Sse(sink, serializer);
             sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+            sse_encode_opt_list_book_line_range(lineRanges, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -7430,6 +7685,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             cancelRequestId,
             sink,
             boldOnly,
+            lineRanges,
           ],
           apiImpl: this,
         ),
@@ -7457,6 +7713,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "cancelRequestId",
           "sink",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -7476,6 +7733,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     final sink = RustStreamSink<SearchStreamUpdate>();
     unawaited(
@@ -7500,6 +7758,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
             sse_encode_StreamSink_search_stream_update_Sse(sink, serializer);
             sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+            sse_encode_opt_list_book_line_range(lineRanges, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -7528,6 +7787,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             cancelRequestId,
             sink,
             boldOnly,
+            lineRanges,
           ],
           apiImpl: this,
         ),
@@ -7555,6 +7815,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "cancelRequestId",
           "sink",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -7568,6 +7829,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required int maxDistance,
     required ResultsOrder order,
     HighlightConfig? highlight,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -7584,6 +7846,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_8(maxDistance, serializer);
           sse_encode_results_order(order, serializer);
           sse_encode_opt_box_autoadd_highlight_config(highlight, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -7605,6 +7868,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           maxDistance,
           order,
           highlight,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -7624,6 +7888,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "maxDistance",
           "order",
           "highlight",
+          "lineRanges",
         ],
       );
 
@@ -7646,6 +7911,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     String? paginationSessionId,
     ResultsOrder? order,
     required SemanticCancellationToken cancellation,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -7679,6 +7945,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             cancellation,
             serializer,
           );
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -7709,6 +7976,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           paginationSessionId,
           order,
           cancellation,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -7737,6 +8005,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "paginationSessionId",
           "order",
           "cancellation",
+          "lineRanges",
         ],
       );
 
@@ -7755,6 +8024,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -7775,6 +8045,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_bool(matchTaamim, serializer);
           sse_encode_opt_box_autoadd_u_32(cancelRequestId, serializer);
           sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+          sse_encode_opt_list_book_line_range(lineRanges, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -7800,6 +8071,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           matchTaamim,
           cancelRequestId,
           boldOnly,
+          lineRanges,
         ],
         apiImpl: this,
       ),
@@ -7823,6 +8095,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "matchTaamim",
           "cancelRequestId",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -7874,6 +8147,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required ResultsOrder order,
     HighlightConfig? highlight,
     required int chunkSize,
+    List<BookLineRange>? lineRanges,
   }) {
     final sink = RustStreamSink<List<SearchResult>>();
     unawaited(
@@ -7895,6 +8169,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_opt_box_autoadd_highlight_config(highlight, serializer);
             sse_encode_u_32(chunkSize, serializer);
             sse_encode_StreamSink_list_search_result_Sse(sink, serializer);
+            sse_encode_opt_list_book_line_range(lineRanges, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -7919,6 +8194,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             highlight,
             chunkSize,
             sink,
+            lineRanges,
           ],
           apiImpl: this,
         ),
@@ -7942,6 +8218,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "highlight",
           "chunkSize",
           "sink",
+          "lineRanges",
         ],
       );
 
@@ -7957,6 +8234,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required int chunkSize,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) {
     final sink = RustStreamSink<UserRegexStreamUpdate>();
     unawaited(
@@ -7983,6 +8261,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
               serializer,
             );
             sse_encode_opt_box_autoadd_bool(boldOnly, serializer);
+            sse_encode_opt_list_book_line_range(lineRanges, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
@@ -8007,6 +8286,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             cancellation,
             sink,
             boldOnly,
+            lineRanges,
           ],
           apiImpl: this,
         ),
@@ -8030,6 +8310,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "cancellation",
           "sink",
           "boldOnly",
+          "lineRanges",
         ],
       );
 
@@ -10814,6 +11095,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BookLineRange dco_decode_book_line_range(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return BookLineRange(
+      filePath: dco_decode_String(arr[0]),
+      start: dco_decode_u_32(arr[1]),
+      end: dco_decode_opt_box_autoadd_u_32(arr[2]),
+    );
+  }
+
+  @protected
   BookOrderEntry dco_decode_book_order_entry(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -11255,6 +11549,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<BenchmarkResult> dco_decode_list_benchmark_result(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_benchmark_result).toList();
+  }
+
+  @protected
+  List<BookLineRange> dco_decode_list_book_line_range(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_book_line_range).toList();
   }
 
   @protected
@@ -11709,6 +12009,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<String>? dco_decode_opt_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_String(raw);
+  }
+
+  @protected
+  List<BookLineRange>? dco_decode_opt_list_book_line_range(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_list_book_line_range(raw);
   }
 
   @protected
@@ -13173,6 +13479,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BookLineRange sse_decode_book_line_range(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_filePath = sse_decode_String(deserializer);
+    var var_start = sse_decode_u_32(deserializer);
+    var var_end = sse_decode_opt_box_autoadd_u_32(deserializer);
+    return BookLineRange(
+      filePath: var_filePath,
+      start: var_start,
+      end: var_end,
+    );
+  }
+
+  @protected
   BookOrderEntry sse_decode_book_order_entry(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_filePath = sse_decode_String(deserializer);
@@ -13686,6 +14005,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <BenchmarkResult>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_benchmark_result(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<BookLineRange> sse_decode_list_book_line_range(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BookLineRange>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_book_line_range(deserializer));
     }
     return ans_;
   }
@@ -14514,6 +14847,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_list_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  List<BookLineRange>? sse_decode_opt_list_book_line_range(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_list_book_line_range(deserializer));
     } else {
       return null;
     }
@@ -16306,6 +16652,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_book_line_range(
+    BookLineRange self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.filePath, serializer);
+    sse_encode_u_32(self.start, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.end, serializer);
+  }
+
+  @protected
   void sse_encode_book_order_entry(
     BookOrderEntry self,
     SseSerializer serializer,
@@ -16763,6 +17120,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_benchmark_result(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_book_line_range(
+    List<BookLineRange> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_book_line_range(item, serializer);
     }
   }
 
@@ -17534,6 +17903,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_list_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_list_book_line_range(
+    List<BookLineRange>? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_list_book_line_range(self, serializer);
     }
   }
 
@@ -19032,12 +19414,14 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCount(
     that: this,
     regexTerms: regexTerms,
     facets: facets,
     slop: slop,
     maxExpansions: maxExpansions,
+    lineRanges: lineRanges,
   );
 
   /// Advanced-query hit count. Drops the single-word truncation flag — see
@@ -19063,6 +19447,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCountAdvanced(
     that: this,
     query: query,
@@ -19085,6 +19470,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     anyOrder: anyOrder,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Like [`Self::count_advanced`] but also reports single-word truncation.
@@ -19109,6 +19495,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineCountAdvancedWithStatus(
         that: this,
@@ -19132,6 +19519,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         anyOrder: anyOrder,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Per-book hit counts. Drops the truncation flag — see [`Self::count`];
@@ -19141,12 +19529,14 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCountByBook(
     that: this,
     regexTerms: regexTerms,
     facets: facets,
     slop: slop,
     maxExpansions: maxExpansions,
+    lineRanges: lineRanges,
   );
 
   /// Advanced-query per-book counts. Drops the truncation flag — see
@@ -19172,6 +19562,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineCountByBookAdvanced(
         that: this,
@@ -19195,6 +19586,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         anyOrder: anyOrder,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Like [`Self::count_by_book_advanced`] but also reports truncation.
@@ -19219,6 +19611,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineCountByBookAdvancedWithStatus(
         that: this,
@@ -19242,6 +19635,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         anyOrder: anyOrder,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Exact-mode per-book counts. Drops the truncation flag — see
@@ -19253,6 +19647,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCountByBookExact(
     that: this,
     query: query,
@@ -19261,6 +19656,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     matchTaamim: matchTaamim,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Like [`Self::count_by_book_exact`] but also reports whether the
@@ -19272,6 +19668,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineCountByBookExactWithStatus(
         that: this,
@@ -19281,6 +19678,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         matchTaamim: matchTaamim,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Fuzzy-mode per-book counts. Drops the truncation flag — see
@@ -19293,6 +19691,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCountByBookFuzzy(
     that: this,
     query: query,
@@ -19302,6 +19701,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     matchTaamim: matchTaamim,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Like [`Self::count_by_book_fuzzy`] but also reports whether the
@@ -19314,6 +19714,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineCountByBookFuzzyWithStatus(
         that: this,
@@ -19324,6 +19725,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         matchTaamim: matchTaamim,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Lines a `/…/` query matches per `filePath`. A cancelled call is an error.
@@ -19332,6 +19734,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineCountByBookUserRegex(
         that: this,
@@ -19339,6 +19742,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         facets: facets,
         cancellation: cancellation,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Like [`Self::count_by_book`] but also reports single-word truncation.
@@ -19347,6 +19751,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineCountByBookWithStatus(
         that: this,
@@ -19354,6 +19759,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         facets: facets,
         slop: slop,
         maxExpansions: maxExpansions,
+        lineRanges: lineRanges,
       );
 
   /// Number of live (committed, non-deleted) documents per distinct
@@ -19377,6 +19783,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCountExact(
     that: this,
     query: query,
@@ -19385,6 +19792,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     matchTaamim: matchTaamim,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Like [`Self::count_exact`] but also reports whether the vocalized
@@ -19396,6 +19804,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineCountExactWithStatus(
         that: this,
@@ -19405,6 +19814,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         matchTaamim: matchTaamim,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Fuzzy-mode hit count. Drops the truncation flag: the mark-free path
@@ -19419,6 +19829,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCountFuzzy(
     that: this,
     query: query,
@@ -19428,6 +19839,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     matchTaamim: matchTaamim,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Like [`Self::count_fuzzy`] but also reports whether the vocalized
@@ -19440,6 +19852,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineCountFuzzyWithStatus(
         that: this,
@@ -19450,6 +19863,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         matchTaamim: matchTaamim,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Lines a `/…/` query matches. A cancelled call is an error.
@@ -19458,12 +19872,14 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCountUserRegex(
     that: this,
     raw: raw,
     facets: facets,
     cancellation: cancellation,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Like [`Self::count`] but also reports whether single-word collection
@@ -19473,12 +19889,14 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineCountWithStatus(
     that: this,
     regexTerms: regexTerms,
     facets: facets,
     slop: slop,
     maxExpansions: maxExpansions,
+    lineRanges: lineRanges,
   );
 
   /// Delete a document by its numeric id. Does not commit.
@@ -19667,6 +20085,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required String facetPrefix,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineGetFacetCounts(
     that: this,
     regexTerms: regexTerms,
@@ -19674,6 +20093,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     facetPrefix: facetPrefix,
     slop: slop,
     maxExpansions: maxExpansions,
+    lineRanges: lineRanges,
   );
 
   /// Advanced-query facet counts. Drops the truncation flag — see
@@ -19700,6 +20120,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     int? wordMatchCount,
     bool? anyOrder,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineGetFacetCountsAdvanced(
         that: this,
@@ -19723,6 +20144,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         wordMatchCount: wordMatchCount,
         anyOrder: anyOrder,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Like [`Self::get_facet_counts_advanced`] but also reports truncation.
@@ -19747,6 +20169,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     int? wordMatchCount,
     bool? anyOrder,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineGetFacetCountsAdvancedWithStatus(
         that: this,
@@ -19770,6 +20193,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         wordMatchCount: wordMatchCount,
         anyOrder: anyOrder,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Exact-mode facet counts. Drops the truncation flag — see
@@ -19782,6 +20206,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineGetFacetCountsExact(
         that: this,
@@ -19791,6 +20216,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         matchNikud: matchNikud,
         matchTaamim: matchTaamim,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Like [`Self::get_facet_counts_exact`] but also reports whether the
@@ -19802,6 +20228,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineGetFacetCountsExactWithStatus(
         that: this,
@@ -19811,6 +20238,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         matchNikud: matchNikud,
         matchTaamim: matchTaamim,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Fuzzy-mode facet counts. Drops the truncation flag — see
@@ -19824,6 +20252,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineGetFacetCountsFuzzy(
         that: this,
@@ -19834,6 +20263,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         matchNikud: matchNikud,
         matchTaamim: matchTaamim,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Like [`Self::get_facet_counts_fuzzy`] but also reports whether the
@@ -19846,6 +20276,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchNikud,
     required bool matchTaamim,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineGetFacetCountsFuzzyWithStatus(
         that: this,
@@ -19856,6 +20287,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         matchNikud: matchNikud,
         matchTaamim: matchTaamim,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Per-child facet counts under `facet_prefix` of a `/…/` query (see
@@ -19867,6 +20299,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required String facetPrefix,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineGetFacetCountsUserRegex(
         that: this,
@@ -19875,6 +20308,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         facetPrefix: facetPrefix,
         cancellation: cancellation,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Like [`Self::get_facet_counts`] but also reports single-word truncation.
@@ -19884,6 +20318,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required String facetPrefix,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineGetFacetCountsWithStatus(
         that: this,
@@ -19892,6 +20327,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         facetPrefix: facetPrefix,
         slop: slop,
         maxExpansions: maxExpansions,
+        lineRanges: lineRanges,
       );
 
   /// Distinct `filePath` values present in the index — i.e. which books have
@@ -20132,6 +20568,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required ResultsOrder order,
     HighlightConfig? highlight,
     int? cancelRequestId,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearch(
     that: this,
     regexTerms: regexTerms,
@@ -20143,6 +20580,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     order: order,
     highlight: highlight,
     cancelRequestId: cancelRequestId,
+    lineRanges: lineRanges,
   );
 
   Future<List<SearchResult>> searchAdvanced({
@@ -20170,6 +20608,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchAdvanced(
     that: this,
     query: query,
@@ -20196,6 +20635,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     anyOrder: anyOrder,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Advanced-query result stream. Drops the single-word truncation flag —
@@ -20228,6 +20668,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineSearchAdvancedStream(
         that: this,
@@ -20256,6 +20697,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         anyOrder: anyOrder,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Like [`Self::search_advanced_stream`] but the first event also carries
@@ -20288,6 +20730,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineSearchAdvancedStreamWithCounts(
         that: this,
@@ -20316,6 +20759,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         anyOrder: anyOrder,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Search and return total hit count alongside paged results in one call.
@@ -20330,6 +20774,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required ResultsOrder order,
     HighlightConfig? highlight,
     int? cancelRequestId,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchAndCount(
     that: this,
     regexTerms: regexTerms,
@@ -20341,6 +20786,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     order: order,
     highlight: highlight,
     cancelRequestId: cancelRequestId,
+    lineRanges: lineRanges,
   );
 
   Future<SearchPageResult> searchAndCountAdvanced({
@@ -20368,6 +20814,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     bool? anyOrder,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineSearchAndCountAdvanced(
         that: this,
@@ -20395,6 +20842,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         anyOrder: anyOrder,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   Future<SearchPageResult> searchAndCountExact({
@@ -20408,6 +20856,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineSearchAndCountExact(
         that: this,
@@ -20421,6 +20870,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         grouping: grouping,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   Future<SearchPageResult> searchAndCountFuzzy({
@@ -20435,6 +20885,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineSearchAndCountFuzzy(
         that: this,
@@ -20449,6 +20900,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         grouping: grouping,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   Future<List<SearchResult>> searchExact({
@@ -20462,6 +20914,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchExact(
     that: this,
     query: query,
@@ -20474,6 +20927,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     grouping: grouping,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   Stream<List<SearchResult>> searchExactStream({
@@ -20488,6 +20942,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchExactStream(
     that: this,
     query: query,
@@ -20501,6 +20956,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     grouping: grouping,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Like [`Self::search_exact_stream`] but the first event also carries
@@ -20519,6 +20975,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineSearchExactStreamWithCounts(
         that: this,
@@ -20533,6 +20990,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         grouping: grouping,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   Future<List<SearchResult>> searchFuzzy({
@@ -20547,6 +21005,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchFuzzy(
     that: this,
     query: query,
@@ -20560,6 +21019,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     grouping: grouping,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   Stream<List<SearchResult>> searchFuzzyStream({
@@ -20575,6 +21035,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchFuzzyStream(
     that: this,
     query: query,
@@ -20589,6 +21050,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     grouping: grouping,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// Like [`Self::search_fuzzy_stream`] but the first event also carries
@@ -20608,6 +21070,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     ResultGrouping? grouping,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineSearchFuzzyStreamWithCounts(
         that: this,
@@ -20623,6 +21086,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         grouping: grouping,
         cancelRequestId: cancelRequestId,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// Fuzzy (Levenshtein) search on pre-tokenized plain-text terms.
@@ -20638,6 +21102,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required int maxDistance,
     required ResultsOrder order,
     HighlightConfig? highlight,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchFuzzyTerms(
     that: this,
     terms: terms,
@@ -20647,6 +21112,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     maxDistance: maxDistance,
     order: order,
     highlight: highlight,
+    lineRanges: lineRanges,
   );
 
   /// Semantic paging with an explicit display order. `None` retains relevance ordering.
@@ -20673,6 +21139,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     String? paginationSessionId,
     ResultsOrder? order,
     required SemanticCancellationToken cancellation,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineSearchSemanticOrdered(
         that: this,
@@ -20691,6 +21158,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         paginationSessionId: paginationSessionId,
         order: order,
         cancellation: cancellation,
+        lineRanges: lineRanges,
       );
 
   /// Smart lexical matching without a model or a ranked semantic candidate window.
@@ -20707,6 +21175,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required bool matchTaamim,
     int? cancelRequestId,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchSmartLexical(
     that: this,
     query: query,
@@ -20720,6 +21189,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     matchTaamim: matchTaamim,
     cancelRequestId: cancelRequestId,
     boldOnly: boldOnly,
+    lineRanges: lineRanges,
   );
 
   /// מזהה אטום של התוכן, המיון, המילונים ומקורות הטקסט לחיפוש הנוכחי.
@@ -20749,6 +21219,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required ResultsOrder order,
     HighlightConfig? highlight,
     required int chunkSize,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api.crateApiSearchEngineSearchEngineSearchStream(
     that: this,
     regexTerms: regexTerms,
@@ -20760,6 +21231,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     order: order,
     highlight: highlight,
     chunkSize: chunkSize,
+    lineRanges: lineRanges,
   );
 
   /// Results of a `/…/` query in the order asked for (a cross-space pattern is always in
@@ -20775,6 +21247,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     required int chunkSize,
     required UserRegexCancellationToken cancellation,
     bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   }) => RustLib.instance.api
       .crateApiSearchEngineSearchEngineSearchUserRegexStream(
         that: this,
@@ -20786,6 +21259,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         chunkSize: chunkSize,
         cancellation: cancellation,
         boldOnly: boldOnly,
+        lineRanges: lineRanges,
       );
 
   /// How much of the open index the set at `vectors_dir` covers: the live lines the

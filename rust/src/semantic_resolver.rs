@@ -93,6 +93,8 @@ use tantivy::columnar::Column;
 use tantivy::schema::{Facet, Field, IndexRecordOption, Value};
 use tantivy::{DocAddress, DocSet, Searcher, TantivyDocument, Term, TERMINATED};
 
+mod ranges;
+
 /// How many books' line maps are kept between searches, and how many lines they hold at
 /// most: some 12 bytes a line. A page's hits are spread over hundreds of books.
 const BOOK_CACHE: usize = 4096;
@@ -179,6 +181,7 @@ pub(crate) struct ResolverCache {
     /// The most recent filters: a complete plan, or `None` after window-budget overflow.
     /// Both outcomes share the same bound, so unsuccessful filters cannot grow without limit.
     plans: Option<LruCache<PlanKey, CachedPlan>>,
+    range_plans: ranges::RangePlanCache,
     /// The plan of unfiltered searches, by view; `None` when they go unplanned.
     library: Option<(u64, Option<Arc<ScanPlan>>)>,
     /// How many books' postings plans walked in this generation.
@@ -293,6 +296,7 @@ impl ResolverCache {
     /// Let go of every plan, when the view they were made with is let go.
     pub(crate) fn forget_plans(&mut self) {
         self.plans = None;
+        self.range_plans = ranges::RangePlanCache::default();
         self.library = None;
     }
 
@@ -451,6 +455,7 @@ pub(crate) struct LiveResolver<'a> {
     /// The plan of each filter this search planned, by [`plan_key`]: a search can query
     /// the foundational books besides its own filter, and each query reads its own plan.
     plans: Vec<(String, Arc<ScanPlan>)>,
+    range_plans: Vec<(String, Arc<ranges::RangePlan>)>,
     /// What the ranking takes off a short line found through an alias, so that the best
     /// hit of a line is chosen as the coordinator will score it.
     alias_penalty: f32,
@@ -558,6 +563,7 @@ impl<'a> LiveResolver<'a> {
             recomputed_anchors: Mutex::new(HashMap::new()),
             library: None,
             plans: Vec::new(),
+            range_plans: Vec::new(),
             alias_penalty: otzaria_semantic_search::config::profiles::DEFAULT_ALIAS_PENALTY,
         })
     }
@@ -2089,6 +2095,10 @@ impl LiveResolver<'_> {
         view: &SetView,
         cancel: &CancellationToken,
     ) -> Result<Option<Arc<ScanPlan>>, ResolveError> {
+        if ranges::active(Some(filters)) {
+            self.plan_ranges(filters, view, cancel)?;
+            return Ok(None);
+        }
         if !self.column {
             return Ok(None);
         }
@@ -2828,11 +2838,21 @@ impl CandidateResolver for LiveResolver<'_> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (self.generation_id(), library).hash(&mut hasher);
         let generation = hasher.finish() & !(1 << 63);
-        if !self.plans.is_empty() {
+        if !self.plans.is_empty() || !self.range_plans.is_empty() {
             generation | 1 << 63
         } else {
             generation
         }
+    }
+
+    fn selected_slots(
+        &self,
+        filters: Option<&SearchFilters>,
+        set_generation: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<otzaria_semantic_search::semantic::resolve::SelectedSlot>>, ResolveError>
+    {
+        self.selected_range_slots(filters, set_generation, cancel)
     }
 
     fn admissible_books(
@@ -2884,6 +2904,10 @@ impl CandidateResolver for LiveResolver<'_> {
         filters: Option<&SearchFilters>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ResolvedLine>, ResolveError> {
+        if ranges::active(filters) {
+            let lines = self.resolve_ranges(hits, filters, cancel)?;
+            return Ok(self.finish_resolved_lines(hits, lines));
+        }
         let mut lines = Vec::new();
         // Deduplicate within each hit; compare adjusted occurrence scores at the end.
         let mut taken: HashSet<DocAddress> = HashSet::new();
@@ -3266,6 +3290,16 @@ impl CandidateResolver for LiveResolver<'_> {
                 }
             }
         }
+        Ok(self.finish_resolved_lines(hits, lines))
+    }
+}
+
+impl LiveResolver<'_> {
+    fn finish_resolved_lines(
+        &self,
+        hits: &[VectorHit],
+        mut lines: Vec<ResolvedLine>,
+    ) -> Vec<ResolvedLine> {
         // Occurrence penalties can change which hit is best for the same source line.
         let score = |line: &ResolvedLine| {
             let hit = &hits[line.hit as usize];
@@ -3291,7 +3325,7 @@ impl CandidateResolver for LiveResolver<'_> {
                 record.window = line.window;
             }
         }
-        Ok(lines)
+        lines
     }
 }
 

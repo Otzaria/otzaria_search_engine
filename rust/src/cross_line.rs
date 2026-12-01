@@ -706,6 +706,8 @@ pub(crate) struct CrossLineQuery {
     gaps: Vec<u32>,
     /// Applied to the attributed (first) line before positional matching.
     filter: Option<Arc<dyn Query>>,
+    /// Both lines of a phrase must stay within the selected heading range.
+    ranges: Option<Arc<crate::line_ranges::LineRanges>>,
     cross_documents: bool,
 }
 
@@ -740,6 +742,7 @@ impl CrossLineQuery {
             words: compiled,
             gaps: gaps.to_vec(),
             filter: None,
+            ranges: None,
             cross_documents: true,
         }))
     }
@@ -748,6 +751,11 @@ impl CrossLineQuery {
     /// and AND between them. The continuation itself need not pass the filter.
     pub(crate) fn with_filter(mut self, filter: Option<Box<dyn Query>>) -> Self {
         self.filter = filter.map(Arc::from);
+        self
+    }
+
+    pub(crate) fn with_line_ranges(mut self, ranges: &Arc<crate::line_ranges::LineRanges>) -> Self {
+        self.ranges = (!ranges.is_empty()).then(|| Arc::clone(ranges));
         self
     }
 
@@ -1470,6 +1478,7 @@ struct Segment<'a> {
     id: Column<u64>,
     first: Column<u64>,
     last: Column<u64>,
+    ranges: Option<crate::line_ranges::RangeColumns>,
 }
 
 impl<'a> Segment<'a> {
@@ -1488,6 +1497,11 @@ impl<'a> Segment<'a> {
             id: fast.u64("id")?,
             first: fast.u64(LINE_FIRST_FIELD)?,
             last: fast.u64(LINE_LAST_FIELD)?,
+            ranges: query
+                .ranges
+                .as_ref()
+                .map(|ranges| ranges.columns(reader))
+                .transpose()?,
         })
     }
 
@@ -1535,6 +1549,10 @@ impl<'a> Segment<'a> {
         self.reader
             .alive_bitset()
             .is_none_or(|alive| alive.is_alive(doc))
+            && self
+                .ranges
+                .as_ref()
+                .is_none_or(|ranges| ranges.contains(doc))
     }
 }
 

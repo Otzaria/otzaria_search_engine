@@ -196,6 +196,6 @@ pub fn contract(engine: &SearchEngine) -> Value {
     json!({
         "document_count": engine.get_document_count(),
         "pages": pages,
-        "book_counts": engine.count_by_book_exact("מחשב".into(), vec![], false, false, None, None,).unwrap(),
+        "book_counts": engine.count_by_book_exact("מחשב".into(), vec![], false, false, None, None, None,).unwrap(),
     })
 }

@@ -38,6 +38,9 @@ mod term_automaton;
 mod term_automaton_equivalence_tests;
 // סינון "תחת אותה כותרת" (חיתוך sectionId) — מחוץ ל-crate::api כדי ש-FRB
 // לא ינסה לגזור לו bindings.
+#[cfg(test)]
+mod line_range_tests;
+mod line_ranges;
 mod section_scope;
 // מודול tantivy פנימי — מחוץ ל-crate::api כדי ש-FRB לא ינסה לגזור לו bindings.
 mod hebrew_tokenizer;

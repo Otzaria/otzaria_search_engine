@@ -113,6 +113,7 @@ fn ordered(
             Some(session.to_owned()),
             Some(order),
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap()
 }
@@ -311,6 +312,7 @@ fn cancelled_order_change_does_not_replace_the_fallback_session() {
             Some("cancel-change".to_owned()),
             Some(ResultsOrder::Catalogue),
             &token,
+            None,
         )
         .err()
         .unwrap();
@@ -414,6 +416,7 @@ fn changed_votes_restart_an_ordered_set_without_changing_another_list() {
             Some("voted".to_owned()),
             Some(ResultsOrder::Generation),
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert!(voted.session_restarted);
@@ -456,6 +459,7 @@ fn grouped_representatives_and_their_members_remain_paired() {
                 Some("groups".to_owned()),
                 Some(ResultsOrder::Generation),
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap();
         assert_eq!(page.group_count, Some(BOOKS));
@@ -528,6 +532,7 @@ fn oversized_next_window_is_not_truncated_if_the_capped_scan_exhausts_results() 
             Some("exhausted-below-cap".to_owned()),
             Some(ResultsOrder::Generation),
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(page.lexical_total_count, 7500);
@@ -576,6 +581,7 @@ fn exact_candidate_cap_is_reported_when_collection_is_not_exhausted() {
             Some("cap".to_owned()),
             Some(ResultsOrder::Generation),
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(page.results.len(), 312);
@@ -606,6 +612,7 @@ fn an_ordered_search_observes_cancellation_before_collection() {
         Some("cancelled".to_owned()),
         Some(ResultsOrder::Generation),
         &token,
+        None,
     );
     assert!(matches!(result, Err(error) if error.kind == SemanticErrorKind::Cancelled));
     assert_eq!(

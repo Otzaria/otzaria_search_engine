@@ -343,6 +343,7 @@ fn search(
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap()
 }
@@ -500,6 +501,7 @@ fn smart_placeholders_embed_canonically_and_keep_unembedded_personal_matches() {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap();
             assert_eq!(response.lexical_total_count, 2);
@@ -1307,6 +1309,7 @@ fn search_page(
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap()
 }
@@ -1675,6 +1678,7 @@ fn a_moved_passage_one_book_holds_past_the_places_kept_leaves_the_other_book_its
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap();
         assert!(
@@ -1992,6 +1996,7 @@ fn a_text_moved_into_another_category_is_found_under_its_filter() {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap()
     };
@@ -2103,6 +2108,7 @@ fn review_e_widening_crowds_out_the_admitted_books() {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     let source = in_w
@@ -2306,6 +2312,7 @@ fn the_lines_of_a_planned_search_are_the_same_whatever_the_plan_iterates() {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap();
         response
@@ -4873,6 +4880,7 @@ fn repeated_alias_in_public_search() {
             false,
             None,
             &token,
+            None,
         )
         .unwrap();
     assert!(
@@ -4921,6 +4929,7 @@ fn repeated_alias_in_public_search() {
                 false,
                 None,
                 &token,
+                None,
             )
             .unwrap()
     };
@@ -5030,6 +5039,7 @@ fn compaction_preserves_alias_after_neighbour_tail_changes() {
                     ..SemanticRankingOptions::defaults()
                 }),
                 &token,
+                None,
             )
             .unwrap()
             .results

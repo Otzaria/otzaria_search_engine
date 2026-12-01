@@ -46,6 +46,7 @@ fn exact(
             None,
             None,
             bold,
+            None,
         )
         .unwrap()
 }
@@ -83,6 +84,7 @@ fn advanced(
             None,
             None,
             Some(true),
+            None,
         )
         .unwrap()
 }
@@ -186,13 +188,29 @@ fn counts_facets_and_pages_filter_before_collecting() {
     assert!(count_only.results.is_empty());
     assert_eq!(
         engine
-            .count_exact("אור עולם".into(), vec![], false, false, None, Some(true))
+            .count_exact(
+                "אור עולם".into(),
+                vec![],
+                false,
+                false,
+                None,
+                Some(true),
+                None
+            )
             .unwrap(),
         6
     );
     assert_eq!(
         engine
-            .count_by_book_exact("אור עולם".into(), vec![], false, false, None, Some(true))
+            .count_by_book_exact(
+                "אור עולם".into(),
+                vec![],
+                false,
+                false,
+                None,
+                Some(true),
+                None
+            )
             .unwrap(),
         HashMap::from([("a".into(), 5), ("b".into(), 1)])
     );
@@ -204,6 +222,7 @@ fn counts_facets_and_pages_filter_before_collecting() {
             false,
             false,
             Some(true),
+            None,
         )
         .unwrap();
     let counts: HashMap<_, _> = facets.into_iter().map(|f| (f.path, f.count)).collect();
@@ -223,6 +242,7 @@ fn counts_facets_and_pages_filter_before_collecting() {
             None,
             None,
             Some(true),
+            None,
         )
         .unwrap();
     assert_eq!((filtered.total_count, filtered.results[0].segment), (1, 1));
@@ -300,6 +320,7 @@ fn scoped_expansion_budget_and_bold_filter_keep_independent_cache_entries() {
                 Some(any_order),
                 None,
                 bold,
+                None,
             )
             .unwrap()
     };
@@ -362,6 +383,7 @@ fn grouping_does_not_reintroduce_unbold_occurrences() {
                 Some(grouping),
                 None,
                 Some(true),
+                None,
             )
             .unwrap();
         assert_eq!(page.total_count, 5);
@@ -408,12 +430,22 @@ fn advanced_negative_and_fuzzy_queries_share_the_same_source_scope() {
             None,
             None,
             Some(true),
+            None,
         )
         .unwrap();
     assert_eq!(fuzzy.total_count, 7);
     assert_eq!(
         engine
-            .count_fuzzy("אור עולם".into(), vec![], 0, false, false, None, Some(true))
+            .count_fuzzy(
+                "אור עולם".into(),
+                vec![],
+                0,
+                false,
+                false,
+                None,
+                Some(true),
+                None
+            )
             .unwrap(),
         7
     );
@@ -431,7 +463,7 @@ fn vocalization_remains_independent_of_bold_scope() {
     add_book(&mut engine, "a", RAW);
     let count = |nikud, taamim, bold| {
         engine
-            .count_exact("אוֹר".into(), vec![], nikud, taamim, None, bold)
+            .count_exact("אוֹר".into(), vec![], nikud, taamim, None, bold, None)
             .unwrap()
     };
     assert_eq!(count(true, false, Some(true)), 1);
@@ -451,6 +483,7 @@ fn vocalization_remains_independent_of_bold_scope() {
             None,
             None,
             Some(true),
+            None,
         )
         .unwrap();
     assert_eq!(page.total_count, 1);
@@ -597,7 +630,7 @@ fn every_ingestion_path_and_spill_preserves_filtered_token_positions() {
         );
         assert_eq!(
             engine
-                .count_exact("אוֹר".into(), vec![], true, false, None, Some(true))
+                .count_exact("אוֹר".into(), vec![], true, false, None, Some(true), None)
                 .unwrap(),
             1,
             "path {mode}"
@@ -725,7 +758,7 @@ fn library_database_indexing_preserves_bold_scope_and_validates_display_text() {
     let cancel = UserRegexCancellationToken::new();
     assert_eq!(
         engine
-            .count_user_regex(r"/אור\b.*עולם/".into(), vec![], &cancel, Some(true))
+            .count_user_regex(r"/אור\b.*עולם/".into(), vec![], &cancel, Some(true), None)
             .unwrap()
             .count,
         2
@@ -759,7 +792,7 @@ fn schemas_10_and_11_remain_usable_without_partial_upgrade() {
             add_book(&mut engine, "a", "<h1>אור עולם</h1>\n<b>אור עולם</b>");
             assert_eq!(exact(&engine, "אור עולם", 100, 0, None).total_count, 2);
             let error = engine
-                .count_exact("אור".into(), vec![], false, false, None, Some(true))
+                .count_exact("אור".into(), vec![], false, false, None, Some(true), None)
                 .unwrap_err();
             assert!(error
                 .to_string()
@@ -771,6 +804,7 @@ fn schemas_10_and_11_remain_usable_without_partial_upgrade() {
                         vec![],
                         &UserRegexCancellationToken::new(),
                         Some(true),
+                        None,
                     )
                     .err()
                     .expect("older schema must reject source-bold regex search");
@@ -795,7 +829,7 @@ fn regex_counts_ranges_and_cached_pages_keep_the_source_scope() {
     let cancel = UserRegexCancellationToken::new();
     let count = |regex: &str, bold| {
         engine
-            .count_user_regex(regex.into(), vec![], &cancel, bold)
+            .count_user_regex(regex.into(), vec![], &cancel, bold, None)
             .unwrap()
             .count
     };
@@ -822,6 +856,7 @@ fn regex_counts_ranges_and_cached_pages_keep_the_source_scope() {
                 true
             },
             true,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     let row = updates

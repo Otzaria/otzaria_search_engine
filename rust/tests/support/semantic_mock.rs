@@ -70,6 +70,7 @@ pub(super) fn search(
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap()
 }

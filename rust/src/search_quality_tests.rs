@@ -78,6 +78,7 @@ fn advanced_ids(
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -332,6 +333,7 @@ fn phrase_ids(
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -580,6 +582,7 @@ fn ranked_ids(
             Some(any_order),
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -750,6 +753,7 @@ fn plain_phrase_builds_no_exact_subquery() {
                 &WordMatch::All,
                 true,
                 rank,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         format!("{query:?}")

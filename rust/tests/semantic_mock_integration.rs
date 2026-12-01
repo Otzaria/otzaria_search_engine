@@ -644,6 +644,7 @@ fn a_cancelled_search_is_cancelled_in_every_mode_and_the_next_one_is_served() {
                 false,
                 None,
                 &cancelled,
+                None,
             ),
             "a search whose token is cancelled must not be served",
         );
@@ -679,6 +680,7 @@ fn ranked(
         false,
         ranking,
         &SemanticCancellationToken::new(),
+        None,
     )
 }
 
@@ -1002,6 +1004,7 @@ fn lexical_search_and_status_stay_available_while_indexing_runs() {
                     ResultsOrder::Relevance,
                     false,
                     false,
+                    None,
                     None,
                     None,
                     None,

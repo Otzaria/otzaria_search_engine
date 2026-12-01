@@ -111,6 +111,7 @@ fn compact_pardes_installs_opens_queries_highlights_and_reopens_with_actual_onnx
                 false,
                 None,
                 &cancel,
+                None,
             )
             .unwrap();
         assert!(

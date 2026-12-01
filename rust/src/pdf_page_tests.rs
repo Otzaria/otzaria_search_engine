@@ -156,6 +156,7 @@ fn advanced(e: &SearchEngine, query: &str, s: &Search) -> Vec<SearchResult> {
         Some(s.any_order),
         None,
         None,
+        None,
     )
     .unwrap()
 }
@@ -182,6 +183,7 @@ fn count(e: &SearchEngine, query: &str, s: &Search) -> u32 {
         Some(s.any_order),
         None,
         None,
+        None,
     )
     .unwrap()
 }
@@ -195,6 +197,7 @@ fn exact(e: &SearchEngine, query: &str) -> Vec<SearchResult> {
         ResultsOrder::Catalogue,
         false,
         false,
+        None,
         None,
         None,
         None,
@@ -292,6 +295,7 @@ fn layout_marker_phrases_apply_to_negative_queries_and_facets() {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .is_empty());
@@ -379,7 +383,9 @@ fn layout_metadata_preserves_anchors_after_merge_and_reopen() {
                         assert_eq!(anchor, 0);
                         assert_eq!(values.len() % 2, 1);
                         assert!(values[1..]
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .all(|range| range[0] < range[1] && range[1] <= u64::from(u32::MAX)));
                     }
                 }
