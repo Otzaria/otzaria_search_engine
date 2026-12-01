@@ -5550,7 +5550,11 @@ impl TermExpansionScope {
                 // A cross-line match is attributed to the selected first line,
                 // while its continuation can be outside the facet filter.
                 // Include every live successor, even across segment boundaries.
-                let mut successors = Vec::new();
+                // Bound cross-segment work: hash at most one successor per selected
+                // document, then choose sparse lookups or a single linear scan per
+                // partial segment. Both paths include all documents sharing an id.
+                const SPARSE_SUCCESSORS: usize = 4096;
+                let mut successors = std::collections::HashSet::new();
                 for (reader, scope) in self.searcher.segment_readers().iter().zip(&scopes) {
                     self.cancellation.check()?;
                     let ids = reader.fast_fields().u64("id")?;
@@ -5562,7 +5566,7 @@ impl TermExpansionScope {
                                     if let Some(id) =
                                         ids.first(doc).and_then(|id| id.checked_add(1))
                                     {
-                                        successors.push(id);
+                                        successors.insert(id);
                                     }
                                 }
                             }
@@ -5571,22 +5575,51 @@ impl TermExpansionScope {
                             for &doc in docs {
                                 self.cancellation.check()?;
                                 if let Some(id) = ids.first(doc).and_then(|id| id.checked_add(1)) {
-                                    successors.push(id);
+                                    successors.insert(id);
                                 }
                             }
                         }
                     }
                 }
-                successors.sort_unstable();
-                successors.dedup();
-                for (reader, scope) in self.searcher.segment_readers().iter().zip(&mut scopes) {
-                    if let term_automaton::SegmentTermScope::Documents(docs) = scope {
-                        for ids in successors.chunks(4096) {
+                if successors.len() <= SPARSE_SUCCESSORS {
+                    let successors: Vec<u64> = successors.into_iter().collect();
+                    for (reader, scope) in self.searcher.segment_readers().iter().zip(&mut scopes) {
+                        if let term_automaton::SegmentTermScope::Documents(docs) = scope {
                             self.cancellation.check()?;
-                            docs.extend(crate::id_lookup::docs_with_ids(reader, ids)?);
+                            docs.extend(crate::id_lookup::docs_with_ids_cancellable(
+                                reader,
+                                &successors,
+                                &self.cancellation,
+                            )?);
+                            docs.sort_unstable();
+                            docs.dedup();
                         }
-                        docs.sort_unstable();
-                        docs.dedup();
+                    }
+                } else {
+                    // Scanning once avoids querying every id against every segment.
+                    // The merge yields sorted, unique document ids without a sort.
+                    for (reader, scope) in self.searcher.segment_readers().iter().zip(&mut scopes) {
+                        if let term_automaton::SegmentTermScope::Documents(docs) = scope {
+                            let ids = reader.fast_fields().u64("id")?;
+                            let mut selected = docs.iter().copied().peekable();
+                            let mut combined = Vec::with_capacity(docs.len());
+                            for doc in 0..reader.max_doc() {
+                                self.cancellation.check()?;
+                                let included = selected.peek() == Some(&doc);
+                                if included {
+                                    selected.next();
+                                }
+                                if included
+                                    || (!reader.is_deleted(doc)
+                                        && ids
+                                            .first(doc)
+                                            .is_some_and(|id| successors.contains(&id)))
+                                {
+                                    combined.push(doc);
+                                }
+                            }
+                            *docs = combined;
+                        }
                     }
                 }
             }

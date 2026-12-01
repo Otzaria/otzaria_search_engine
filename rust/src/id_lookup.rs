@@ -38,13 +38,17 @@ struct IdRuns {
 }
 
 impl IdRuns {
-    fn read(reader: &SegmentReader) -> tantivy::Result<Self> {
+    fn read(
+        reader: &SegmentReader,
+        cancellation: &crate::lexical_cancellation::LexicalFlag,
+    ) -> tantivy::Result<Self> {
         let column = reader.fast_fields().u64("id")?;
         let mut runs: Vec<(u64, DocId, u32)> = Vec::new();
         const CHUNK: DocId = 4_096;
         let mut docs = Vec::with_capacity(CHUNK as usize);
         let mut values = vec![None; CHUNK as usize];
         for chunk_start in (0..reader.max_doc()).step_by(CHUNK as usize) {
+            cancellation.check_tantivy()?;
             docs.clear();
             docs.extend(chunk_start..(chunk_start + CHUNK).min(reader.max_doc()));
             column.first_vals(&docs, &mut values[..docs.len()]);
@@ -63,10 +67,15 @@ impl IdRuns {
                 }
             }
         }
+        cancellation.check_tantivy()?;
         runs.sort_unstable();
+        cancellation.check_tantivy()?;
         let mut max_end = Vec::with_capacity(runs.len());
         let mut end = 0u64;
-        for &(first, _, len) in &runs {
+        for (i, &(first, _, len)) in runs.iter().enumerate() {
+            if i % 4096 == 0 {
+                cancellation.check_tantivy()?;
+            }
             end = end.max(first.saturating_add(u64::from(len)));
             max_end.push(end);
         }
@@ -90,12 +99,15 @@ impl IdRuns {
 static RUNS: Lazy<Mutex<HashMap<SegmentId, Arc<IdRuns>>>> = Lazy::new(Default::default);
 const RUNS_CACHED_SEGMENTS: usize = 256;
 
-fn runs_of(reader: &SegmentReader) -> tantivy::Result<Arc<IdRuns>> {
+fn runs_of(
+    reader: &SegmentReader,
+    cancellation: &crate::lexical_cancellation::LexicalFlag,
+) -> tantivy::Result<Arc<IdRuns>> {
     let key = reader.segment_id();
     if let Some(runs) = RUNS.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Ok(Arc::clone(runs));
     }
-    let runs = Arc::new(IdRuns::read(reader)?);
+    let runs = Arc::new(IdRuns::read(reader, cancellation)?);
     let mut cache = RUNS.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= RUNS_CACHED_SEGMENTS {
         cache.clear();
@@ -106,12 +118,26 @@ fn runs_of(reader: &SegmentReader) -> tantivy::Result<Arc<IdRuns>> {
 
 /// The live documents of one segment whose `id` is in `ids`, ascending.
 pub(crate) fn docs_with_ids(reader: &SegmentReader, ids: &[u64]) -> tantivy::Result<Vec<DocId>> {
+    docs_with_ids_cancellable(
+        reader,
+        ids,
+        &crate::lexical_cancellation::LexicalFlag::default(),
+    )
+}
+
+/// As above, with the request flag explicitly propagated to worker threads.
+pub(crate) fn docs_with_ids_cancellable(
+    reader: &SegmentReader,
+    ids: &[u64],
+    cancellation: &crate::lexical_cancellation::LexicalFlag,
+) -> tantivy::Result<Vec<DocId>> {
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let runs = runs_of(reader)?;
+    let runs = runs_of(reader, cancellation)?;
     let mut docs = Vec::new();
     for &id in ids {
+        cancellation.check_tantivy()?;
         runs.docs(id, &mut docs);
     }
     docs.retain(|&doc| !reader.is_deleted(doc));
@@ -283,6 +309,37 @@ mod runs_tests {
         assert_eq!(
             docs_with_ids(reader, &[4, 14, 41]).unwrap(),
             Vec::<DocId>::new()
+        );
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use tantivy::schema::{Schema, FAST};
+    use tantivy::{doc, Index};
+
+    #[test]
+    fn cancelled_sparse_lookup_does_not_build_or_publish_a_partial_cache_entry() {
+        let mut schema = Schema::builder();
+        let id = schema.add_u64_field("id", FAST);
+        let index = Index::create_in_ram(schema.build());
+        let mut writer = index.writer_with_num_threads(1, 15_000_000).unwrap();
+        for value in 0..10_000u64 {
+            writer.add_document(doc!(id => value)).unwrap();
+        }
+        writer.commit().unwrap();
+        let searcher = index.reader().unwrap().searcher();
+        let reader = &searcher.segment_readers()[0];
+        let flag = Arc::new(AtomicBool::new(true));
+        let cancellation = crate::lexical_cancellation::LexicalFlag::shared(&flag);
+        assert!(docs_with_ids_cancellable(reader, &[9_999], &cancellation).is_err());
+        flag.store(false, Ordering::Relaxed);
+        assert_eq!(
+            docs_with_ids_cancellable(reader, &[9_999], &cancellation).unwrap(),
+            [9_999]
         );
     }
 }

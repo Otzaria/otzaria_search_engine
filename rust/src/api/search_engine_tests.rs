@@ -15968,3 +15968,182 @@ fn scoped_degraded_cross_line_keeps_unselected_continuation() {
         assert!(!truncated);
     }
 }
+
+#[test]
+fn cross_line_scope_adapts_without_losing_duplicate_ids_or_deleted_docs() {
+    use tantivy::schema::Facet;
+    for count in [1u64, 4_100] {
+        let (mut engine, _dir) = make_engine();
+        engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+        let id_field = engine.schema.get_field("id").unwrap();
+        let topics = engine.schema.get_field("topics").unwrap();
+        let add = |engine: &mut SearchEngine, id, path: &str| {
+            let mut doc = tantivy::TantivyDocument::default();
+            doc.add_u64(id_field, id);
+            doc.add_facet(topics, Facet::from_text(path).unwrap());
+            engine.writer_mut().unwrap().add_document(doc).unwrap();
+        };
+        for id in 1..=count {
+            add(&mut engine, id, "/selected");
+        }
+        engine.commit().unwrap();
+        // Overlapping ids in another segment must all be included, and a deleted
+        // continuation must never be admitted even if its id matches.
+        add(&mut engine, 2, "/other");
+        add(&mut engine, count + 1, "/other");
+        add(&mut engine, count + 2, "/other");
+        add(&mut engine, 999_999, "/other");
+        engine.commit().unwrap();
+        engine
+            .writer_mut()
+            .unwrap()
+            .delete_query(Box::new(crate::id_lookup::IdSetQuery::new([count + 1])))
+            .unwrap();
+        engine.commit().unwrap();
+        let facets = vec!["/selected".to_string()];
+        let filter = engine.facet_filter_query(&facets).unwrap();
+        let searcher = engine.index_reader.searcher();
+        let scope = TermExpansionScope::new(searcher.clone(), &facets, Some(filter.as_ref()))
+            .including_next_line();
+        let scopes = scope.documents().unwrap().unwrap();
+        let mut actual = Vec::new();
+        for (reader, scope) in searcher.segment_readers().iter().zip(scopes) {
+            let ids = reader.fast_fields().u64("id").unwrap();
+            match scope {
+                term_automaton::SegmentTermScope::All => {
+                    for doc in 0..reader.max_doc() {
+                        if !reader.is_deleted(doc) {
+                            actual.push(ids.first(doc).unwrap());
+                        }
+                    }
+                }
+                term_automaton::SegmentTermScope::Documents(docs) => {
+                    for &doc in docs {
+                        assert!(!reader.is_deleted(doc));
+                        actual.push(ids.first(doc).unwrap());
+                    }
+                }
+            }
+        }
+        let mut expected: Vec<u64> = (1..=count).collect();
+        // The deleted successor is gone, including every duplicate of its id.
+        expected.retain(|&id| id != count + 1);
+        if count > 1 {
+            expected.push(2);
+        }
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "selection size {count}");
+    }
+}
+
+/// Manual scalability check: no wall-clock assertion; prints the amount of work
+/// and elapsed time so it can be compared on the same machine across versions.
+#[test]
+#[ignore = "manual cross-line scope scaling measurement"]
+fn measure_cross_line_scope_on_many_segments() {
+    use tantivy::schema::Facet;
+    let (mut engine, _dir) = make_engine();
+    engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+    engine
+        .writer_mut()
+        .unwrap()
+        .set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
+    let id_field = engine.schema.get_field("id").unwrap();
+    let topics = engine.schema.get_field("topics").unwrap();
+    for segment in 0..12u64 {
+        for i in 0..10_000u64 {
+            let mut doc = tantivy::TantivyDocument::default();
+            doc.add_u64(id_field, segment * 10_000 + i);
+            doc.add_facet(
+                topics,
+                Facet::from_text(if i % 4 == 0 { "/other" } else { "/selected" }).unwrap(),
+            );
+            engine.writer_mut().unwrap().add_document(doc).unwrap();
+        }
+        engine.commit().unwrap();
+    }
+    let facets = vec!["/selected".to_string()];
+    let filter = engine.facet_filter_query(&facets).unwrap();
+    let searcher = engine.index_reader.searcher();
+    let segment_count = searcher.segment_readers().len();
+    let scope =
+        TermExpansionScope::new(searcher, &facets, Some(filter.as_ref())).including_next_line();
+    let start = std::time::Instant::now();
+    let scopes = scope.documents().unwrap().unwrap();
+    let admitted: usize = scopes
+        .iter()
+        .map(|s| match s {
+            term_automaton::SegmentTermScope::All => panic!("fixture must be partial"),
+            term_automaton::SegmentTermScope::Documents(docs) => docs.len(),
+        })
+        .sum();
+    assert_eq!(admitted, 119_999);
+    let new_elapsed = start.elapsed();
+    let old_scope = TermExpansionScope::new(
+        engine.index_reader.searcher(),
+        &facets,
+        Some(filter.as_ref()),
+    );
+    let mut old: Vec<_> = old_scope
+        .documents()
+        .unwrap()
+        .unwrap()
+        .iter()
+        .map(|scope| match scope {
+            term_automaton::SegmentTermScope::All => term_automaton::SegmentTermScope::All,
+            term_automaton::SegmentTermScope::Documents(docs) => {
+                term_automaton::SegmentTermScope::Documents(docs.clone())
+            }
+        })
+        .collect();
+    let readers = engine.index_reader.searcher();
+    let old_start = std::time::Instant::now();
+    let mut successors = Vec::new();
+    for (reader, scope) in readers.segment_readers().iter().zip(&old) {
+        let ids = reader.fast_fields().u64("id").unwrap();
+        if let term_automaton::SegmentTermScope::Documents(docs) = scope {
+            successors.extend(
+                docs.iter()
+                    .filter_map(|&doc| ids.first(doc).and_then(|id| id.checked_add(1))),
+            );
+        }
+    }
+    successors.sort_unstable();
+    successors.dedup();
+    for (reader, scope) in readers.segment_readers().iter().zip(&mut old) {
+        if let term_automaton::SegmentTermScope::Documents(docs) = scope {
+            for ids in successors.chunks(4096) {
+                docs.extend(crate::id_lookup::docs_with_ids(reader, ids).unwrap());
+            }
+            docs.sort_unstable();
+            docs.dedup();
+        }
+    }
+    let old_elapsed = old_start.elapsed();
+    let old_count: usize = old
+        .iter()
+        .map(|s| match s {
+            term_automaton::SegmentTermScope::Documents(docs) => docs.len(),
+            _ => panic!("fixture must be partial"),
+        })
+        .sum();
+    assert_eq!(old_count, admitted);
+    for (new, previous) in scopes.iter().zip(&old) {
+        match (new, previous) {
+            (
+                term_automaton::SegmentTermScope::Documents(new),
+                term_automaton::SegmentTermScope::Documents(previous),
+            ) => assert_eq!(new, previous),
+            _ => panic!("fixture must be partial"),
+        }
+    }
+    eprintln!(
+        "old expansion excluding facet collection: {:?}",
+        old_elapsed
+    );
+    eprintln!(
+        "scope: 120000 documents, {segment_count} segments, {admitted} admitted, {:?}",
+        new_elapsed
+    );
+}
