@@ -82,6 +82,25 @@ Future<void> main() async {
       },
     );
 
+    test('semanticEmbed reports a disabled session across FFI', () async {
+      final token = SemanticCancellationToken();
+      addTearDown(token.dispose);
+      await expectLater(
+        engine.semanticEmbed(
+          texts: const ['אמר רבא'],
+          asPassage: false,
+          cancellation: token,
+        ),
+        throwsA(
+          isA<SemanticError>().having(
+            (error) => error.kind,
+            'kind',
+            isIn(closedKinds),
+          ),
+        ),
+      );
+    });
+
     test('a hybrid request falls back to painted lexical results', () async {
       final response = await engine.searchSemantic(
         query: 'בראשית ברא',
@@ -964,6 +983,76 @@ Future<void> main() async {
         throwsA(isSemanticError(SemanticErrorKind.invalidInput)),
       );
     });
+
+    test(
+      'semanticEmbed decodes both roles, ordered float32 vectors and metadata',
+      () async {
+        await engine.openSemanticArtifact(config: input(identity));
+        final token = SemanticCancellationToken();
+        addTearDown(token.dispose);
+        const texts = [probeLine, 'בראשית ברא אלהים את השמים ואת הארץ'];
+        for (final asPassage in [false, true]) {
+          final batch = await engine.semanticEmbed(
+            texts: texts,
+            asPassage: asPassage,
+            cancellation: token,
+          );
+          expect(batch.asPassage, asPassage);
+          expect(batch.modelFamilyId, identity['family_id']);
+          expect(batch.embeddingDim, 64);
+          expect(batch.maxTokens, 512);
+          expect(batch.generation, installed.generation);
+          expect(batch.vectorsLibraryVersion, installed.libraryVersion);
+          expect(batch.vectors, hasLength(texts.length));
+          for (var i = 0; i < texts.length; i++) {
+            final single = await engine.semanticEmbed(
+              texts: [texts[i]],
+              asPassage: asPassage,
+              cancellation: token,
+            );
+            expect(batch.vectors[i], single.vectors.single);
+            expect(batch.vectors[i], hasLength(batch.embeddingDim));
+            expect(batch.vectors[i].every((value) => value.isFinite), isTrue);
+            expect(
+              batch.vectors[i].fold<double>(
+                0,
+                (sum, value) => sum + value * value,
+              ),
+              closeTo(1, 0.00001),
+            );
+          }
+          expect(token.isCancelled, isFalse);
+          expect(token.isDisposed, isFalse);
+        }
+      },
+    );
+
+    test(
+      'semanticEmbed sends cancellation and input errors without a partial batch',
+      () async {
+        await engine.openSemanticArtifact(config: input(identity));
+        final token = SemanticCancellationToken();
+        addTearDown(token.dispose);
+        await expectLater(
+          engine.semanticEmbed(
+            texts: const [probeLine, ' '],
+            asPassage: false,
+            cancellation: token,
+          ),
+          throwsA(isSemanticError(SemanticErrorKind.invalidInput)),
+        );
+        token.cancel();
+        await expectLater(
+          engine.semanticEmbed(
+            texts: const [probeLine, probeLine],
+            asPassage: true,
+            cancellation: token,
+          ),
+          throwsA(isSemanticError(SemanticErrorKind.cancelled)),
+        );
+        expect(token.isDisposed, isFalse);
+      },
+    );
 
     test('nearest respects exact book paths sent across the bridge', () async {
       await engine.openSemanticArtifact(config: input(identity));
