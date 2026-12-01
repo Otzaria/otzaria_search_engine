@@ -150,6 +150,20 @@ fn omitted_paragraph_end_tags_do_not_disable_bold_search() {
 }
 
 #[test]
+fn omitted_table_end_tags_keep_bold_search_scoped_to_each_cell() {
+    let (mut engine, _dir) = engine();
+    let mut raw = "<table><tr><td style='font-weight:bold'>מודגש<td>רגיל\n".to_string();
+    for _ in 0..300 {
+        raw.push_str("<tr><td>רגיל<td>רגיל\n");
+    }
+    raw.push_str("<tr><td><b>אור עולם</b></table>");
+    add_book(&mut engine, "table", &raw);
+    assert_eq!(exact(&engine, "מודגש", 10, 0, Some(true)).total_count, 1);
+    assert_eq!(exact(&engine, "רגיל", 10, 0, Some(true)).total_count, 0);
+    assert_eq!(exact(&engine, "אור עולם", 10, 0, Some(true)).total_count, 1);
+}
+
+#[test]
 fn counts_facets_and_pages_filter_before_collecting() {
     let (mut engine, _dir) = engine();
     add_book(&mut engine, "a", RAW);

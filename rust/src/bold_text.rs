@@ -735,6 +735,80 @@ impl SourceParser {
                 }
             }
         }
+        // HTML table cells, rows and row groups can omit their end tags.
+        // Stop at the nearest table so nested tables never close their parent.
+        if ["tbody", "thead", "tfoot"]
+            .iter()
+            .any(|tag| name.eq_ignore_ascii_case(tag))
+        {
+            // A row may also have an implied tbody, absent from our stack.
+            if let Some(table) = self
+                .stack
+                .iter()
+                .rposition(|open| open.name.eq_ignore_ascii_case("table"))
+            {
+                let inside = &self.stack[table + 1..];
+                let prior = inside
+                    .iter()
+                    .position(|open| {
+                        ["tbody", "thead", "tfoot"]
+                            .iter()
+                            .any(|tag| open.name.eq_ignore_ascii_case(tag))
+                    })
+                    .or_else(|| {
+                        inside
+                            .iter()
+                            .position(|open| open.name.eq_ignore_ascii_case("tr"))
+                    });
+                if let Some(prior) = prior {
+                    self.stack.truncate(table + 1 + prior);
+                }
+            }
+        }
+        if name.eq_ignore_ascii_case("optgroup") {
+            // An option can precede the first explicit optgroup.
+            for index in (0..self.stack.len()).rev() {
+                let open = &self.stack[index].name;
+                if open.eq_ignore_ascii_case("option") {
+                    self.stack.truncate(index);
+                    break;
+                }
+                if open.eq_ignore_ascii_case("select") || open.eq_ignore_ascii_case("optgroup") {
+                    break;
+                }
+            }
+        }
+        let (close, boundary): (&[&str], &[&str]) =
+            if name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th") {
+                (&["td", "th"], &["tr", "table"])
+            } else if name.eq_ignore_ascii_case("tr") {
+                (&["tr"], &["table"])
+            } else if is_heading(name) {
+                (
+                    &["h1", "h2", "h3", "h4", "h5", "h6"],
+                    &["html", "table", "td", "th"],
+                )
+            } else if name.eq_ignore_ascii_case("option") {
+                (&["option"], &["select", "datalist"])
+            } else if name.eq_ignore_ascii_case("optgroup") {
+                (&["optgroup"], &["select"])
+            } else if name.eq_ignore_ascii_case("rt") || name.eq_ignore_ascii_case("rp") {
+                (&["rt", "rp"], &["ruby"])
+            } else {
+                (&[], &[])
+            };
+        if !close.is_empty() {
+            for index in (0..self.stack.len()).rev() {
+                let open = &self.stack[index].name;
+                if close.iter().any(|tag| open.eq_ignore_ascii_case(tag)) {
+                    self.stack.truncate(index);
+                    break;
+                }
+                if boundary.iter().any(|tag| open.eq_ignore_ascii_case(tag)) {
+                    break;
+                }
+            }
+        }
         if is_void(name) || body.trim_end().ends_with('/') {
             return;
         }
@@ -940,6 +1014,65 @@ mod tests {
         assert!(!parser
             .line("</li></ul>עדיין חיצוני</b></li></ul>")
             .is_empty());
+    }
+
+    #[test]
+    fn omitted_table_end_tags_close_styles_and_preserve_nested_tables() {
+        let mut parser = SourceParser::default();
+        assert!(!parser
+            .line("<table><tr><td style='font-weight:bold'>מודגש")
+            .is_empty());
+        assert!(parser.line("<td>רגיל").is_empty());
+        for _ in 0..300 {
+            assert!(parser.line("<tr><td>רגיל<td>רגיל").is_empty());
+        }
+        assert!(!parser.line("<tr><td><b>עדיין מודגש</b>").is_empty());
+        assert!(parser.line("<td>רגיל").is_empty());
+        assert!(!parser
+            .line("<tr><td style='font-weight:bold'>חיצוני<table><tr><td>פנימי")
+            .is_empty());
+        assert!(!parser.line("</td></tr></table>עדיין חיצוני").is_empty());
+        assert!(parser.line("<td>רגיל</table>").is_empty());
+    }
+
+    #[test]
+    fn omitted_row_group_and_other_optional_end_tags_are_bounded() {
+        let mut parser = SourceParser::default();
+        assert!(!parser
+            .line("<table><thead style='font-weight:bold'><tr><td>כותרת")
+            .is_empty());
+        assert!(parser.line("<tbody><tr><td>רגיל").is_empty());
+        for _ in 0..300 {
+            assert!(parser.line("<tbody><tr><td>רגיל").is_empty());
+        }
+        assert!(!parser
+            .line("<tbody><tr><td><strong>מודגש</strong></table>")
+            .is_empty());
+        assert!(parser.line("רגיל").is_empty());
+        let mut parser = SourceParser::default();
+        assert!(!parser
+            .line("<table><tr><td style='font-weight:bold'>מודגש")
+            .is_empty());
+        assert!(parser.line("<tbody><tr><td>רגיל</table>").is_empty());
+        let mut parser = SourceParser::default();
+        assert!(!parser.line("<h1>ראשון<h2>שני</h2>").is_empty());
+        assert!(parser.line("רגיל").is_empty());
+        assert!(!parser
+            .line("<select><option style='font-weight:bold'>ראשון")
+            .is_empty());
+        assert!(parser.line("<option>שני</select>").is_empty());
+        let mut parser = SourceParser::default();
+        assert!(!parser
+            .line("<select><option style='font-weight:bold'>ראשון")
+            .is_empty());
+        assert!(parser
+            .line("<optgroup label='x'><option>שני</select>")
+            .is_empty());
+        let mut parser = SourceParser::default();
+        assert!(!parser
+            .line("<dl><dt style='font-weight:bold'>מונח<dl><dt>פנימי</dl>חיצוני")
+            .is_empty());
+        assert!(parser.line("<dd>פירוש</dl>").is_empty());
     }
 
     #[test]
