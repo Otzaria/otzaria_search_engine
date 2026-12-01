@@ -516,6 +516,7 @@ impl<'a> LiveResolver<'a> {
         if geometry != production_chunking()
             && geometry != production_chunking().anchor()
             && chunking != crate::semantic_keys::next_production_chunking()
+            && chunking != crate::semantic_keys::daas_p256_chunking()
         {
             return Err(index_error(
                 "live resolver does not support this chunk geometry",
@@ -3593,6 +3594,63 @@ mod tests {
                 0,
             );
             let found = pardes
+                .resolve(&[hit], None, &CancellationToken::new())
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].window, window.ordinal);
+        }
+        let mut again = LiveResolver::new(reader.searcher(), column, &cache).unwrap();
+        again.share_keys(library);
+        assert_eq!(again.key_at(&book, 0).unwrap(), Some(meivin_key));
+    }
+
+    #[test]
+    fn daas_uses_exact_recipe_for_anchors_windows_and_recipe_isolated_caches() {
+        use crate::semantic_keys::daas_p256_chunking;
+        use otzaria_semantic_search::semantic::chunk_key::LineRef;
+        let long = long_line("מילה״מצוטטת");
+        let dir = tempfile::TempDir::new().unwrap();
+        let (index, reader) = windowed_index(&dir, std::slice::from_ref(&long));
+        let column = live_chunk_key_field(&index.schema(), dir.path());
+        assert!(column.is_some());
+        let cache = Mutex::default();
+        let library = crate::line_source::query_cache_generation();
+        let mut meivin = LiveResolver::new(reader.searcher(), column, &cache).unwrap();
+        meivin.share_keys(library);
+        let book = meivin.book("/books/long.txt").unwrap().unwrap();
+        let meivin_key = meivin.key_at(&book, 0).unwrap().unwrap();
+        let config = daas_p256_chunking();
+        let chunker = Chunker::new(config.clone()).unwrap();
+        let text = meivin.texts(&book.docs).unwrap();
+        let windows = chunker.embedded_windows(
+            &[LineRef {
+                text: &text[0],
+                section: 0,
+            }],
+            0,
+        );
+        assert!(windows.len() > 2);
+        let mut daas =
+            LiveResolver::for_chunking(reader.searcher(), column, &cache, config).unwrap();
+        daas.share_keys(library);
+        assert!(
+            !daas.has_column(),
+            "a Meivin column cannot supply Pardes keys"
+        );
+        assert_ne!(meivin.generation_id(), daas.generation_id());
+        assert_eq!(
+            daas.key_at(&book, 0).unwrap(),
+            Some(ChunkKey::of(&windows[0].text))
+        );
+        assert_ne!(daas.key_at(&book, 0).unwrap(), Some(meivin_key));
+        for window in &windows {
+            let hit = window_hit(
+                ChunkKey::of(&window.text),
+                window.ordinal,
+                "/books/long.txt",
+                0,
+            );
+            let found = daas
                 .resolve(&[hit], None, &CancellationToken::new())
                 .unwrap();
             assert_eq!(found.len(), 1);
