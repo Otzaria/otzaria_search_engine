@@ -5426,6 +5426,7 @@ struct TermCacheKey {
     /// Sorted, distinct facet paths. Scope changes the candidate vocabulary;
     /// it must not reuse either an unrestricted or another book's term set.
     facets: Vec<String>,
+    include_next_line: bool,
     max_expansions: u32,
     /// The postings-cost ceiling the terms were collected under (differs
     /// between the single-word path and the phrase-position path, which can
@@ -5441,6 +5442,7 @@ struct TermExpansionScope {
     facets: Vec<String>,
     filter: Option<Box<dyn Query>>,
     documents: once_cell::sync::OnceCell<Vec<term_automaton::SegmentTermScope>>,
+    include_next_line: bool,
     cancellation: crate::lexical_cancellation::LexicalFlag,
 }
 
@@ -5454,9 +5456,21 @@ impl TermExpansionScope {
             facets,
             filter: filter.map(|query| query.box_clone()),
             documents: once_cell::sync::OnceCell::new(),
+            include_next_line: false,
             // Capture before entering parallel word tasks: thread-local request
             // state is not inherited by another Rayon worker.
             cancellation: crate::lexical_cancellation::LexicalFlag::current(),
+        }
+    }
+
+    fn including_next_line(&self) -> Self {
+        Self {
+            searcher: self.searcher.clone(),
+            facets: self.facets.clone(),
+            filter: self.filter.as_ref().map(|filter| filter.box_clone()),
+            documents: once_cell::sync::OnceCell::new(),
+            include_next_line: true,
+            cancellation: self.cancellation.clone(),
         }
     }
 
@@ -5505,7 +5519,8 @@ impl TermExpansionScope {
                 }
             }
             let weight = filter.weight(EnableScoring::disabled_from_searcher(&self.searcher))?;
-            self.searcher
+            let mut scopes: Vec<term_automaton::SegmentTermScope> = self
+                .searcher
                 .segment_readers()
                 .iter()
                 .map(|reader| {
@@ -5526,7 +5541,56 @@ impl TermExpansionScope {
                         term_automaton::SegmentTermScope::Documents(docs)
                     })
                 })
-                .collect()
+                .collect::<Result<_>>()?;
+            if self.include_next_line
+                && scopes
+                    .iter()
+                    .any(|scope| matches!(scope, term_automaton::SegmentTermScope::Documents(_)))
+            {
+                // A cross-line match is attributed to the selected first line,
+                // while its continuation can be outside the facet filter.
+                // Include every live successor, even across segment boundaries.
+                let mut successors = Vec::new();
+                for (reader, scope) in self.searcher.segment_readers().iter().zip(&scopes) {
+                    self.cancellation.check()?;
+                    let ids = reader.fast_fields().u64("id")?;
+                    match scope {
+                        term_automaton::SegmentTermScope::All => {
+                            for doc in 0..reader.max_doc() {
+                                self.cancellation.check()?;
+                                if !reader.is_deleted(doc) {
+                                    if let Some(id) =
+                                        ids.first(doc).and_then(|id| id.checked_add(1))
+                                    {
+                                        successors.push(id);
+                                    }
+                                }
+                            }
+                        }
+                        term_automaton::SegmentTermScope::Documents(docs) => {
+                            for &doc in docs {
+                                self.cancellation.check()?;
+                                if let Some(id) = ids.first(doc).and_then(|id| id.checked_add(1)) {
+                                    successors.push(id);
+                                }
+                            }
+                        }
+                    }
+                }
+                successors.sort_unstable();
+                successors.dedup();
+                for (reader, scope) in self.searcher.segment_readers().iter().zip(&mut scopes) {
+                    if let term_automaton::SegmentTermScope::Documents(docs) = scope {
+                        for ids in successors.chunks(4096) {
+                            self.cancellation.check()?;
+                            docs.extend(crate::id_lookup::docs_with_ids(reader, ids)?);
+                        }
+                        docs.sort_unstable();
+                        docs.dedup();
+                    }
+                }
+            }
+            Ok(scopes)
         })?;
         Ok(Some(documents.as_slice()))
     }
@@ -15435,6 +15499,8 @@ impl SearchEngine {
                 }
             }
         }
+        let cross_line_scope = cross_line.then(|| expansion_scope.including_next_line());
+        let expansion_scope = cross_line_scope.as_ref().unwrap_or(expansion_scope);
         let unique_sets: Vec<CachedTermSet> = unique_branches
             .par_iter()
             .copied()
@@ -15836,6 +15902,8 @@ impl SearchEngine {
             branches: branches.to_vec(),
             typo_tokens: typo_tokens.to_vec(),
             facets: scope.map_or_else(Vec::new, |scope| scope.facets.clone()),
+            include_next_line: scope
+                .is_some_and(|scope| scope.include_next_line && scope.filter.is_some()),
             max_expansions,
             postings_budget,
         };

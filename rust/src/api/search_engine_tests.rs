@@ -15853,3 +15853,117 @@ fn document_local_pdf_phrase_snippets_use_layout_gaps_without_crossing_pages() {
         );
     }
 }
+
+#[test]
+fn scoped_degraded_cross_line_keeps_unselected_continuation() {
+    use tantivy::collector::Count;
+    // Cover both a continuation in the same segment and in another segment.
+    for separate_segment in [false, true] {
+        let (mut engine, _dir) = make_engine();
+        engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+        for (id, topic, text, edge) in [
+            (1u64, "/selected", "אחת", ">אחת"),
+            (2, "/other", "שתים", "<שתים"),
+            (10, "/other", "שלש", "<שלש"),
+        ] {
+            let mut doc = tantivy::TantivyDocument::default();
+            doc.add_u64(engine.schema.get_field("id").unwrap(), id);
+            doc.add_text(engine.schema.get_field("text").unwrap(), text);
+            doc.add_facet(
+                engine.schema.get_field("topics").unwrap(),
+                tantivy::schema::Facet::from_text(topic).unwrap(),
+            );
+            doc.add_text(
+                engine
+                    .schema
+                    .get_field(cross_line::LINE_EDGE_FIELD)
+                    .unwrap(),
+                edge,
+            );
+            doc.add_u64(
+                engine
+                    .schema
+                    .get_field(cross_line::LINE_FIRST_FIELD)
+                    .unwrap(),
+                1,
+            );
+            doc.add_u64(
+                engine
+                    .schema
+                    .get_field(cross_line::LINE_LAST_FIELD)
+                    .unwrap(),
+                1,
+            );
+            engine.writer_mut().unwrap().add_document(doc).unwrap();
+            if separate_segment && id == 1 {
+                engine.commit().unwrap();
+            }
+        }
+        engine.commit().unwrap();
+        let facets = vec!["/selected".to_string()];
+        let filter = engine.facet_filter_query(&facets).unwrap();
+        let scope = TermExpansionScope::new(
+            engine.index_reader.searcher(),
+            &facets,
+            Some(filter.as_ref()),
+        );
+        let field = engine.schema.get_field("text").unwrap();
+        // Prime a narrower cache entry; cross-line materialization must not reuse it.
+        let cached = engine
+            .materialize_term_set_in_scope(
+                &["שתים".into()],
+                &[],
+                field,
+                PHRASE_POSITION_MAX_EXPANSIONS,
+                PHRASE_POSITION_POSTINGS_BUDGET,
+                Some(&scope),
+            )
+            .unwrap();
+        assert!(cached.terms.is_empty());
+        // A non-neighbour outside the facet is still excluded by the expanded scope.
+        let expanded_scope = scope.including_next_line();
+        let unrelated = engine
+            .materialize_term_set_in_scope(
+                &["שלש".into()],
+                &[],
+                field,
+                PHRASE_POSITION_MAX_EXPANSIONS,
+                PHRASE_POSITION_POSTINGS_BUDGET,
+                Some(&expanded_scope),
+            )
+            .unwrap();
+        assert!(unrelated.terms.is_empty());
+        let patterns = [
+            hebrew_query::WordPattern::parse("אחת"),
+            hebrew_query::WordPattern::parse("שתים"),
+        ];
+        let proximity = Proximity::adjacent(2);
+        let (exact, _) = engine
+            .phrase_query_with_degrade(
+                &patterns,
+                &proximity,
+                field,
+                100,
+                true,
+                Some(filter.as_ref()),
+                &scope,
+            )
+            .unwrap();
+        // Zero forces the production degrade branch even for this tiny corpus.
+        let (degraded, truncated) = engine
+            .phrase_query_with_degrade(
+                &patterns,
+                &proximity,
+                field,
+                0,
+                true,
+                Some(filter.as_ref()),
+                &scope,
+            )
+            .unwrap();
+        let searcher = engine.index_reader.searcher();
+        assert_eq!(searcher.search(exact.as_ref(), &Count).unwrap(), 1);
+        assert_eq!(searcher.search(degraded.as_ref(), &Count).unwrap(), 1);
+        assert!(!truncated);
+    }
+}
