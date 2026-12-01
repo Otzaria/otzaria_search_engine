@@ -2,6 +2,7 @@
 
 use super::*;
 use otzaria_semantic_search::semantic::resolve::SelectedSlot;
+use std::ops::Range;
 
 // A complete plan or an explicit error, never a truncated semantic selection. The
 // lexical fallback still uses the same ranges. Shared cached plans have this total
@@ -19,6 +20,127 @@ fn checkpoint(cancel: &CancellationToken) -> Result<(), ResolveError> {
         Err(ResolveError::Cancelled)
     } else {
         Ok(())
+    }
+}
+
+/// Group ranges once, so planning does not compare every line with every range.
+/// Endpoints use u64 so an open end includes u32::MAX.
+struct RangeLookup<'a>(BTreeMap<&'a str, Vec<Range<u64>>>);
+
+impl<'a> RangeLookup<'a> {
+    fn new(filters: &'a SearchFilters, cancel: &CancellationToken) -> Result<Self, ResolveError> {
+        let mut books = BTreeMap::<&str, Vec<Range<u64>>>::new();
+        for range in filters.line_ranges.as_deref().unwrap_or_default() {
+            checkpoint(cancel)?;
+            let start = u64::from(range.start);
+            let end = range.end.map(u64::from).unwrap_or(u64::from(u32::MAX) + 1);
+            if start < end {
+                books.entry(&range.file_path).or_default().push(start..end);
+            }
+        }
+        for ranges in books.values_mut() {
+            checkpoint(cancel)?;
+            ranges.sort_unstable_by_key(|range| (range.start, range.end));
+            let mut merged: Vec<Range<u64>> = Vec::with_capacity(ranges.len());
+            for range in ranges.drain(..) {
+                checkpoint(cancel)?;
+                if let Some(last) = merged.last_mut().filter(|last| last.end >= range.start) {
+                    last.end = last.end.max(range.end);
+                } else {
+                    merged.push(range);
+                }
+            }
+            *ranges = merged;
+        }
+        Ok(Self(books))
+    }
+
+    fn contains(&self, book: &str, ordinal: u32) -> bool {
+        self.0.get(book).is_some_and(|ranges| {
+            let ordinal = u64::from(ordinal);
+            let position = ranges.partition_point(|range| range.end <= ordinal);
+            ranges
+                .get(position)
+                .is_some_and(|range| range.contains(&ordinal))
+        })
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+    use otzaria_semantic_search::semantic::types::BookLineRange;
+
+    #[test]
+    fn lookup_matches_sidecar_for_overlapping_sparse_and_open_ranges() {
+        let filters = SearchFilters {
+            line_ranges: Some(vec![
+                BookLineRange {
+                    file_path: "a".into(),
+                    start: 9,
+                    end: Some(12),
+                },
+                BookLineRange {
+                    file_path: "a".into(),
+                    start: 2,
+                    end: Some(5),
+                },
+                BookLineRange {
+                    file_path: "a".into(),
+                    start: 4,
+                    end: Some(10),
+                },
+                BookLineRange {
+                    file_path: "b".into(),
+                    start: u32::MAX,
+                    end: None,
+                },
+                BookLineRange {
+                    file_path: "c".into(),
+                    start: 3,
+                    end: Some(2),
+                },
+            ]),
+            ..Default::default()
+        };
+        let lookup = RangeLookup::new(&filters, &CancellationToken::new()).unwrap();
+        let compiled = filters.compile().unwrap();
+        for book in ["a", "b", "c", "other"] {
+            for ordinal in (0..15).chain([u32::MAX]) {
+                assert_eq!(
+                    lookup.contains(book, ordinal),
+                    compiled.matches_line(book, u64::from(ordinal))
+                );
+            }
+        }
+        let ordinals = [0, 2, 4, 6, 10, 12, u32::MAX];
+        let selected: Vec<_> = lookup.0["a"]
+            .iter()
+            .flat_map(|range| {
+                let start = ordinals.partition_point(|ordinal| u64::from(*ordinal) < range.start);
+                let end = ordinals.partition_point(|ordinal| u64::from(*ordinal) < range.end);
+                ordinals[start..end].iter().copied()
+            })
+            .collect();
+        assert_eq!(selected, [2, 4, 6, 10]);
+    }
+
+    #[test]
+    fn lookup_honours_cancellation() {
+        let filters = SearchFilters {
+            line_ranges: Some(vec![BookLineRange {
+                file_path: "a".into(),
+                start: 0,
+                end: None,
+            }]),
+            ..Default::default()
+        };
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(matches!(
+            RangeLookup::new(&filters, &cancel),
+            Err(ResolveError::Cancelled)
+        ));
     }
 }
 
@@ -165,15 +287,11 @@ impl LiveResolver<'_> {
         library: LibraryGeneration,
         cancel: &CancellationToken,
     ) -> Result<RangePlan, ResolveError> {
-        let compiled = filters.compile().expect("active line ranges are a filter");
+        let lookup = RangeLookup::new(filters, cancel)?;
+        let mut book_filters = filters.clone();
+        book_filters.line_ranges = None;
+        let compiled = book_filters.compile();
         let directory = self.directory()?;
-        let mut names: Vec<_> = directory
-            .books
-            .iter()
-            .filter(|(name, info)| !info.is_pdf && admits(Some(&compiled), name, info))
-            .map(|(name, _)| Arc::clone(name))
-            .collect();
-        names.sort_unstable();
         let mut occurrences = HashMap::<u64, Vec<Occurrence>>::new();
         let mut count = 0;
         let mut insert = |occurrence: Occurrence| -> Result<(), ResolveError> {
@@ -191,58 +309,70 @@ impl LiveResolver<'_> {
                 .push(occurrence);
             Ok(())
         };
-        for name in names {
+        for (&name, ranges) in &lookup.0 {
             checkpoint(cancel)?;
-            let Some(book) = self.book(&name)? else {
+            let Some(info) = directory.books.get(name) else {
                 continue;
             };
-            let mut positions = book
-                .ordinals
-                .iter()
-                .enumerate()
-                .filter(|(_, ordinal)| compiled.matches_line(&name, u64::from(**ordinal)))
-                .map(|(position, _)| position);
-            loop {
+            if info.is_pdf || !admits(compiled.as_ref(), name, info) {
+                continue;
+            }
+            let Some(book) = self.book(name)? else {
+                continue;
+            };
+            for range in ranges {
                 checkpoint(cancel)?;
-                let positions: Vec<_> = positions.by_ref().take(1024).collect();
-                if positions.is_empty() {
-                    break;
-                }
-                let lines: Vec<_> = positions
-                    .iter()
-                    .map(|&position| (book.docs.as_slice(), position))
-                    .collect();
-                let anchors = recompute_chunk_keys_at_with(&self.searcher, &lines, &self.chunker)
-                    .map_err(index_error)?;
-                let addresses: Vec<_> = positions
-                    .iter()
-                    .map(|&position| book.docs[position])
-                    .collect();
-                let windows =
-                    recompute_window_keys_at_with(&self.searcher, &addresses, &self.chunker)
-                        .map_err(index_error)?;
-                for ((position, anchor), windows) in positions.into_iter().zip(anchors).zip(windows)
-                {
-                    let unavailable = || {
-                        index_error(format!(
+                let start = book
+                    .ordinals
+                    .partition_point(|ordinal| u64::from(*ordinal) < range.start);
+                let end = book
+                    .ordinals
+                    .partition_point(|ordinal| u64::from(*ordinal) < range.end);
+                let mut positions = start..end;
+                loop {
+                    checkpoint(cancel)?;
+                    let positions: Vec<_> = positions.by_ref().take(1024).collect();
+                    if positions.is_empty() {
+                        break;
+                    }
+                    let lines: Vec<_> = positions
+                        .iter()
+                        .map(|&position| (book.docs.as_slice(), position))
+                        .collect();
+                    let anchors =
+                        recompute_chunk_keys_at_with(&self.searcher, &lines, &self.chunker)
+                            .map_err(index_error)?;
+                    let addresses: Vec<_> = positions
+                        .iter()
+                        .map(|&position| book.docs[position])
+                        .collect();
+                    let windows =
+                        recompute_window_keys_at_with(&self.searcher, &addresses, &self.chunker)
+                            .map_err(index_error)?;
+                    for ((position, anchor), windows) in
+                        positions.into_iter().zip(anchors).zip(windows)
+                    {
+                        let unavailable = || {
+                            index_error(format!(
                             "the text of {name:?} line {} cannot be read for the selected range",
                             book.ordinals[position]
                         ))
-                    };
-                    let anchor = anchor.ok_or_else(unavailable)?;
-                    let windows = windows.ok_or_else(unavailable)?;
-                    for (window, held) in anchor
-                        .map(|key| (0, key))
-                        .into_iter()
-                        .chain(windows.iter().copied())
-                    {
-                        insert(Occurrence {
-                            book: Arc::clone(&name),
-                            ordinal: book.ordinals[position],
-                            held,
-                            vector: held,
-                            window,
-                        })?;
+                        };
+                        let anchor = anchor.ok_or_else(unavailable)?;
+                        let windows = windows.ok_or_else(unavailable)?;
+                        for (window, held) in anchor
+                            .map(|key| (0, key))
+                            .into_iter()
+                            .chain(windows.iter().copied())
+                        {
+                            insert(Occurrence {
+                                book: Arc::clone(&book.name),
+                                ordinal: book.ordinals[position],
+                                held,
+                                vector: held,
+                                window,
+                            })?;
+                        }
                     }
                 }
             }
@@ -361,9 +491,11 @@ impl LiveResolver<'_> {
     ) -> Result<Vec<ResolvedLine>, ResolveError> {
         checkpoint(cancel)?;
         let plan = self.range_plan_for(filters)?;
-        let compiled = filters
-            .and_then(SearchFilters::compile)
-            .expect("range filters");
+        let filters = filters.expect("range filters");
+        let lookup = RangeLookup::new(filters, cancel)?;
+        let mut book_filters = filters.clone();
+        book_filters.line_ranges = None;
+        let compiled = book_filters.compile();
         let mut lines = Vec::new();
         for (hit_index, hit) in hits.iter().enumerate() {
             checkpoint(cancel)?;
@@ -407,13 +539,13 @@ impl LiveResolver<'_> {
                 if emitted == MAX_LINES_PER_HIT {
                     break;
                 }
-                if !compiled.matches_line(&occurrence.book, u64::from(occurrence.ordinal)) {
+                if !lookup.contains(&occurrence.book, occurrence.ordinal) {
                     continue;
                 }
                 let Some(book) = self.book(&occurrence.book)? else {
                     continue;
                 };
-                if !admits(Some(&compiled), &book.name, &book.info) {
+                if !admits(compiled.as_ref(), &book.name, &book.info) {
                     continue;
                 }
                 let Some(position) = book.position(occurrence.ordinal) else {
@@ -431,7 +563,7 @@ impl LiveResolver<'_> {
             }
         }
         checkpoint(cancel)?;
-        self.range_plan_for(filters)?;
+        self.range_plan_for(Some(filters))?;
         Ok(lines)
     }
 }
