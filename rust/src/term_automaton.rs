@@ -21,7 +21,9 @@ use regex_automata::util::primitives::StateID;
 use regex_automata::util::start;
 use regex_automata::{Anchored, MatchKind};
 use regex_syntax::hir::{Class, Hir, HirKind};
-use tantivy::InvertedIndexReader;
+use tantivy::postings::TermInfo;
+use tantivy::schema::IndexRecordOption;
+use tantivy::{DocId, DocSet, InvertedIndexReader, TERMINATED};
 
 /// Size of the compiled NFA — the instruction budget `tantivy_fst::Regex`
 /// enforced (10 MiB).
@@ -332,6 +334,49 @@ pub(crate) enum ScanMode {
     Inline,
 }
 
+/// Live documents admitted by a facet filter, in the same segment order as
+/// the dictionaries being scanned. A wholly selected segment needs no postings
+/// probes; an empty selection needs no dictionary scan at all.
+pub(crate) enum SegmentTermScope {
+    All,
+    Documents(Vec<DocId>),
+}
+
+impl SegmentTermScope {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Documents(docs) if docs.is_empty())
+    }
+
+    fn contains_term(
+        &self,
+        inverted: &InvertedIndexReader,
+        info: &TermInfo,
+        cancellation: &crate::lexical_cancellation::LexicalFlag,
+    ) -> tantivy::Result<bool> {
+        let Self::Documents(docs) = self else {
+            return Ok(true);
+        };
+        if docs.is_empty() {
+            return Ok(false);
+        }
+        let mut postings = inverted.read_postings_from_terminfo(info, IndexRecordOption::Basic)?;
+        let mut doc = postings.doc();
+        let mut cursor = 0;
+        while doc != TERMINATED {
+            cancellation.check_tantivy()?;
+            cursor += docs[cursor..].partition_point(|allowed| *allowed < doc);
+            let Some(&allowed) = docs.get(cursor) else {
+                return Ok(false);
+            };
+            if doc == allowed {
+                return Ok(true);
+            }
+            doc = postings.seek(allowed);
+        }
+        Ok(false)
+    }
+}
+
 /// Every term `automata` (then each of `extra`) matches in `segments`,
 /// ranked by branch, then length — the affix letters around the typed root
 /// — then document frequency (descending). The caller selects scan parallelism; at most
@@ -349,9 +394,38 @@ where
     T: tantivy_fst::Automaton + Sync,
     T::State: Clone,
 {
+    collect_ranked_in_scope(
+        segments,
+        automata,
+        extra,
+        cap,
+        mode,
+        None,
+        &crate::lexical_cancellation::LexicalFlag::current(),
+    )
+}
+
+/// Scope filtering precedes the served-term budget. The scan cap still bounds
+/// dictionary work, including rejected terms, and still reports truncation.
+/// Frequencies here cover the participating segments; a scoped caller must
+/// restore global frequencies before applying a postings-cost budget.
+pub(crate) fn collect_ranked_in_scope<T>(
+    segments: &[Arc<InvertedIndexReader>],
+    automata: &TermAutomata,
+    extra: &[T],
+    cap: usize,
+    mode: ScanMode,
+    scope: Option<&[SegmentTermScope]>,
+    cancellation: &crate::lexical_cancellation::LexicalFlag,
+) -> tantivy::Result<(Vec<RankedTerm>, bool)>
+where
+    T: tantivy_fst::Automaton + Sync,
+    T::State: Clone,
+{
     use rayon::prelude::*;
 
-    let cancellation = crate::lexical_cancellation::LexicalFlag::current();
+    cancellation.check_tantivy()?;
+    debug_assert!(scope.is_none_or(|scope| scope.len() == segments.len()));
     let branches: usize = automata.parts.iter().map(|p| p.branch_count()).sum();
     let sources = automata.parts.len() + extra.len();
     let pairs: Vec<(usize, usize)> = (0..sources)
@@ -359,9 +433,10 @@ where
         .collect();
     let scan_pair = |&(source, segment): &(usize, usize)| {
         let inverted = &segments[segment];
+        let scope = scope.map(|scope| &scope[segment]);
         if let Some(part) = automata.parts.get(source) {
             let single = (part.branch_count() == 1).then_some(part.first_branch);
-            scan(inverted, part.as_ref(), cap, &cancellation, |term| {
+            scan(inverted, part.as_ref(), cap, scope, cancellation, |term| {
                 single.or_else(|| quote_transparent_branch(part, term))
             })
         } else {
@@ -370,7 +445,8 @@ where
                 inverted,
                 &extra[source - automata.parts.len()],
                 cap,
-                &cancellation,
+                scope,
+                cancellation,
                 |_| Some(branch),
             )
         }
@@ -419,7 +495,7 @@ where
     drop(index);
     if capped {
         drop(ranked);
-        let ranked = collect_in_branch_order(segments, automata, extra, cap, &cancellation)?;
+        let ranked = collect_in_branch_order(segments, automata, extra, cap, scope, cancellation)?;
         return Ok((sort_ranked(ranked), true));
     }
     Ok((sort_ranked(ranked), false))
@@ -433,6 +509,7 @@ fn collect_in_branch_order<T>(
     automata: &TermAutomata,
     extra: &[T],
     cap: usize,
+    scope: Option<&[SegmentTermScope]>,
     cancellation: &crate::lexical_cancellation::LexicalFlag,
 ) -> tantivy::Result<Vec<RankedTerm>>
 where
@@ -454,6 +531,7 @@ where
                 dfa.as_ref(),
                 branch,
                 cap,
+                scope,
                 cancellation,
                 &mut index,
                 &mut ranked,
@@ -471,6 +549,7 @@ where
             automaton,
             branch,
             cap,
+            scope,
             cancellation,
             &mut index,
             &mut ranked,
@@ -480,11 +559,13 @@ where
     Ok(ranked)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_one_branch<A>(
     segments: &[Arc<InvertedIndexReader>],
     automaton: &A,
     branch: usize,
     cap: usize,
+    scope: Option<&[SegmentTermScope]>,
     cancellation: &crate::lexical_cancellation::LexicalFlag,
     index: &mut std::collections::HashMap<String, usize>,
     ranked: &mut Vec<RankedTerm>,
@@ -495,7 +576,11 @@ where
 {
     // Stream each segment directly into the bounded set. Unlike the fast
     // parallel union scan, the retry does not retain per-segment hit buffers.
-    for inverted in segments {
+    for (segment, inverted) in segments.iter().enumerate() {
+        let scope = scope.map(|scope| &scope[segment]);
+        if scope.is_some_and(SegmentTermScope::is_empty) {
+            continue;
+        }
         let mut stream = inverted
             .terms()
             .search(QuoteTransparent::new(automaton))
@@ -510,6 +595,11 @@ where
             let Ok(term) = std::str::from_utf8(stream.key()) else {
                 continue;
             };
+            if let Some(scope) = scope {
+                if !scope.contains_term(inverted, stream.value(), cancellation)? {
+                    continue;
+                }
+            }
             match index.get(term) {
                 Some(&i) => {
                     let entry = &mut ranked[i];
@@ -534,7 +624,7 @@ where
     Ok(())
 }
 
-fn sort_ranked(ranked: Vec<RankedTerm>) -> Vec<RankedTerm> {
+pub(crate) fn sort_ranked(ranked: Vec<RankedTerm>) -> Vec<RankedTerm> {
     let mut keyed: Vec<(usize, RankedTerm)> = ranked
         .into_iter()
         .map(|t| (t.term.chars().count(), t))
@@ -571,6 +661,7 @@ fn scan<A>(
     inverted: &InvertedIndexReader,
     automaton: &A,
     cap: usize,
+    scope: Option<&SegmentTermScope>,
     cancellation: &crate::lexical_cancellation::LexicalFlag,
     branch_of: impl Fn(&[u8]) -> Option<usize>,
 ) -> tantivy::Result<ScanHits>
@@ -579,17 +670,27 @@ where
     A::State: Clone,
 {
     let mut hits = Vec::new();
+    if scope.is_some_and(SegmentTermScope::is_empty) {
+        return Ok((hits, false));
+    }
     let mut stream = inverted
         .terms()
         .search(QuoteTransparent::new(automaton))
         .into_stream()?;
+    let mut visited = 0;
     while stream.advance() {
         cancellation.check_tantivy()?;
-        if hits.len() >= cap {
+        if visited >= cap {
             return Ok((hits, true));
         }
+        visited += 1;
         let key = stream.key();
         if let (Ok(term), Some(branch)) = (std::str::from_utf8(key), branch_of(key)) {
+            if let Some(scope) = scope {
+                if !scope.contains_term(inverted, stream.value(), cancellation)? {
+                    continue;
+                }
+            }
             hits.push((term.to_string(), branch, stream.value().doc_freq));
         }
     }
@@ -905,5 +1006,112 @@ mod tests {
         assert_eq!(ranked[0].term, "z");
         assert_eq!(ranked[0].branch, 0);
         assert!(ranked[1..].iter().all(|t| t.branch == 1));
+    }
+
+    #[test]
+    fn scoped_scan_keeps_work_cap_and_exact_branch_priority() {
+        let segments = segments_with_terms(&[&["aa", "ab", "ac", "z"]]);
+        let scope = [SegmentTermScope::Documents(vec![3])];
+        let cancellation = crate::lexical_cancellation::LexicalFlag::default();
+        for mode in [ScanMode::Parallel, ScanMode::Inline] {
+            let broad = compile_branches(&[".*".into()]).unwrap();
+            let (terms, capped) = collect_ranked_in_scope::<TermDfa>(
+                &segments,
+                &broad,
+                &[],
+                3,
+                mode,
+                Some(&scope),
+                &cancellation,
+            )
+            .unwrap();
+            assert!(terms.is_empty());
+            assert!(
+                capped,
+                "rejected terms still consume the dictionary-work cap"
+            );
+            let (terms, capped) = collect_ranked_in_scope::<TermDfa>(
+                &segments,
+                &broad,
+                &[],
+                5,
+                mode,
+                Some(&scope),
+                &cancellation,
+            )
+            .unwrap();
+            assert_eq!(
+                terms.iter().map(|t| t.term.as_str()).collect::<Vec<_>>(),
+                ["z"]
+            );
+            assert!(!capped);
+
+            let priority = compile_branches(&["z".into(), ".*".into()]).unwrap();
+            let (terms, capped) = collect_ranked_in_scope::<TermDfa>(
+                &segments,
+                &priority,
+                &[],
+                3,
+                mode,
+                Some(&scope),
+                &cancellation,
+            )
+            .unwrap();
+            assert!(capped);
+            assert_eq!(terms.len(), 1);
+            assert_eq!(terms[0].term, "z");
+            assert_eq!(terms[0].branch, 0);
+        }
+    }
+
+    #[test]
+    fn scoped_scan_checks_cancellation_while_visiting_rejected_terms() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct CancelsOnStart<'a> {
+            inner: &'a TermDfa,
+            cancel: &'a AtomicBool,
+        }
+        impl Automaton for CancelsOnStart<'_> {
+            type State = StateID;
+            fn start(&self) -> StateID {
+                self.cancel.store(true, Ordering::Relaxed);
+                self.inner.start()
+            }
+            fn is_match(&self, state: &StateID) -> bool {
+                self.inner.is_match(state)
+            }
+            fn can_match(&self, state: &StateID) -> bool {
+                self.inner.can_match(state)
+            }
+            fn accept(&self, state: &StateID, byte: u8) -> StateID {
+                self.inner.accept(state, byte)
+            }
+        }
+
+        let segments = segments_with_terms(&[&["aa", "ab", "ac", "z"]]);
+        let scope = [SegmentTermScope::Documents(vec![3])];
+        let automata = TermAutomata { parts: Vec::new() };
+        let dfa = compile_pattern(".*").unwrap();
+        for mode in [ScanMode::Parallel, ScanMode::Inline] {
+            let cancel = Arc::new(AtomicBool::new(false));
+            let probe = CancelsOnStart {
+                inner: &dfa,
+                cancel: &cancel,
+            };
+            let result = collect_ranked_in_scope(
+                &segments,
+                &automata,
+                &[probe],
+                10,
+                mode,
+                Some(&scope),
+                &crate::lexical_cancellation::LexicalFlag::shared(&cancel),
+            );
+            assert!(
+                result.is_err(),
+                "cancellation happens inside the dictionary scan"
+            );
+        }
     }
 }

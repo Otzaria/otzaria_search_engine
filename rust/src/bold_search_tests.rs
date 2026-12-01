@@ -229,6 +229,123 @@ fn counts_facets_and_pages_filter_before_collecting() {
 }
 
 #[test]
+fn scoped_expansion_budget_and_bold_filter_keep_independent_cache_entries() {
+    const QUERY: &str = "לא נתכונו אצלי אותן הדברים שכתבת";
+    let (mut engine, _dir) = engine();
+    add_book(
+        &mut engine,
+        "selected",
+        &format!(
+            "<b>{QUERY}</b>\n<b>תתתלא נתכוונו אצלי אותן הדברים שכתבת</b>\nתתשלא נתכוונו אצלי אותן הדברים שכתבת"
+        ),
+    );
+
+    // The same 9,000 external prefixes as #5903 also occur in the bold field.
+    // A selected-book query must retain its rare form without admitting the
+    // unbold occurrence, even after either field has populated the term cache.
+    // The unbold-only prefix also requires the cache key to distinguish fields.
+    let letters: Vec<char> = "אבגדהוזחטיכלמנסעפצקרשת".chars().collect();
+    let n = letters.len();
+    let outside = (0..9_000)
+        .map(|i| {
+            format!(
+                "{}{}{}לא",
+                letters[i / (n * n)],
+                letters[(i / n) % n],
+                letters[i % n]
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    add_book(
+        &mut engine,
+        "outside",
+        &format!("<b>{outside}</b>\n<b>{QUERY}</b>"),
+    );
+
+    let page = |facets: Vec<String>, bold, limit, offset, any_order| {
+        let options = QUERY
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, word)| {
+                (
+                    format!("{word}_{i}"),
+                    HashMap::from([("קידומות".into(), true), ("כתיב מלא/חסר".into(), true)]),
+                )
+            })
+            .collect();
+        engine
+            .search_and_count_advanced(
+                QUERY.into(),
+                String::new(),
+                facets,
+                limit,
+                offset,
+                7,
+                7,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                options,
+                HashMap::new(),
+                ResultsOrder::Catalogue,
+                false,
+                false,
+                SearchScope::WordDistance,
+                SearchScope::WordDistance,
+                None,
+                None,
+                None,
+                Some(any_order),
+                None,
+                bold,
+            )
+            .unwrap()
+    };
+    let selected = || vec!["/bold/selected".to_string()];
+    for any_order in [false, true] {
+        for bold in [Some(true), None, Some(false), Some(true)] {
+            let result = page(selected(), bold, 100, 0, any_order);
+            let expected = if bold == Some(true) {
+                vec![0, 1]
+            } else {
+                vec![0, 1, 2]
+            };
+            assert_eq!(result.total_count as usize, expected.len());
+            assert_eq!(
+                result.results.iter().map(|r| r.segment).collect::<Vec<_>>(),
+                expected
+            );
+            assert!(!result.truncated);
+        }
+        for offset in 0..2 {
+            let result = page(selected(), Some(true), 1, offset, any_order);
+            assert_eq!(result.total_count, 2);
+            assert_eq!(result.results.len(), 1);
+            assert_eq!(result.results[0].segment, u64::from(offset));
+            assert!(!result.truncated);
+        }
+    }
+    let canonical = page(
+        vec!["/bold/selected".into(), "/bold/selected".into()],
+        Some(true),
+        0,
+        0,
+        false,
+    );
+    assert_eq!(canonical.total_count, 2);
+    assert!(canonical.results.is_empty());
+    assert!(!canonical.truncated);
+    let unrestricted = page(vec![], Some(true), 100, 0, false);
+    assert_eq!(unrestricted.total_count, 2);
+    assert!(
+        unrestricted.truncated,
+        "the global budget still applies to bold terms"
+    );
+}
+
+#[test]
 fn grouping_does_not_reintroduce_unbold_occurrences() {
     let (mut engine, _dir) = engine();
     add_book(&mut engine, "a", RAW);
