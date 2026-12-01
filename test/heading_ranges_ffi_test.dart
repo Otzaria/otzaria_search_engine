@@ -9,6 +9,37 @@ Future<void> main() async {
   final nativeSkip = await initNativeEngine();
   final semanticSkip = nativeSkip ?? await semanticSidecarSkipReason();
 
+  test('cancelled regex stream ignores invalid ranges', () async {
+    final root = Directory.systemTemp.createTempSync('cancelled_regex_range');
+    final engine = await SearchEngine.newInstance(path: root.path);
+    final token = UserRegexCancellationToken()..cancel();
+    try {
+      for (final pattern in [r'/מחט/', r'/מחט\s+שבת/']) {
+        final updates = await engine
+            .searchUserRegexStream(
+              raw: pattern,
+              facets: const [],
+              limit: 10,
+              offset: 0,
+              order: ResultsOrder.catalogue,
+              chunkSize: 1,
+              cancellation: token,
+              lineRanges: const [
+                BookLineRange(filePath: 'id:7', start: 3, end: 2),
+              ],
+            )
+            .toList();
+        expect(updates, isNotEmpty);
+        expect(updates.last.cancelled, isTrue);
+        expect(updates.expand((update) => update.results), isEmpty);
+      }
+    } finally {
+      token.dispose();
+      engine.dispose();
+      root.deleteSync(recursive: true);
+    }
+  }, skip: nativeSkip);
+
   for (final hybrid in [false, true]) {
     test(
       'heading range crosses FFI before counts and pages ($hybrid)',
