@@ -97,6 +97,7 @@ fn dropping_the_reader_allows_a_directory_replacement_and_reopen() {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
     assert_eq!(results.len(), 1);

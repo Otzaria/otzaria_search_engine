@@ -52,6 +52,7 @@ fn results(engine: &SearchEngine, order: ResultsOrder) -> Vec<SearchResult> {
             None,
             None,
             None,
+            None,
         )
         .unwrap()
         .results
@@ -134,6 +135,7 @@ fn current_schema_read_only_search_retains_note_provenance_and_highlights() {
                     ResultsOrder::Catalogue,
                     false,
                     false,
+                    None,
                     None,
                     None,
                     None,

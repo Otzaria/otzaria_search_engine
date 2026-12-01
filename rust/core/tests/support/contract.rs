@@ -55,6 +55,7 @@ pub fn contract(engine: &SearchEngine) -> Value {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap(),
         ));
@@ -69,6 +70,7 @@ pub fn contract(engine: &SearchEngine) -> Value {
                     order(ordering),
                     false,
                     false,
+                    None,
                     None,
                     None,
                     None,
@@ -90,6 +92,7 @@ pub fn contract(engine: &SearchEngine) -> Value {
                     None,
                     None,
                     None,
+                    None,
                 )
                 .unwrap(),
         ));
@@ -105,6 +108,7 @@ pub fn contract(engine: &SearchEngine) -> Value {
                     false,
                     false,
                     Some(ResultGrouping::IdenticalText),
+                    None,
                     None,
                     None,
                 )
@@ -125,6 +129,7 @@ pub fn contract(engine: &SearchEngine) -> Value {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap(),
     ));
@@ -142,6 +147,7 @@ pub fn contract(engine: &SearchEngine) -> Value {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap(),
     ));
@@ -156,6 +162,7 @@ pub fn contract(engine: &SearchEngine) -> Value {
                 ResultsOrder::Catalogue,
                 true,
                 false,
+                None,
                 None,
                 None,
                 None,
@@ -184,6 +191,7 @@ pub fn contract(engine: &SearchEngine) -> Value {
                 false,
                 SearchScope::SameParagraph,
                 SearchScope::SameParagraph,
+                None,
                 None,
                 None,
                 None,
