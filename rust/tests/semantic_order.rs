@@ -191,6 +191,16 @@ fn changing_the_order_cannot_continue_a_relevance_page() {
 }
 
 #[test]
+fn returning_to_a_previous_sidecar_order_also_restarts() {
+    let (engine, _root) = fixture(true);
+    ordered(&engine, 0, ResultsOrder::Generation, "return-order");
+    assert!(ordered(&engine, 3, ResultsOrder::Catalogue, "return-order").session_restarted);
+    let back = ordered(&engine, 3, ResultsOrder::Generation, "return-order");
+    assert!(back.session_restarted);
+    assert_eq!(ids(&back), expected()[..3]);
+}
+
+#[test]
 fn lexical_fallback_uses_the_same_generation_order_before_paging() {
     let (engine, _root) = fixture(false);
     let first = ordered(&engine, 0, ResultsOrder::Generation, "fallback");
@@ -203,6 +213,127 @@ fn lexical_fallback_uses_the_same_generation_order_before_paging() {
         ids(&ordered(&engine, 3, ResultsOrder::Generation, "fallback")),
         expected()[3..6]
     );
+}
+
+#[test]
+fn fallback_restarts_for_order_changes_even_when_returning_to_an_old_order() {
+    let (engine, _root) = fixture(false);
+    let first = ordered(&engine, 0, ResultsOrder::Generation, "fallback-switch");
+    assert_eq!(ids(&first), expected()[..3]);
+    let second = ordered(&engine, 3, ResultsOrder::Generation, "fallback-switch");
+    assert!(!second.session_restarted);
+    assert_eq!(ids(&second), expected()[3..6]);
+    let changed = ordered(&engine, 3, ResultsOrder::Catalogue, "fallback-switch");
+    assert!(changed.session_restarted);
+    assert_eq!(
+        ids(&changed),
+        [(1u64 << 32) | 1, (1u64 << 32) | 2, (2u64 << 32) | 1]
+    );
+    let back = ordered(&engine, 3, ResultsOrder::Generation, "fallback-switch");
+    assert!(back.session_restarted);
+    assert_eq!(ids(&back), expected()[..3]);
+}
+
+#[test]
+fn fallback_restarts_when_the_book_order_or_index_changes() {
+    let (mut engine, _root) = fixture(false);
+    ordered(&engine, 0, ResultsOrder::Generation, "fallback-update");
+    engine
+        .set_book_order(
+            orders()
+                .into_iter()
+                .map(|mut book| {
+                    book.generation_order = book.catalogue_order;
+                    book
+                })
+                .collect(),
+        )
+        .unwrap();
+    let changed = ordered(&engine, 3, ResultsOrder::Generation, "fallback-update");
+    assert!(changed.session_restarted);
+    assert_eq!(
+        ids(&changed),
+        [(1u64 << 32) | 1, (1u64 << 32) | 2, (2u64 << 32) | 1]
+    );
+    engine
+        .add_document(
+            2,
+            "ספר 0",
+            "סימן 3",
+            "/ספרים",
+            QUERY,
+            2,
+            false,
+            &book_path(0),
+            Some(0),
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    assert!(ordered(&engine, 3, ResultsOrder::Generation, "fallback-update").session_restarted);
+}
+
+#[test]
+fn changing_backend_restarts_both_directions() {
+    let (mut engine, root) = fixture(true);
+    assert!(ordered(&engine, 0, ResultsOrder::Generation, "backend").semantic_available);
+    engine.disable_semantic();
+    let fallback = ordered(&engine, 3, ResultsOrder::Generation, "backend");
+    assert!(!fallback.semantic_available);
+    assert!(fallback.session_restarted);
+    assert_eq!(ids(&fallback), expected()[..3]);
+    semantic_mock::configure(&mut engine, &root);
+    let semantic = ordered(&engine, 3, ResultsOrder::Generation, "backend");
+    assert!(semantic.timings.is_some());
+    assert!(semantic.session_restarted);
+}
+
+#[test]
+fn cancelled_order_change_does_not_replace_the_fallback_session() {
+    let (engine, _root) = fixture(false);
+    ordered(&engine, 0, ResultsOrder::Generation, "cancel-change");
+    let token = SemanticCancellationToken::new();
+    token.cancel();
+    let error = engine
+        .search_semantic_ordered(
+            QUERY.to_owned(),
+            Vec::new(),
+            3,
+            3,
+            SemanticLexicalMode::Exact,
+            0,
+            SemanticRetrievalMode::Hybrid,
+            None,
+            false,
+            false,
+            None,
+            None,
+            Some("cancel-change".to_owned()),
+            Some(ResultsOrder::Catalogue),
+            &token,
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, SemanticErrorKind::Cancelled);
+    let next = ordered(&engine, 3, ResultsOrder::Generation, "cancel-change");
+    assert!(!next.session_restarted);
+    assert_eq!(ids(&next), expected()[3..6]);
+}
+
+#[test]
+fn concurrent_pages_for_one_fallback_list_remain_consistent() {
+    let (engine, _root) = fixture(false);
+    ordered(&engine, 0, ResultsOrder::Generation, "concurrent");
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| ordered(&engine, 3, ResultsOrder::Generation, "concurrent"));
+        let b = scope.spawn(|| ordered(&engine, 6, ResultsOrder::Generation, "concurrent"));
+        let a = a.join().unwrap();
+        let b = b.join().unwrap();
+        assert!(!a.session_restarted);
+        assert!(!b.session_restarted);
+        assert_eq!(ids(&a), expected()[3..6]);
+        assert_eq!(ids(&b), expected()[6..9]);
+    });
 }
 
 #[test]
@@ -354,6 +485,55 @@ fn grouped_representatives_and_their_members_remain_paired() {
             .map(|id| id >> 32)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn oversized_next_window_is_not_truncated_if_the_capped_scan_exhausts_results() {
+    let root = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(root.path().to_str().unwrap());
+    // The first window is 6001; the next requests 12002 but is capped at 10000.
+    // All 7500 lexical results fit in that final scan.
+    for line in 0..7500 {
+        engine
+            .add_document(
+                line,
+                "ספר",
+                "סימן",
+                "/ספרים",
+                QUERY,
+                u64::from(line),
+                false,
+                "/large.txt",
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    engine.commit().unwrap();
+    semantic_mock::configure(&mut engine, &root);
+    let page = engine
+        .search_semantic_ordered(
+            QUERY.to_owned(),
+            Vec::new(),
+            3000,
+            0,
+            SemanticLexicalMode::Exact,
+            0,
+            SemanticRetrievalMode::LexicalOnly,
+            None,
+            false,
+            false,
+            None,
+            None,
+            Some("exhausted-below-cap".to_owned()),
+            Some(ResultsOrder::Generation),
+            &SemanticCancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(page.lexical_total_count, 7500);
+    assert_eq!(page.results.len(), 3000);
+    assert!(!page.candidate_window_truncated);
+    assert!(page.has_more);
 }
 
 #[test]
