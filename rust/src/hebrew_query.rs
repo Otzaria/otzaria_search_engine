@@ -3118,12 +3118,11 @@ pub(crate) fn word_flags_at(
 /// Resolves the allowed intermediate-word count for every adjacent word pair
 /// (index `i` → the gap between words `i` and `i+1`).
 ///
-/// When `custom_spacing` is empty, every gap gets the global `distance`.
-/// Otherwise the per-pair value (keyed `"i-(i+1)"`) wins; a missing or
-/// unparseable entry falls back to the maximum custom value, and negatives
-/// clamp to zero. This mirrors `display_highlight::spacing_for_gaps` (the
-/// historical Dart `_highlightSeparatorForIndex`) exactly, so the search
-/// admits precisely the occurrences an opened book would highlight.
+/// Each per-pair value (keyed `"i-(i+1)"`) overrides the global `distance`
+/// only for that pair. A missing or unparseable entry keeps `distance`, and
+/// negative overrides clamp to zero. `display_highlight::spacing_for_gaps`
+/// delegates here, so the search admits precisely the occurrences an opened
+/// book would highlight.
 pub(crate) fn resolve_gaps(
     custom_spacing: &HashMap<String, String>,
     distance: u32,
@@ -3140,15 +3139,10 @@ pub(crate) fn resolve_gaps(
             .ok()
             .map(|n| n.clamp(0, u32::MAX as i64) as u32)
     };
-    let max_custom = custom_spacing.values().filter_map(parse).max().unwrap_or(0);
-
     (0..gaps)
         .map(|i| {
             let key = format!("{}-{}", i, i + 1);
-            custom_spacing
-                .get(&key)
-                .and_then(parse)
-                .unwrap_or(max_custom)
+            custom_spacing.get(&key).and_then(parse).unwrap_or(distance)
         })
         .collect()
 }
@@ -3178,8 +3172,8 @@ pub(crate) fn resolve_proximity(
 /// # Parameters
 ///
 /// - `query` — raw user query string (may contain nikud, mixed case, etc.)
-/// - `distance` — default per-pair intermediate-word allowance when
-///   `custom_spacing` is empty
+/// - `distance` — default per-pair intermediate-word allowance for pairs
+///   without a valid `custom_spacing` override
 /// - `custom_spacing` — per-pair overrides keyed `"i-(i+1)"` → spacing value
 /// - `alternative_words` — extra synonyms per word position (0-indexed)
 /// - `search_options` — per-word option checkboxes from the UI, keyed
@@ -5534,13 +5528,36 @@ mod tests {
     }
 
     #[test]
-    fn missing_custom_spacing_entry_gets_max_custom_value() {
-        // Mirrors display_highlight::spacing_for_gaps: a pair with no entry
-        // falls back to the widest custom value, not to `distance` or zero.
+    fn issue_6102_missing_custom_spacing_entry_uses_global_distance() {
         let mut raw = HashMap::new();
         raw.insert("1-2".to_string(), "5".to_string());
         let gaps = resolve_gaps(&raw, 3, 3);
-        assert_eq!(gaps, vec![5, 5]);
+        assert_eq!(gaps, vec![3, 5]);
+    }
+
+    #[test]
+    fn issue_6102_narrow_custom_gap_does_not_shrink_other_pairs() {
+        let raw = HashMap::from([("1-2".to_string(), "1".to_string())]);
+        assert_eq!(resolve_gaps(&raw, 7, 4), vec![7, 1, 7]);
+    }
+
+    #[test]
+    fn issue_6102_invalid_and_unrelated_entries_leave_global_gaps() {
+        let raw = HashMap::from([
+            ("0-1".to_string(), "invalid".to_string()),
+            ("2-3".to_string(), "5".to_string()),
+            ("99-100".to_string(), "40".to_string()),
+        ]);
+        assert_eq!(resolve_gaps(&raw, 3, 4), vec![3, 3, 5]);
+    }
+
+    #[test]
+    fn issue_6102_zero_and_negative_overrides_still_mean_adjacent() {
+        let raw = HashMap::from([
+            ("0-1".to_string(), "0".to_string()),
+            ("1-2".to_string(), "-7".to_string()),
+        ]);
+        assert_eq!(resolve_gaps(&raw, 4, 4), vec![0, 0, 4]);
     }
 
     #[test]

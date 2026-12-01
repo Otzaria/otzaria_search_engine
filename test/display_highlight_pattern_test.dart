@@ -156,10 +156,20 @@ Future<void> main() async {
       expect(regex.hasMatch('היה זה כל דבר נוסף היום טוב'), isFalse);
     });
 
-    test('ערך מרווח יחיד חל כברירת מחדל על כל הפערים', () {
+    test('מרווח מותאם מורחב משנה רק את הפער שנבחר', () {
       final hl = _pattern('אמר שמעון לקיש', spacing: {'0-1': '1'});
       final regex = _PreparedPattern(hl);
-      expect(regex.hasMatch('אמר רבי שמעון בן לקיש'), isTrue);
+      expect(regex.hasMatch('אמר רבי שמעון לקיש'), isTrue);
+      expect(regex.hasMatch('אמר רבי שמעון בן לקיש'), isFalse);
+      expect(regex.hasMatch('אמר רבי אחר שמעון לקיש'), isFalse);
+    });
+
+    test('מרווח מותאם מצומצם משאיר את המרחק הכללי בפערים האחרים', () {
+      final hl = _pattern('אמר שמעון לקיש', distance: 2, spacing: {'0-1': '0'});
+      final regex = _PreparedPattern(hl);
+      expect(regex.hasMatch('אמר שמעון בן רבי לקיש'), isTrue);
+      expect(regex.hasMatch('אמר רבי שמעון לקיש'), isFalse);
+      expect(regex.hasMatch('אמר שמעון בן רבי אחר לקיש'), isFalse);
     });
 
     test('searchDistance גלובלי מתנהג כמו מרווח מותאם', () {

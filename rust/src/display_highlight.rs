@@ -203,9 +203,8 @@ const MAX_DISPLAY_PATTERN_CHARS: usize = 12_000;
 // ── Spacing resolution ─────────────────────────────────────────────────────
 
 /// Resolves the allowed intermediate-word count for the gap after word `i` —
-/// the shared [`hebrew_query::resolve_gaps`] (mirroring the historical Dart
-/// `_highlightSeparatorForIndex`), so the book highlight and the engine's
-/// per-pair phrase verification agree gap-by-gap.
+/// the shared [`hebrew_query::resolve_gaps`], so the book highlight and the
+/// engine's per-pair phrase verification agree gap-by-gap.
 fn spacing_for_gaps(
     custom_spacing: &HashMap<String, String>,
     distance: u32,
@@ -413,7 +412,7 @@ fn matcher_branches(
 ///
 /// - `query` — the raw query string as typed (nikud and punctuation allowed).
 /// - `distance` — default intermediate-word allowance between adjacent words
-///   when `custom_spacing` is empty.
+///   without a valid `custom_spacing` override.
 /// - `custom_spacing` — per-pair overrides keyed `"i-(i+1)"` → word count.
 /// - `alternative_words` — synonyms per word position (0-indexed).
 /// - `search_options` — per-word option checkboxes, keyed `"{word}_{index}"`,
@@ -1336,7 +1335,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_spacing_key_falls_back_to_max_custom_value() {
+    fn issue_6102_missing_spacing_key_uses_global_distance() {
         let spacing = HashMap::from([("1-2".to_string(), "4".to_string())]);
         let hl = build_display_highlight(
             "אחד שנים שלוש",
@@ -1347,13 +1346,30 @@ mod tests {
             false,
         )
         .unwrap();
-        // Gap 0-1 has no key → falls back to the max custom value (4).
         assert_eq!(
-            hl.matcher
-                .find_matches("אחד א ב ג ד שנים ה ו ז ח שלוש", &[])
-                .len(),
+            hl.matcher.find_matches("אחד שנים ה ו ז ח שלוש", &[]).len(),
             1
         );
+        assert!(hl
+            .matcher
+            .find_matches("אחד א שנים ה ו ז ח שלוש", &[])
+            .is_empty());
+    }
+
+    #[test]
+    fn issue_6102_wider_global_distance_is_preserved_in_display() {
+        let spacing = HashMap::from([("1-2".to_string(), "0".to_string())]);
+        let hl = build_display_highlight(
+            "אחד שנים שלוש",
+            3,
+            &spacing,
+            &HashMap::new(),
+            &HashMap::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(hl.matcher.find_matches("אחד א ב ג שנים שלוש", &[]).len(), 1);
+        assert!(hl.matcher.find_matches("אחד שנים א שלוש", &[]).is_empty());
     }
 
     #[test]
