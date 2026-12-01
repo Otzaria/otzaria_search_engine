@@ -51,6 +51,7 @@ fn exact_ordered(e: &SearchEngine, query: &str, order: ResultsOrder) -> Vec<Sear
         false,
         None,
         None,
+        None,
     )
     .unwrap()
 }
@@ -90,6 +91,7 @@ fn advanced_with(
         None,
         None,
         None,
+        None,
     )
     .unwrap()
 }
@@ -111,6 +113,7 @@ fn count_advanced(e: &SearchEngine, query: &str, distance: u32) -> u32 {
         false,
         SearchScope::WordDistance,
         SearchScope::WordDistance,
+        None,
         None,
         None,
         None,
@@ -194,8 +197,15 @@ fn a_phrase_continues_onto_the_next_line() {
     assert!(text.find("ויאמר").unwrap() > text.find("<br>").unwrap());
     assert!(text.find("ובין").unwrap() < text.find("<br>").unwrap());
     assert_eq!(
-        e.count_exact("ובין המים ויאמר אלהים".into(), vec![], false, false, None)
-            .unwrap(),
+        e.count_exact(
+            "ובין המים ויאמר אלהים".into(),
+            vec![],
+            false,
+            false,
+            None,
+            None,
+        )
+        .unwrap(),
         1
     );
 }
@@ -302,12 +312,12 @@ fn a_hit_in_line_and_across_the_break_counts_once() {
     // Line 0 holds the phrase in line and across the break; it is one hit, shown in line.
     assert_eq!(hits(&results), [(0, false)]);
     assert_eq!(
-        e.count_exact("אמר רבי".into(), vec![], false, false, None)
+        e.count_exact("אמר רבי".into(), vec![], false, false, None, None,)
             .unwrap(),
         1
     );
     let by_book = e
-        .count_by_book_exact("אמר רבי".into(), vec![], false, false, None)
+        .count_by_book_exact("אמר רבי".into(), vec![], false, false, None, None)
         .unwrap();
     assert_eq!(by_book.values().sum::<u32>(), 1);
     let page = e
@@ -319,6 +329,7 @@ fn a_hit_in_line_and_across_the_break_counts_once() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
             None,
             None,
         )
@@ -334,6 +345,7 @@ fn a_hit_in_line_and_across_the_break_counts_once() {
             false,
             false,
             Some(ResultGrouping::SameSection),
+            None,
             None,
         )
         .unwrap();
@@ -400,6 +412,7 @@ fn any_order_stays_within_one_line() {
             None,
             Some(true),
             None,
+            None,
         )
         .unwrap()
     };
@@ -450,6 +463,7 @@ fn vocalized_searches_stay_inside_their_line() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
             None,
             None,
         )
@@ -587,7 +601,8 @@ fn either_paired_reading_can_end_a_cross_line_phrase_part() {
             assert!(results[0].text.contains("היצא"), "{}", results[0].text);
             assert!(results[0].text.contains("אתך"), "{}", results[0].text);
             assert_eq!(
-                e.count_exact(query, vec![], false, false, None).unwrap(),
+                e.count_exact(query, vec![], false, false, None, None,)
+                    .unwrap(),
                 1,
                 "{left}"
             );
@@ -611,7 +626,11 @@ fn either_paired_reading_can_start_a_cross_line_phrase_part() {
             assert_eq!(hits(&results), [(0, true)], "{right}: {query}");
             assert!(results[0].text.contains("הוצא"), "{}", results[0].text);
             assert!(results[0].text.contains("היצא"), "{}", results[0].text);
-            assert_eq!(e.count_exact(query, vec![], false, false, None).unwrap(), 1);
+            assert_eq!(
+                e.count_exact(query, vec![], false, false, None, None,)
+                    .unwrap(),
+                1
+            );
         }
         assert!(exact(&e, "החיה הוצא היצא").is_empty(), "{right}");
     }
@@ -816,6 +835,7 @@ fn real_library_cross_line_cost() {
                     false,
                     None,
                     None,
+                    None,
                 )
                 .unwrap()
                 .results
@@ -840,6 +860,7 @@ fn real_library_cross_line_cost() {
                     false,
                     SearchScope::WordDistance,
                     SearchScope::WordDistance,
+                    None,
                     None,
                     None,
                     None,

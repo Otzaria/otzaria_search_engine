@@ -359,6 +359,12 @@ impl DocumentSpool {
                     self.file.write_all(&[3, u8::from(value)])?;
                     bytes += 1;
                 }
+                Some(ReferenceValueLeaf::PreTokStr(value)) => {
+                    // טוקנים מסוננים חייבים לשמור מיקומים גם כשספר גדול נכתב
+                    // לסליל זמני; טוקניזציה מחדש של הטקסט תאבד את היקף העיצוב.
+                    self.file.write_all(&[4])?;
+                    bytes += write_string(&mut self.file, &serde_json::to_string(&value)?)?;
+                }
                 other => anyhow::bail!("unsupported prepared text-book field: {other:?}"),
             }
         }
@@ -396,6 +402,10 @@ impl DocumentSpool {
                         reader.read_exact(&mut tag)?;
                         document.add_bool(field, tag[0] != 0);
                     }
+                    4 => document.add_pre_tokenized_text(
+                        field,
+                        serde_json::from_str(&read_string(&mut reader)?)?,
+                    ),
                     tag => anyhow::bail!("invalid prepared text-book field tag {tag}"),
                 }
             }

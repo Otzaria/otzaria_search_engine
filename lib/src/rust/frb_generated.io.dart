@@ -436,6 +436,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LibraryBookResult> dco_decode_list_library_book_result(dynamic raw);
 
   @protected
+  List<List<HighlightRange>> dco_decode_list_list_highlight_range(dynamic raw);
+
+  @protected
   List<MergedSibling> dco_decode_list_merged_sibling(dynamic raw);
 
   @protected
@@ -616,6 +619,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  List<HighlightRange>? dco_decode_opt_list_highlight_range(dynamic raw);
 
   @protected
   Float32List? dco_decode_opt_list_prim_f_32_strict(dynamic raw);
@@ -1297,6 +1303,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<List<HighlightRange>> sse_decode_list_list_highlight_range(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MergedSibling> sse_decode_list_merged_sibling(
     SseDeserializer deserializer,
   );
@@ -1531,6 +1542,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<HighlightRange>? sse_decode_opt_list_highlight_range(
+    SseDeserializer deserializer,
+  );
 
   @protected
   Float32List? sse_decode_opt_list_prim_f_32_strict(
@@ -2397,6 +2413,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_list_highlight_range(
+    List<List<HighlightRange>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_merged_sibling(
     List<MergedSibling> self,
     SseSerializer serializer,
@@ -2679,6 +2701,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_highlight_range(
+    List<HighlightRange>? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_prim_f_32_strict(

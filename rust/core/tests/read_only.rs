@@ -35,7 +35,7 @@ fn fixture() -> (TempDir, SearchEngine) {
     let metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.path().join("otzaria_index_meta.json")).unwrap())
             .unwrap();
-    assert_eq!(metadata["schema_version"], 11);
+    assert_eq!(metadata["schema_version"], 12);
     (dir, writer)
 }
 
@@ -49,6 +49,7 @@ fn results(engine: &SearchEngine, order: ResultsOrder) -> Vec<SearchResult> {
             order,
             false,
             false,
+            None,
             None,
             None,
         )
@@ -106,7 +107,7 @@ fn opening_preserves_ids_order_snippets_and_every_index_file() {
 }
 
 #[test]
-fn schema_11_read_only_search_retains_note_provenance_and_highlights() {
+fn current_schema_read_only_search_retains_note_provenance_and_highlights() {
     let (dir, mut writer) = fixture();
     writer
         .add_text_book(
@@ -133,6 +134,7 @@ fn schema_11_read_only_search_retains_note_provenance_and_highlights() {
                     ResultsOrder::Catalogue,
                     false,
                     false,
+                    None,
                     None,
                     None,
                 )
@@ -436,9 +438,9 @@ fn missing_or_incompatible_indexes_are_refused_without_creation_or_upgrade() {
     let original = fs::read(&metadata).unwrap();
     let mut value: serde_json::Value = serde_json::from_slice(&original).unwrap();
     // Do not make a legacy/future index writable or silently rebuild it. Claiming
-    // schema 10 over this schema-11 fixture must also fail the stored-schema
-    // comparison; an actual independent schema-10 index is covered separately.
-    for version in [7, 8, 9, 10, 12] {
+    // schemas 10/11 over this schema-12 fixture must also fail the stored-schema
+    // comparison; actual independent schema-10/11 indexes are covered separately.
+    for version in [7, 8, 9, 10, 11, 13] {
         value["schema_version"] = version.into();
         fs::write(&metadata, serde_json::to_vec(&value).unwrap()).unwrap();
         let before = files(dir.path());
