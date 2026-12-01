@@ -47,6 +47,7 @@ fn issue_6102_custom_gap_preserves_search_and_highlight_for_other_pairs() {
                 None,
                 None,
                 None,
+                None,
             )
             .unwrap();
         let paths: Vec<_> = hits.iter().map(|hit| hit.file_path.as_str()).collect();
@@ -63,6 +64,7 @@ fn issue_6102_custom_gap_preserves_search_and_highlight_for_other_pairs() {
                 spacing,
                 HashMap::new(),
                 HashMap::new(),
+                None,
                 None,
                 None,
             )
