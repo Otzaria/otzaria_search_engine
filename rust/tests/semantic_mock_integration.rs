@@ -265,7 +265,7 @@ fn semantic_only_hydrates_a_real_tantivy_document() {
 }
 
 #[test]
-fn an_oversized_page_reports_the_candidate_window_cap() {
+fn an_oversized_page_does_not_report_a_cap_when_candidates_are_exhausted() {
     let lines = one_line_corpus();
     let (engine, _root) = fixture(&lines);
 
@@ -280,13 +280,9 @@ fn an_oversized_page_reports_the_candidate_window_cap() {
         None,
     );
 
-    assert!(capped.candidate_window_truncated);
+    assert!(!capped.candidate_window_truncated);
     assert!(!capped.truncated);
-    assert!(capped
-        .fallback_reason
-        .as_deref()
-        .is_some_and(|reason| reason.contains("candidate window capped")));
-    // A note about a search that did run, not a fallback: it has no kind.
+    assert!(capped.fallback_reason.is_none());
     assert!(capped.semantic_available);
     assert_eq!(capped.fallback_kind, None);
 }
