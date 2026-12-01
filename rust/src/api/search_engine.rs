@@ -12949,11 +12949,10 @@ impl SearchEngine {
         cancel_request_id: Option<u32>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             let (query, _) =
                 self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
@@ -12985,11 +12984,10 @@ impl SearchEngine {
         cancel_request_id: Option<u32>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             let (query, truncated) =
                 self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
@@ -13737,11 +13735,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
             if limit == 0 {
                 return Ok(Vec::new());
@@ -13796,11 +13793,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
             let (q, _) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
@@ -13832,11 +13828,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
             let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
@@ -14155,11 +14150,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
@@ -14203,11 +14197,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
@@ -14306,12 +14299,12 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
         let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
@@ -14358,12 +14351,12 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
         let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
@@ -14453,11 +14446,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
@@ -14545,11 +14537,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
@@ -14642,11 +14633,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
@@ -14744,11 +14734,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
@@ -14891,12 +14880,12 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
         let (q, _, _, truncated, _) = self.build_advanced_query(
@@ -15012,12 +15001,12 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
         let (q, _, _, truncated, _) = self.build_advanced_query(
@@ -15190,11 +15179,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
             if voc.any() {
@@ -15262,11 +15250,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
             if voc.any() {
@@ -15337,11 +15324,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
@@ -15422,11 +15408,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
             let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
             self.search_text_field(&voc)?;
@@ -15557,12 +15542,12 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
         let (q, truncated) =
@@ -15613,12 +15598,12 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
         let (q, truncated) =
@@ -22002,6 +21987,22 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        if cancellation.is_cancelled() {
+            let mut emit = |update: UserRegexStreamUpdate| sink.add(update).is_ok();
+            let result = self.user_regex_stream_into(
+                &raw,
+                &facets,
+                limit,
+                offset,
+                &order,
+                chunk_size,
+                &cancellation.flag,
+                &mut emit,
+                bold_only.unwrap_or(false),
+                &Arc::default(),
+            );
+            return Self::surface_stream_error(&sink, result);
+        }
         let ranges =
             crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
 
@@ -22069,6 +22070,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
+        if cancellation.is_cancelled() {
+            Self::user_regex(&raw)?;
+            anyhow::bail!(crate::user_regex::CANCELLED);
+        }
         let ranges =
             crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
 
@@ -22112,6 +22117,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
+        if cancellation.is_cancelled() {
+            Self::user_regex(&raw)?;
+            anyhow::bail!(crate::user_regex::CANCELLED);
+        }
         let ranges =
             crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
 
@@ -22158,6 +22167,10 @@ impl SearchEngine {
         bold_only: Option<bool>,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
+        if cancellation.is_cancelled() {
+            Self::user_regex(&raw)?;
+            anyhow::bail!(crate::user_regex::CANCELLED);
+        }
         let ranges =
             crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
 

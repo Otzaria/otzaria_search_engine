@@ -138,6 +138,99 @@ fn semantic_entry_points_cancel_before_invalid_ranges_are_normalized() {
     );
 }
 
+#[test]
+fn lexical_requests_cancel_before_invalid_ranges_are_normalized() {
+    let (engine, _dir) = engine(&[("id:7", "/א", "מחט".into())]);
+    let id = 7234;
+    engine.cancel_lexical_search(id);
+    let invalid = || Some(vec![range("id:7", 3, Some(2))]);
+    let exact = engine
+        .search_exact(
+            "מחט".into(),
+            vec![],
+            10,
+            0,
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            None,
+            Some(id),
+            None,
+            invalid(),
+        )
+        .err()
+        .expect("cancelled search");
+    assert!(exact
+        .downcast_ref::<crate::lexical_cancellation::LexicalSearchCancelled>()
+        .is_some());
+    let fuzzy = engine
+        .search_fuzzy(
+            "מחט".into(),
+            vec![],
+            10,
+            0,
+            1,
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            None,
+            Some(id),
+            None,
+            invalid(),
+        )
+        .err()
+        .expect("cancelled search");
+    assert!(fuzzy
+        .downcast_ref::<crate::lexical_cancellation::LexicalSearchCancelled>()
+        .is_some());
+    let count = engine
+        .count_exact_with_status(
+            "מחט".into(),
+            vec![],
+            false,
+            false,
+            Some(id),
+            None,
+            invalid(),
+        )
+        .err()
+        .unwrap();
+    assert!(count
+        .downcast_ref::<crate::lexical_cancellation::LexicalSearchCancelled>()
+        .is_some());
+}
+
+#[test]
+fn user_regex_counts_cancel_before_invalid_ranges_are_normalized() {
+    let (engine, _dir) = engine(&[("id:7", "/א", "מחט".into())]);
+    let token = UserRegexCancellationToken::new();
+    token.cancel();
+    let bad = || Some(vec![range("id:7", 3, Some(2))]);
+    for error in [
+        engine
+            .count_user_regex("/מחט/".into(), vec![], &token, None, bad())
+            .err()
+            .unwrap(),
+        engine
+            .count_by_book_user_regex("/מחט/".into(), vec![], &token, None, bad())
+            .err()
+            .unwrap(),
+        engine
+            .get_facet_counts_user_regex("/מחט/".into(), vec![], "/".into(), &token, None, bad())
+            .err()
+            .unwrap(),
+    ] {
+        assert!(error.to_string().contains(crate::user_regex::CANCELLED));
+    }
+    let invalid_regex = engine
+        .count_user_regex("/[/".into(), vec![], &token, None, bad())
+        .err()
+        .unwrap();
+    assert!(!invalid_regex
+        .to_string()
+        .contains(crate::user_regex::CANCELLED));
+}
+
 fn exact(
     engine: &SearchEngine,
     query: &str,
