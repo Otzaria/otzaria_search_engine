@@ -188,13 +188,29 @@ fn counts_facets_and_pages_filter_before_collecting() {
     assert!(count_only.results.is_empty());
     assert_eq!(
         engine
-            .count_exact("אור עולם".into(), vec![], false, false, None, Some(true), None)
+            .count_exact(
+                "אור עולם".into(),
+                vec![],
+                false,
+                false,
+                None,
+                Some(true),
+                None
+            )
             .unwrap(),
         6
     );
     assert_eq!(
         engine
-            .count_by_book_exact("אור עולם".into(), vec![], false, false, None, Some(true), None)
+            .count_by_book_exact(
+                "אור עולם".into(),
+                vec![],
+                false,
+                false,
+                None,
+                Some(true),
+                None
+            )
             .unwrap(),
         HashMap::from([("a".into(), 5), ("b".into(), 1)])
     );
@@ -420,7 +436,16 @@ fn advanced_negative_and_fuzzy_queries_share_the_same_source_scope() {
     assert_eq!(fuzzy.total_count, 7);
     assert_eq!(
         engine
-            .count_fuzzy("אור עולם".into(), vec![], 0, false, false, None, Some(true), None)
+            .count_fuzzy(
+                "אור עולם".into(),
+                vec![],
+                0,
+                false,
+                false,
+                None,
+                Some(true),
+                None
+            )
             .unwrap(),
         7
     );

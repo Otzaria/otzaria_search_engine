@@ -5461,6 +5461,7 @@ struct TermCacheKey {
     /// Sorted, distinct facet paths. Scope changes the candidate vocabulary;
     /// it must not reuse either an unrestricted or another book's term set.
     facets: Vec<String>,
+    ranges: Arc<crate::line_ranges::LineRanges>,
     include_next_line: bool,
     max_expansions: u32,
     /// The postings-cost ceiling the terms were collected under (differs
@@ -5475,6 +5476,7 @@ struct TermCacheKey {
 struct TermExpansionScope {
     searcher: Searcher,
     facets: Vec<String>,
+    ranges: Arc<crate::line_ranges::LineRanges>,
     filter: Option<Box<dyn Query>>,
     documents: once_cell::sync::OnceCell<Vec<term_automaton::SegmentTermScope>>,
     include_next_line: bool,
@@ -5489,6 +5491,7 @@ impl TermExpansionScope {
         Self {
             searcher,
             facets,
+            ranges: Arc::default(),
             filter: filter.map(|query| query.box_clone()),
             documents: once_cell::sync::OnceCell::new(),
             include_next_line: false,
@@ -5498,10 +5501,16 @@ impl TermExpansionScope {
         }
     }
 
+    fn with_ranges(mut self, ranges: &Arc<crate::line_ranges::LineRanges>) -> Self {
+        self.ranges = Arc::clone(ranges);
+        self
+    }
+
     fn including_next_line(&self) -> Self {
         Self {
             searcher: self.searcher.clone(),
             facets: self.facets.clone(),
+            ranges: Arc::clone(&self.ranges),
             filter: self.filter.as_ref().map(|filter| filter.box_clone()),
             documents: once_cell::sync::OnceCell::new(),
             include_next_line: true,
@@ -5523,7 +5532,8 @@ impl TermExpansionScope {
             // Keep unrestricted collection behavior, including deleted-only
             // vocabulary, in this equivalent all-books case. Dimension filters
             // are ANDed with the category root and must still collect live ids.
-            if self.facets.iter().any(|facet| facet == "/")
+            if self.ranges.is_empty()
+                && self.facets.iter().any(|facet| facet == "/")
                 && !self.facets.iter().any(|facet| {
                     let root = facet
                         .trim_start_matches('/')
@@ -5621,11 +5631,19 @@ impl TermExpansionScope {
                     for (reader, scope) in self.searcher.segment_readers().iter().zip(&mut scopes) {
                         if let term_automaton::SegmentTermScope::Documents(docs) = scope {
                             self.cancellation.check()?;
-                            docs.extend(crate::id_lookup::docs_with_ids_cancellable(
+                            let range_columns = (!self.ranges.is_empty())
+                                .then(|| self.ranges.columns(reader))
+                                .transpose()?;
+                            let successors = crate::id_lookup::docs_with_ids_cancellable(
                                 reader,
                                 &successors,
                                 &self.cancellation,
-                            )?);
+                            )?;
+                            docs.extend(successors.into_iter().filter(|&doc| {
+                                range_columns
+                                    .as_ref()
+                                    .is_none_or(|ranges| ranges.contains(doc))
+                            }));
                             docs.sort_unstable();
                             docs.dedup();
                         }
@@ -5636,6 +5654,9 @@ impl TermExpansionScope {
                     for (reader, scope) in self.searcher.segment_readers().iter().zip(&mut scopes) {
                         if let term_automaton::SegmentTermScope::Documents(docs) = scope {
                             let ids = reader.fast_fields().u64("id")?;
+                            let range_columns = (!self.ranges.is_empty())
+                                .then(|| self.ranges.columns(reader))
+                                .transpose()?;
                             let mut selected = docs.iter().copied().peekable();
                             let mut combined = Vec::with_capacity(docs.len());
                             for doc in 0..reader.max_doc() {
@@ -5646,6 +5667,9 @@ impl TermExpansionScope {
                                 }
                                 if included
                                     || (!reader.is_deleted(doc)
+                                        && range_columns
+                                            .as_ref()
+                                            .is_none_or(|ranges| ranges.contains(doc))
                                         && ids
                                             .first(doc)
                                             .is_some_and(|id| successors.contains(&id)))
@@ -9301,9 +9325,7 @@ impl SearchEngine {
         cancellation: &SemanticCancellationToken,
         ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
-        if cancellation.flag.is_cancelled() {
-            return Err(SemanticError::cancelled());
-        }
+        search_cancellation::look(&cancellation.flag, SearchCheckpoint::Start)?;
         let mut normalized_facets = facets.clone();
         normalized_facets.sort();
         normalized_facets.dedup();
@@ -9476,9 +9498,6 @@ impl SearchEngine {
         let _ = (votes, pagination_session_id);
         let started = Instant::now();
         let cancel = &cancellation.flag;
-        // Before anything, the sidecar's own first look included: a search cancelled before
-        // it starts costs nothing.
-        search_cancellation::look(cancel, SearchCheckpoint::Start)?;
         #[cfg(feature = "semantic-integration")]
         {
             // By the rules the coordinator checks it by, but before the lexical phase rather
@@ -16085,7 +16104,8 @@ impl SearchEngine {
             self.index_reader.searcher(),
             &facets,
             facets_query.as_deref(),
-        );
+        )
+        .with_ranges(ranges);
 
         // Every word-materialization path (single word / paragraph / section
         // scopes / the phrase degrade path) degrades under its collection
@@ -16794,6 +16814,7 @@ impl SearchEngine {
             branches: branches.to_vec(),
             typo_tokens: typo_tokens.to_vec(),
             facets: scope.map_or_else(Vec::new, |scope| scope.facets.clone()),
+            ranges: scope.map_or_else(Arc::default, |scope| Arc::clone(&scope.ranges)),
             include_next_line: scope
                 .is_some_and(|scope| scope.include_next_line && scope.filter.is_some()),
             max_expansions,
@@ -17027,17 +17048,20 @@ impl SearchEngine {
         }))
     }
 
-    fn term_expansion_scope(&self, facets: &[String]) -> Result<TermExpansionScope> {
-        let filter = if facets.is_empty() {
+    fn term_expansion_scope(
+        &self,
+        facets: &[String],
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+    ) -> Result<TermExpansionScope> {
+        let filter = if facets.is_empty() && ranges.is_empty() {
             None
         } else {
-            Some(self.facet_filter_query(facets, &Arc::default())?)
+            Some(self.facet_filter_query(facets, ranges)?)
         };
-        Ok(TermExpansionScope::new(
-            self.index_reader.searcher(),
-            facets,
-            filter.as_deref(),
-        ))
+        Ok(
+            TermExpansionScope::new(self.index_reader.searcher(), facets, filter.as_deref())
+                .with_ranges(ranges),
+        )
     }
 
     /// Exact mode: a `TermQuery` (one token) or `PhraseQuery` (several), filtered
@@ -17317,7 +17341,7 @@ impl SearchEngine {
                 &[],
                 voc_field,
                 VOC_EXACT_SINGLE_MAX_EXPANSIONS,
-                &self.term_expansion_scope(facets)?,
+                &self.term_expansion_scope(facets, ranges)?,
             )?,
             _ => {
                 // Free-mark runs make every vocalized token an expansion, so
@@ -17337,12 +17361,12 @@ impl SearchEngine {
                     VOC_PHRASE_MAX_EXPANSIONS,
                     false,
                     None,
-                    &self.term_expansion_scope(facets)?,
+                    &self.term_expansion_scope(facets, ranges)?,
                     ranges,
                 )?
             }
         };
-        if facets.is_empty() {
+        if facets.is_empty() && ranges.is_empty() {
             Ok((main_query, truncated))
         } else {
             Ok((
@@ -17431,7 +17455,8 @@ impl SearchEngine {
             Some(self.facet_filter_query(facets, ranges)?)
         };
         let expansion_scope =
-            TermExpansionScope::new(searcher.clone(), facets, facets_query.as_deref());
+            TermExpansionScope::new(searcher.clone(), facets, facets_query.as_deref())
+                .with_ranges(ranges);
         let mut truncated = false;
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(tokens.len() + 1);
         for token in &tokens {

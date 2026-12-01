@@ -171,7 +171,15 @@ fn heading_range_filters_before_pagination_total_book_and_facet_counts() {
         HashMap::from([("id:7".into(), 5)])
     );
     let facets = engine
-        .get_facet_counts_exact("מחט".into(), vec![], "/".into(), false, false, None, Some(ranges))
+        .get_facet_counts_exact(
+            "מחט".into(),
+            vec![],
+            "/".into(),
+            false,
+            false,
+            None,
+            Some(ranges),
+        )
         .unwrap();
     assert_eq!(
         facets
@@ -179,6 +187,64 @@ fn heading_range_filters_before_pagination_total_book_and_facet_counts() {
             .map(|f| (f.path.as_str(), f.count))
             .collect::<Vec<_>>(),
         [("/א", 5)]
+    );
+}
+
+#[test]
+fn bold_scope_and_heading_ranges_intersect_before_counts_and_pagination() {
+    let (engine, _dir) = engine(&[(
+        "id:7",
+        "/א",
+        "<b>אור עולם</b>\nאור עולם\n<b>אור עולם</b>\n<b>אור עולם</b>".into(),
+    )]);
+    let selected = vec![range("id:7", 1, Some(3))];
+    let page = engine
+        .search_and_count_exact(
+            "אור עולם".into(),
+            vec![],
+            1,
+            0,
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            None,
+            None,
+            Some(true),
+            Some(selected.clone()),
+        )
+        .unwrap();
+    assert_eq!(page.total_count, 1);
+    assert_eq!(
+        page.results.iter().map(|r| r.segment).collect::<Vec<_>>(),
+        [2]
+    );
+    assert_eq!(
+        engine
+            .count_exact(
+                "אור עולם".into(),
+                vec![],
+                false,
+                false,
+                None,
+                Some(true),
+                Some(selected.clone())
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        engine
+            .count_exact(
+                "אור עולם".into(),
+                vec![],
+                false,
+                false,
+                None,
+                Some(false),
+                Some(selected)
+            )
+            .unwrap(),
+        2
     );
 }
 

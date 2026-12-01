@@ -4919,7 +4919,9 @@ fn scoped_term_budget_root_scope_skips_document_collection() {
         assert_eq!(root.truncated, global.truncated);
     }
     let facets = vec!["/".into(), "/author/b".into()];
-    let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
+    let filter = engine
+        .facet_filter_query(&facets, &std::sync::Arc::default())
+        .unwrap();
     let scope = TermExpansionScope::new(
         engine.index_reader.searcher(),
         &facets,
@@ -4954,7 +4956,9 @@ fn scoped_term_budget_keeps_global_postings_cost_across_segments() {
     engine.commit().unwrap();
     assert!(engine.index_reader.searcher().segment_readers().len() > 1);
     let facets = vec!["/selected".into()];
-    let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
+    let filter = engine
+        .facet_filter_query(&facets, &std::sync::Arc::default())
+        .unwrap();
     let scope = TermExpansionScope::new(
         engine.index_reader.searcher(),
         &facets,
@@ -4997,7 +5001,9 @@ fn scoped_term_budget_carries_cancellation_to_word_workers_without_caching() {
     add_with_facets(&mut engine, 1, "ספר", "/selected", "selected", &[]);
     engine.commit().unwrap();
     let facets = vec!["/selected".into()];
-    let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
+    let filter = engine
+        .facet_filter_query(&facets, &std::sync::Arc::default())
+        .unwrap();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .build()
@@ -5952,8 +5958,9 @@ fn cancelled_lexical_request_fails_its_counts_only() {
     let by_book = |id: Option<u32>| {
         engine.count_by_book_exact("שלום".to_string(), vec![], false, false, id, None, None)
     };
-    let count =
-        |id: Option<u32>| engine.count_exact("שלום".to_string(), vec![], false, false, id, None, None);
+    let count = |id: Option<u32>| {
+        engine.count_exact("שלום".to_string(), vec![], false, false, id, None, None)
+    };
 
     engine.cancel_lexical_search(9);
     for err in [by_book(Some(9)).unwrap_err(), count(Some(9)).unwrap_err()] {
@@ -13480,7 +13487,15 @@ mod semantic_sessions {
         let first = page(&engine, 5, 0);
         let second = page(&engine, 5, 5);
         let lexical = engine
-            .count_exact_with_status("שבת".to_string(), Vec::new(), false, false, None, None, None)
+            .count_exact_with_status(
+                "שבת".to_string(),
+                Vec::new(),
+                false,
+                false,
+                None,
+                None,
+                None,
+            )
             .unwrap();
         for response in [&first, &second] {
             assert_eq!(response.lexical_total_count, lexical.count);
@@ -16305,7 +16320,9 @@ fn scoped_degraded_cross_line_keeps_unselected_continuation() {
         }
         engine.commit().unwrap();
         let facets = vec!["/selected".to_string()];
-        let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
+        let filter = engine
+            .facet_filter_query(&facets, &std::sync::Arc::default())
+            .unwrap();
         let scope = TermExpansionScope::new(
             engine.index_reader.searcher(),
             &facets,
@@ -16406,7 +16423,9 @@ fn cross_line_scope_adapts_without_losing_duplicate_ids_or_deleted_docs() {
             .unwrap();
         engine.commit().unwrap();
         let facets = vec!["/selected".to_string()];
-        let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
+        let filter = engine
+            .facet_filter_query(&facets, &std::sync::Arc::default())
+            .unwrap();
         let searcher = engine.index_reader.searcher();
         let scope = TermExpansionScope::new(searcher.clone(), &facets, Some(filter.as_ref()))
             .including_next_line();
@@ -16469,7 +16488,9 @@ fn measure_cross_line_scope_on_many_segments() {
         engine.commit().unwrap();
     }
     let facets = vec!["/selected".to_string()];
-    let filter = engine.facet_filter_query(&facets, &std::sync::Arc::default()).unwrap();
+    let filter = engine
+        .facet_filter_query(&facets, &std::sync::Arc::default())
+        .unwrap();
     let searcher = engine.index_reader.searcher();
     let segment_count = searcher.segment_readers().len();
     let scope =
@@ -16551,4 +16572,83 @@ fn measure_cross_line_scope_on_many_segments() {
         "scope: 120000 documents, {segment_count} segments, {admitted} admitted, {:?}",
         new_elapsed
     );
+}
+
+#[test]
+fn scoped_degraded_cross_line_respects_heading_range_in_materialization() {
+    use tantivy::collector::Count;
+    let (mut engine, _dir) = make_engine();
+    engine
+        .add_text_book_placed(
+            "ספר".into(),
+            "/א".into(),
+            "id:7".into(),
+            0,
+            5,
+            "אחת\nשתים".into(),
+            None,
+            TextStorage::InIndex,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    let facets = vec!["/".to_string()];
+    let field = engine.schema.get_field("text").unwrap();
+    let patterns = [
+        hebrew_query::WordPattern::parse("אחת"),
+        hebrew_query::WordPattern::parse("שתים"),
+    ];
+    for (end, expected) in [(1, 0), (2, 1), (1, 0), (2, 1)] {
+        let ranges = crate::line_ranges::LineRanges::new(&[BookLineRange {
+            file_path: "id:7".into(),
+            start: 0,
+            end: Some(end),
+        }])
+        .unwrap();
+        let filter = engine.facet_filter_query(&facets, &ranges).unwrap();
+        let scope = TermExpansionScope::new(
+            engine.index_reader.searcher(),
+            &facets,
+            Some(filter.as_ref()),
+        )
+        .with_ranges(&ranges);
+        let expanded = scope.including_next_line();
+        let terms = engine
+            .materialize_term_set_in_scope(
+                &["שתים".into()],
+                &[],
+                field,
+                PHRASE_POSITION_MAX_EXPANSIONS,
+                PHRASE_POSITION_POSTINGS_BUDGET,
+                Some(&expanded),
+            )
+            .unwrap();
+        assert_eq!(
+            terms.terms.len(),
+            expected,
+            "successor vocabulary for end {end}"
+        );
+        let (query, truncated) = engine
+            .phrase_query_with_degrade(
+                &patterns,
+                &Proximity::adjacent(2),
+                field,
+                0,
+                true,
+                Some(filter.as_ref()),
+                &scope,
+                &ranges,
+            )
+            .unwrap();
+        assert!(!truncated);
+        assert_eq!(
+            engine
+                .index_reader
+                .searcher()
+                .search(query.as_ref(), &Count)
+                .unwrap(),
+            expected,
+            "degraded match for end {end}"
+        );
+    }
 }

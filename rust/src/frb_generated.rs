@@ -1646,6 +1646,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_impl(
             let api_facets = <Vec<String>>::sse_decode(&mut deserializer);
             let api_slop = <u32>::sse_decode(&mut deserializer);
             let api_max_expansions = <u32>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -1670,6 +1674,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_impl(
                             &api_facets,
                             api_slop,
                             api_max_expansions,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -1735,6 +1740,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_advanced_impl(
             let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -1775,6 +1784,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_advanced_impl(
                             api_any_order,
                             api_cancel_request_id,
                             api_bold_only,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -1840,6 +1850,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_advanced_with_status_impl
             let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -1881,6 +1895,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_advanced_with_status_impl
                                 api_any_order,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -1918,6 +1933,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_impl(
             let api_facets = <Vec<String>>::sse_decode(&mut deserializer);
             let api_slop = <u32>::sse_decode(&mut deserializer);
             let api_max_expansions = <u32>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -1942,6 +1961,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_impl(
                             api_facets,
                             api_slop,
                             api_max_expansions,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2007,6 +2027,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_advanced_impl(
             let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2048,6 +2072,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_advanced_impl(
                                 api_any_order,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2085,7 +2110,8 @@ let api_word_match_mode = <Option<crate::api::search_engine::WordMatchMode>>::ss
 let api_word_match_count = <Option<u32>>::sse_decode(&mut deserializer);
 let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
 let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -2096,7 +2122,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::count_by_book_advanced_with_status(&*api_that_guard, api_query, api_negative_query, api_facets, api_distance, api_negative_distance, api_custom_spacing, api_negative_custom_spacing, api_alternative_words, api_negative_alternative_words, api_search_options, api_negative_search_options, api_match_nikud, api_match_taamim, api_scope, api_negative_scope, api_word_match_mode, api_word_match_count, api_any_order, api_cancel_request_id, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::count_by_book_advanced_with_status(&*api_that_guard, api_query, api_negative_query, api_facets, api_distance, api_negative_distance, api_custom_spacing, api_negative_custom_spacing, api_alternative_words, api_negative_alternative_words, api_search_options, api_negative_search_options, api_match_nikud, api_match_taamim, api_scope, api_negative_scope, api_word_match_mode, api_word_match_count, api_any_order, api_cancel_request_id, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -2131,6 +2157,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_exact_impl(
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2158,6 +2188,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_exact_impl(
                                 api_match_taamim,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2181,7 +2212,8 @@ let api_facets = <Vec<String>>::sse_decode(&mut deserializer);
 let api_match_nikud = <bool>::sse_decode(&mut deserializer);
 let api_match_taamim = <bool>::sse_decode(&mut deserializer);
 let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -2192,7 +2224,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::count_by_book_exact_with_status(&*api_that_guard, api_query, api_facets, api_match_nikud, api_match_taamim, api_cancel_request_id, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::count_by_book_exact_with_status(&*api_that_guard, api_query, api_facets, api_match_nikud, api_match_taamim, api_cancel_request_id, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -2228,6 +2260,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_fuzzy_impl(
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2256,6 +2292,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_fuzzy_impl(
                                 api_match_taamim,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2280,7 +2317,8 @@ let api_max_distance = <u8>::sse_decode(&mut deserializer);
 let api_match_nikud = <bool>::sse_decode(&mut deserializer);
 let api_match_taamim = <bool>::sse_decode(&mut deserializer);
 let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -2291,7 +2329,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::count_by_book_fuzzy_with_status(&*api_that_guard, api_query, api_facets, api_max_distance, api_match_nikud, api_match_taamim, api_cancel_request_id, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::count_by_book_fuzzy_with_status(&*api_that_guard, api_query, api_facets, api_max_distance, api_match_nikud, api_match_taamim, api_cancel_request_id, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -2326,6 +2364,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_user_regex_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<UserRegexCancellationToken>,
             >>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2364,6 +2406,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_user_regex_impl(
                                 api_facets,
                                 &*api_cancellation_guard,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2401,6 +2444,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_with_status_impl(
             let api_facets = <Vec<String>>::sse_decode(&mut deserializer);
             let api_slop = <u32>::sse_decode(&mut deserializer);
             let api_max_expansions = <u32>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2426,6 +2473,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_by_book_with_status_impl(
                                 api_facets,
                                 api_slop,
                                 api_max_expansions,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2519,6 +2567,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_exact_impl(
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2545,6 +2597,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_exact_impl(
                             api_match_taamim,
                             api_cancel_request_id,
                             api_bold_only,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2584,6 +2637,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_exact_with_status_impl(
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2611,6 +2668,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_exact_with_status_impl(
                                 api_match_taamim,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2651,6 +2709,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_fuzzy_impl(
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2678,6 +2740,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_fuzzy_impl(
                             api_match_taamim,
                             api_cancel_request_id,
                             api_bold_only,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2718,6 +2781,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_fuzzy_with_status_impl(
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2746,6 +2813,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_fuzzy_with_status_impl(
                                 api_match_taamim,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2785,6 +2853,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_user_regex_impl(
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<UserRegexCancellationToken>,
             >>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2822,6 +2894,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_user_regex_impl(
                             api_facets,
                             &*api_cancellation_guard,
                             api_bold_only,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -2859,6 +2932,10 @@ fn wire__crate__api__search_engine__SearchEngine_count_with_status_impl(
             let api_facets = <Vec<String>>::sse_decode(&mut deserializer);
             let api_slop = <u32>::sse_decode(&mut deserializer);
             let api_max_expansions = <u32>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -2883,6 +2960,7 @@ fn wire__crate__api__search_engine__SearchEngine_count_with_status_impl(
                             &api_facets,
                             api_slop,
                             api_max_expansions,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -3525,6 +3603,10 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_impl(
             let api_facet_prefix = <String>::sse_decode(&mut deserializer);
             let api_slop = <u32>::sse_decode(&mut deserializer);
             let api_max_expansions = <u32>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -3550,6 +3632,7 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_impl(
                             api_facet_prefix,
                             api_slop,
                             api_max_expansions,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -3615,6 +3698,10 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_advanced_impl(
             let api_word_match_count = <Option<u32>>::sse_decode(&mut deserializer);
             let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -3656,6 +3743,7 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_advanced_impl(
                                 api_word_match_count,
                                 api_any_order,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -3693,7 +3781,8 @@ let api_negative_scope = <crate::api::search_engine::SearchScope>::sse_decode(&m
 let api_word_match_mode = <Option<crate::api::search_engine::WordMatchMode>>::sse_decode(&mut deserializer);
 let api_word_match_count = <Option<u32>>::sse_decode(&mut deserializer);
 let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -3704,7 +3793,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::get_facet_counts_advanced_with_status(&*api_that_guard, api_query, api_negative_query, api_facets, api_facet_prefix, api_distance, api_negative_distance, api_custom_spacing, api_negative_custom_spacing, api_alternative_words, api_negative_alternative_words, api_search_options, api_negative_search_options, api_match_nikud, api_match_taamim, api_scope, api_negative_scope, api_word_match_mode, api_word_match_count, api_any_order, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::get_facet_counts_advanced_with_status(&*api_that_guard, api_query, api_negative_query, api_facets, api_facet_prefix, api_distance, api_negative_distance, api_custom_spacing, api_negative_custom_spacing, api_alternative_words, api_negative_alternative_words, api_search_options, api_negative_search_options, api_match_nikud, api_match_taamim, api_scope, api_negative_scope, api_word_match_mode, api_word_match_count, api_any_order, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -3739,6 +3828,10 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_exact_impl(
             let api_match_nikud = <bool>::sse_decode(&mut deserializer);
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -3766,6 +3859,7 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_exact_impl(
                                 api_match_nikud,
                                 api_match_taamim,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -3789,7 +3883,8 @@ let api_facets = <Vec<String>>::sse_decode(&mut deserializer);
 let api_facet_prefix = <String>::sse_decode(&mut deserializer);
 let api_match_nikud = <bool>::sse_decode(&mut deserializer);
 let api_match_taamim = <bool>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -3800,7 +3895,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::get_facet_counts_exact_with_status(&*api_that_guard, api_query, api_facets, api_facet_prefix, api_match_nikud, api_match_taamim, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::get_facet_counts_exact_with_status(&*api_that_guard, api_query, api_facets, api_facet_prefix, api_match_nikud, api_match_taamim, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -3836,6 +3931,10 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_fuzzy_impl(
             let api_match_nikud = <bool>::sse_decode(&mut deserializer);
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -3864,6 +3963,7 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_fuzzy_impl(
                                 api_match_nikud,
                                 api_match_taamim,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -3888,7 +3988,8 @@ let api_facet_prefix = <String>::sse_decode(&mut deserializer);
 let api_max_distance = <u8>::sse_decode(&mut deserializer);
 let api_match_nikud = <bool>::sse_decode(&mut deserializer);
 let api_match_taamim = <bool>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -3899,7 +4000,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::get_facet_counts_fuzzy_with_status(&*api_that_guard, api_query, api_facets, api_facet_prefix, api_max_distance, api_match_nikud, api_match_taamim, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::get_facet_counts_fuzzy_with_status(&*api_that_guard, api_query, api_facets, api_facet_prefix, api_max_distance, api_match_nikud, api_match_taamim, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -3935,6 +4036,10 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_user_regex_imp
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<UserRegexCancellationToken>,
             >>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -3974,6 +4079,7 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_user_regex_imp
                                 api_facet_prefix,
                                 &*api_cancellation_guard,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -4012,6 +4118,10 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_with_status_im
             let api_facet_prefix = <String>::sse_decode(&mut deserializer);
             let api_slop = <u32>::sse_decode(&mut deserializer);
             let api_max_expansions = <u32>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -4038,6 +4148,7 @@ fn wire__crate__api__search_engine__SearchEngine_get_facet_counts_with_status_im
                                 api_facet_prefix,
                                 api_slop,
                                 api_max_expansions,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -4989,6 +5100,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_impl(
             let api_highlight =
                 <Option<crate::api::search_engine::HighlightConfig>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5018,6 +5133,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_impl(
                             api_order,
                             api_highlight,
                             api_cancel_request_id,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5089,6 +5205,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_advanced_impl(
             let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5133,6 +5253,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_advanced_impl(
                             api_any_order,
                             api_cancel_request_id,
                             api_bold_only,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5209,6 +5330,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_advanced_stream_impl(
                 flutter_rust_bridge::for_generated::SseCodec,
             >>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5256,6 +5381,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_advanced_stream_impl(
                                 api_cancel_request_id,
                                 api_sink,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5299,7 +5425,8 @@ let api_word_match_count = <Option<u32>>::sse_decode(&mut deserializer);
 let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
 let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
 let api_sink = <StreamSink<crate::api::search_engine::SearchStreamUpdate,flutter_rust_bridge::for_generated::SseCodec>>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -5310,7 +5437,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::search_advanced_stream_with_counts(&*api_that_guard, api_query, api_negative_query, api_facets, api_limit, api_offset, api_distance, api_negative_distance, api_custom_spacing, api_negative_custom_spacing, api_alternative_words, api_negative_alternative_words, api_search_options, api_negative_search_options, api_order, api_match_nikud, api_match_taamim, api_scope, api_negative_scope, api_chunk_size, api_grouping, api_word_match_mode, api_word_match_count, api_any_order, api_cancel_request_id, api_sink, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::search_advanced_stream_with_counts(&*api_that_guard, api_query, api_negative_query, api_facets, api_limit, api_offset, api_distance, api_negative_distance, api_custom_spacing, api_negative_custom_spacing, api_alternative_words, api_negative_alternative_words, api_search_options, api_negative_search_options, api_order, api_match_nikud, api_match_taamim, api_scope, api_negative_scope, api_chunk_size, api_grouping, api_word_match_mode, api_word_match_count, api_any_order, api_cancel_request_id, api_sink, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -5350,6 +5477,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_and_count_impl(
             let api_highlight =
                 <Option<crate::api::search_engine::HighlightConfig>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5379,6 +5510,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_and_count_impl(
                             api_order,
                             api_highlight,
                             api_cancel_request_id,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5450,6 +5582,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_and_count_advanced_impl(
             let api_any_order = <Option<bool>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5495,6 +5631,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_and_count_advanced_impl(
                                 api_any_order,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5540,6 +5677,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_and_count_exact_impl(
                 <Option<crate::api::search_engine::ResultGrouping>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5571,6 +5712,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_and_count_exact_impl(
                                 api_grouping,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5617,6 +5759,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_and_count_fuzzy_impl(
                 <Option<crate::api::search_engine::ResultGrouping>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5649,6 +5795,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_and_count_fuzzy_impl(
                                 api_grouping,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5694,6 +5841,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_exact_impl(
                 <Option<crate::api::search_engine::ResultGrouping>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5724,6 +5875,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_exact_impl(
                             api_grouping,
                             api_cancel_request_id,
                             api_bold_only,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5774,6 +5926,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_exact_stream_impl(
                 flutter_rust_bridge::for_generated::SseCodec,
             >>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5807,6 +5963,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_exact_stream_impl(
                                 api_cancel_request_id,
                                 api_sink,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5836,7 +5993,8 @@ let api_chunk_size = <u32>::sse_decode(&mut deserializer);
 let api_grouping = <Option<crate::api::search_engine::ResultGrouping>>::sse_decode(&mut deserializer);
 let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
 let api_sink = <StreamSink<crate::api::search_engine::SearchStreamUpdate,flutter_rust_bridge::for_generated::SseCodec>>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -5847,7 +6005,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::search_exact_stream_with_counts(&*api_that_guard, api_query, api_facets, api_limit, api_offset, api_order, api_match_nikud, api_match_taamim, api_chunk_size, api_grouping, api_cancel_request_id, api_sink, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::search_exact_stream_with_counts(&*api_that_guard, api_query, api_facets, api_limit, api_offset, api_order, api_match_nikud, api_match_taamim, api_chunk_size, api_grouping, api_cancel_request_id, api_sink, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -5889,6 +6047,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_fuzzy_impl(
                 <Option<crate::api::search_engine::ResultGrouping>>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -5920,6 +6082,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_fuzzy_impl(
                             api_grouping,
                             api_cancel_request_id,
                             api_bold_only,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -5971,6 +6134,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_fuzzy_stream_impl(
                 flutter_rust_bridge::for_generated::SseCodec,
             >>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -6005,6 +6172,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_fuzzy_stream_impl(
                                 api_cancel_request_id,
                                 api_sink,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -6035,7 +6203,8 @@ let api_chunk_size = <u32>::sse_decode(&mut deserializer);
 let api_grouping = <Option<crate::api::search_engine::ResultGrouping>>::sse_decode(&mut deserializer);
 let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
 let api_sink = <StreamSink<crate::api::search_engine::SearchStreamUpdate,flutter_rust_bridge::for_generated::SseCodec>>::sse_decode(&mut deserializer);
-let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
+let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+let api_line_ranges = <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(&mut deserializer);deserializer.end(); move |context|  {
                     transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>((move ||  {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -6046,7 +6215,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::search_engine::SearchEngine::search_fuzzy_stream_with_counts(&*api_that_guard, api_query, api_facets, api_limit, api_offset, api_max_distance, api_order, api_match_nikud, api_match_taamim, api_chunk_size, api_grouping, api_cancel_request_id, api_sink, api_bold_only)?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::search_engine::SearchEngine::search_fuzzy_stream_with_counts(&*api_that_guard, api_query, api_facets, api_limit, api_offset, api_max_distance, api_order, api_match_nikud, api_match_taamim, api_chunk_size, api_grouping, api_cancel_request_id, api_sink, api_bold_only, api_line_ranges)?;   std::result::Result::Ok(output_ok)
                     })())
                 } })
 }
@@ -6084,6 +6253,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_fuzzy_terms_impl(
                 <crate::api::search_engine::ResultsOrder>::sse_decode(&mut deserializer);
             let api_highlight =
                 <Option<crate::api::search_engine::HighlightConfig>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -6112,6 +6285,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_fuzzy_terms_impl(
                                 api_max_distance,
                                 api_order,
                                 api_highlight,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -6173,6 +6347,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_semantic_ordered_impl(
             let api_cancellation = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<SemanticCancellationToken>,
             >>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::search_engine::SemanticError>((move || {
@@ -6219,6 +6397,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_semantic_ordered_impl(
                             api_pagination_session_id,
                             api_order,
                             &*api_cancellation_guard,
+                            api_line_ranges,
                         )?;
                     std::result::Result::Ok(output_ok)
                 })(
@@ -6265,6 +6444,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_smart_lexical_impl(
             let api_match_taamim = <bool>::sse_decode(&mut deserializer);
             let api_cancel_request_id = <Option<u32>>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -6297,6 +6480,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_smart_lexical_impl(
                                 api_match_taamim,
                                 api_cancel_request_id,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -6396,6 +6580,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_stream_impl(
                 Vec<crate::api::search_engine::SearchResult>,
                 flutter_rust_bridge::for_generated::SseCodec,
             >>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -6426,6 +6614,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_stream_impl(
                             api_highlight,
                             api_chunk_size,
                             api_sink,
+                            api_line_ranges,
                         )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -6474,6 +6663,10 @@ fn wire__crate__api__search_engine__SearchEngine_search_user_regex_stream_impl(
                 flutter_rust_bridge::for_generated::SseCodec,
             >>::sse_decode(&mut deserializer);
             let api_bold_only = <Option<bool>>::sse_decode(&mut deserializer);
+            let api_line_ranges =
+                <Option<Vec<crate::api::search_engine::BookLineRange>>>::sse_decode(
+                    &mut deserializer,
+                );
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
@@ -6517,6 +6710,7 @@ fn wire__crate__api__search_engine__SearchEngine_search_user_regex_stream_impl(
                                 &*api_cancellation_guard,
                                 api_sink,
                                 api_bold_only,
+                                api_line_ranges,
                             )?;
                         std::result::Result::Ok(output_ok)
                     })(),
@@ -9725,6 +9919,20 @@ impl SseDecode for crate::api::search_engine::BookCountResult {
     }
 }
 
+impl SseDecode for crate::api::search_engine::BookLineRange {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_filePath = <String>::sse_decode(deserializer);
+        let mut var_start = <u32>::sse_decode(deserializer);
+        let mut var_end = <Option<u32>>::sse_decode(deserializer);
+        return crate::api::search_engine::BookLineRange {
+            file_path: var_filePath,
+            start: var_start,
+            end: var_end,
+        };
+    }
+}
+
 impl SseDecode for crate::api::search_engine::BookOrderEntry {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -10085,6 +10293,20 @@ impl SseDecode for Vec<crate::api::benchmark::BenchmarkResult> {
         let mut ans_ = Vec::with_capacity(len_ as usize);
         for idx_ in 0..len_ {
             ans_.push(<crate::api::benchmark::BenchmarkResult>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::search_engine::BookLineRange> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::search_engine::BookLineRange>::sse_decode(
                 deserializer,
             ));
         }
@@ -10881,6 +11103,19 @@ impl SseDecode for Option<Vec<String>> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<Vec<String>>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<Vec<crate::api::search_engine::BookLineRange>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<Vec<crate::api::search_engine::BookLineRange>>::sse_decode(
+                deserializer,
+            ));
         } else {
             return None;
         }
@@ -12837,6 +13072,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::search_engine::BookCountResul
     for crate::api::search_engine::BookCountResult
 {
     fn into_into_dart(self) -> crate::api::search_engine::BookCountResult {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::search_engine::BookLineRange {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.file_path.into_into_dart().into_dart(),
+            self.start.into_into_dart().into_dart(),
+            self.end.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::search_engine::BookLineRange
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::search_engine::BookLineRange>
+    for crate::api::search_engine::BookLineRange
+{
+    fn into_into_dart(self) -> crate::api::search_engine::BookLineRange {
         self
     }
 }
@@ -15149,6 +15406,15 @@ impl SseEncode for crate::api::search_engine::BookCountResult {
     }
 }
 
+impl SseEncode for crate::api::search_engine::BookLineRange {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.file_path, serializer);
+        <u32>::sse_encode(self.start, serializer);
+        <Option<u32>>::sse_encode(self.end, serializer);
+    }
+}
+
 impl SseEncode for crate::api::search_engine::BookOrderEntry {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -15400,6 +15666,16 @@ impl SseEncode for Vec<crate::api::benchmark::BenchmarkResult> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::benchmark::BenchmarkResult>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::search_engine::BookLineRange> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::search_engine::BookLineRange>::sse_encode(item, serializer);
         }
     }
 }
@@ -16022,6 +16298,16 @@ impl SseEncode for Option<Vec<String>> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <Vec<String>>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<Vec<crate::api::search_engine::BookLineRange>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <Vec<crate::api::search_engine::BookLineRange>>::sse_encode(value, serializer);
         }
     }
 }

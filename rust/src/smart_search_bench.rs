@@ -1807,8 +1807,15 @@ fn acronym_modes() -> Result<()> {
     for query in queries {
         let normalized = HebrewNormalizer::new().normalize(query);
         let features = analyze_query(&normalized);
-        let exact_count =
-            engine.count_exact(query.to_string(), Vec::new(), false, false, None, None, None)?;
+        let exact_count = engine.count_exact(
+            query.to_string(),
+            Vec::new(),
+            false,
+            false,
+            None,
+            None,
+            None,
+        )?;
         for &(label, mode) in SEMANTIC_LEXICAL_MODES {
             engine.invalidate_semantic_sessions_for_bench();
             let r = semantic_page(&engine, query, config.limit, 1, mode, None)?;
@@ -1861,8 +1868,15 @@ fn facet_probe() -> Result<()> {
     let engine = open_engine(&config)?;
     let query = std::env::var("OTZ_FACET_QUERY").unwrap_or_else(|_| "שבת".into());
     let prefix = std::env::var("OTZ_FACET_PREFIX").unwrap_or_else(|_| "/".into());
-    let mut counts =
-        engine.get_facet_counts_exact(query.clone(), Vec::new(), prefix, false, false, None, None)?;
+    let mut counts = engine.get_facet_counts_exact(
+        query.clone(),
+        Vec::new(),
+        prefix,
+        false,
+        false,
+        None,
+        None,
+    )?;
     counts.sort_by_key(|c| c.count);
     for c in counts.iter().take(40) {
         println!("{:>8}  {}", c.count, c.path);
