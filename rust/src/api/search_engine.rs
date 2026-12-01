@@ -2707,6 +2707,7 @@ struct SemanticRequest<'a> {
     fuzzy_max_distance: u8,
     retrieval_mode: SemanticRetrievalMode,
     grouping: Option<SemanticGroupingMode>,
+    order: ResultsOrder,
     match_nikud: bool,
     match_taamim: bool,
     ranking: &'a RankingProfile,
@@ -2735,11 +2736,12 @@ impl SemanticRequest<'_> {
             query: self.query.to_string(),
             facets,
             options: format!(
-                "{:?} {} {:?} {:?} {} {} {:?} page_size={}",
+                "{:?} {} {:?} {:?} {:?} {} {} {:?} page_size={}",
                 self.lexical_mode,
                 self.fuzzy_max_distance,
                 self.retrieval_mode,
                 self.grouping,
+                self.order,
                 self.match_nikud,
                 self.match_taamim,
                 self.ranking,
@@ -3336,6 +3338,7 @@ impl WordMatch {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultsOrder {
     Catalogue,
     Relevance,
@@ -5708,6 +5711,188 @@ const VOTE_IRRELEVANT_WEIGHT: f32 = 0.3;
 #[cfg(feature = "semantic-integration")]
 const VOTE_EMBEDDING_CACHE_ENTRIES: NonZeroUsize = NonZeroUsize::new(256).unwrap();
 
+// One result list is serialized while its paging identity is checked and updated.
+// Separate lists still search concurrently.
+#[frb(ignore)]
+#[derive(Default)]
+struct SemanticPagingIdentity {
+    busy: bool,
+    signature: Option<u128>,
+    backend: Option<bool>,
+    touched: Option<Instant>,
+}
+
+#[frb(ignore)]
+#[derive(Default)]
+struct SemanticPagingSlot {
+    state: Mutex<SemanticPagingIdentity>,
+    changed: std::sync::Condvar,
+}
+
+type SemanticPagingCache = Mutex<LruCache<u128, Arc<SemanticPagingSlot>>>;
+
+// Stream Debug representations into a fixed-size key: a very long query or identifier
+// must not be retained again in each paging identity.
+fn paging_fingerprint(args: std::fmt::Arguments<'_>) -> u128 {
+    use std::hash::{DefaultHasher, Hasher};
+    struct Writer(DefaultHasher, DefaultHasher);
+    impl std::fmt::Write for Writer {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            self.1.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    let mut writer = Writer(DefaultHasher::new(), DefaultHasher::new());
+    writer.1.write_u8(0xa5);
+    std::fmt::write(&mut writer, args).expect("hash writer cannot fail");
+    ((writer.1.finish() as u128) << 64) | writer.0.finish() as u128
+}
+
+#[frb(ignore)]
+struct SemanticPagingLease {
+    slot: Arc<SemanticPagingSlot>,
+    cache: std::sync::Weak<SemanticPagingCache>,
+}
+
+fn prune_paging_identities(
+    cache: &SemanticPagingCache,
+    expired: bool,
+    finishing: Option<&Arc<SemanticPagingSlot>>,
+) {
+    let mut entries = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let remove: Vec<_> = entries
+        .iter()
+        .rev()
+        .filter_map(|(key, slot)| {
+            if Arc::strong_count(slot) != 1 {
+                return None;
+            }
+            let state = slot.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let old = state
+                .touched
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(600));
+            (expired && old).then_some(*key)
+        })
+        .collect();
+    for key in remove {
+        entries.pop(&key);
+    }
+    while entries.len() > 16 {
+        let key = entries
+            .iter()
+            .rev()
+            .find(|(_, slot)| {
+                let count = Arc::strong_count(slot);
+                count == 1
+                    || (count == 2 && finishing.is_some_and(|current| Arc::ptr_eq(slot, current)))
+            })
+            .map(|(key, _)| *key);
+        match key {
+            Some(key) => {
+                entries.pop(&key);
+            }
+            None => break,
+        }
+    }
+}
+
+impl SemanticPagingSlot {
+    fn acquire(
+        self: &Arc<Self>,
+        cancel: &SearchCancellation,
+        cache: &Arc<SemanticPagingCache>,
+    ) -> Result<SemanticPagingLease, SemanticError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while state.busy {
+            if cancel.is_cancelled() {
+                return Err(SemanticError::cancelled());
+            }
+            state = self
+                .changed
+                .wait_timeout(state, std::time::Duration::from_millis(10))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if cancel.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        state.busy = true;
+        Ok(SemanticPagingLease {
+            slot: Arc::clone(self),
+            cache: Arc::downgrade(cache),
+        })
+    }
+}
+
+impl Drop for SemanticPagingLease {
+    fn drop(&mut self) {
+        let mut state = self
+            .slot
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.busy = false;
+        self.slot.changed.notify_all();
+        drop(state);
+        if let Some(cache) = self.cache.upgrade() {
+            prune_paging_identities(&cache, false, Some(&self.slot));
+        }
+    }
+}
+
+#[cfg(test)]
+mod paging_identity_tests {
+    use super::*;
+
+    #[test]
+    fn active_identities_can_exceed_capacity_but_are_trimmed_on_completion() {
+        let cache = Arc::new(Mutex::new(LruCache::unbounded()));
+        let mut leases = Vec::new();
+        for i in 0..24 {
+            let slot = Arc::new(SemanticPagingSlot::default());
+            cache.lock().unwrap().put(i as u128, Arc::clone(&slot));
+            leases.push(
+                slot.acquire(&SearchCancellation::default(), &cache)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(cache.lock().unwrap().len(), 24);
+        drop(leases);
+        assert!(cache.lock().unwrap().len() <= 16);
+        prune_paging_identities(&cache, true, None);
+        assert_eq!(cache.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn cancelled_waiter_does_not_wait_for_the_active_search() {
+        let slot = Arc::new(SemanticPagingSlot::default());
+        let cache = Arc::new(Mutex::new(LruCache::unbounded()));
+        let owner = slot
+            .acquire(&SearchCancellation::default(), &cache)
+            .unwrap();
+        let token = Arc::new(SearchCancellation::default());
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker_slot = Arc::clone(&slot);
+        let worker_token = Arc::clone(&token);
+        let worker_cache = Arc::clone(&cache);
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            done_tx
+                .send(worker_slot.acquire(&worker_token, &worker_cache).is_err())
+                .unwrap();
+        });
+        started_rx.recv().unwrap();
+        token.cancel();
+        assert!(done_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap());
+        drop(owner);
+        worker.join().unwrap();
+    }
+}
+
 pub struct SearchEngine {
     /// The schema of the index this engine opened, which is the one it was built with.
     schema: Schema,
@@ -5777,6 +5962,7 @@ pub struct SearchEngine {
     semantic_highlights: crate::semantic_highlight::HighlightCache,
     /// Ranked hits and counts of recent searches: see [`crate::page_cache`].
     page_cache: PageCache,
+    paging_identities: Arc<SemanticPagingCache>,
     /// Highlight term sets and display patterns: see [`crate::highlight_cache`].
     highlight_cache: HighlightCache,
     grouped_cache: GroupCache,
@@ -5981,6 +6167,7 @@ impl SearchEngine {
             #[cfg(feature = "semantic-integration")]
             semantic_highlights: Default::default(),
             page_cache: PageCache::default(),
+            paging_identities: Arc::new(Mutex::new(LruCache::unbounded())),
             highlight_cache: HighlightCache::default(),
             grouped_cache: GroupCache::default(),
             dictionary_epoch: book_order::next_epoch(),
@@ -6101,6 +6288,7 @@ impl SearchEngine {
             #[cfg(feature = "semantic-integration")]
             semantic_highlights: Default::default(),
             page_cache: PageCache::default(),
+            paging_identities: Arc::new(Mutex::new(LruCache::unbounded())),
             highlight_cache: HighlightCache::default(),
             grouped_cache: GroupCache::default(),
             dictionary_epoch: book_order::next_epoch(),
@@ -8757,7 +8945,7 @@ impl SearchEngine {
     /// application with nothing to cancel passes a fresh token, which changes nothing.
     #[cfg(feature = "flutter-bridge")]
     #[doc(hidden)]
-    #[frb(name = "searchSemantic")]
+    #[frb(ignore)]
     #[allow(clippy::too_many_arguments)]
     pub fn search_semantic_with_pagination_session(
         &self,
@@ -8792,6 +8980,7 @@ impl SearchEngine {
             ranking,
             votes.as_deref().unwrap_or_default(),
             pagination_session_id,
+            ResultsOrder::Relevance,
             cancellation,
         )
     }
@@ -8877,6 +9066,54 @@ impl SearchEngine {
             ranking,
             votes,
             None,
+            ResultsOrder::Relevance,
+            cancellation,
+        )
+    }
+
+    /// Semantic paging with an explicit display order. `None` retains relevance ordering.
+    /// Catalogue/generation collect the entire bounded candidate session before the first
+    /// page is shown, then order its representatives by the same book-order table as lexical
+    /// search. This does not turn semantic candidates into all matches in the corpus:
+    /// `counts_are_exact` stays false and a reached candidate cap is reported explicitly.
+    /// Unmapped books follow mapped books; generation ties use catalogue order, then line.
+    /// A changed order mapping or marks restart an ordered continuation rather than moving
+    /// already displayed results. Relevance sessions retain their incremental vote behavior.
+    #[frb(name = "searchSemantic")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_semantic_ordered(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: Option<Vec<SemanticVote>>,
+        pagination_session_id: Option<String>,
+        order: Option<ResultsOrder>,
+        cancellation: &SemanticCancellationToken,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        self.search_semantic_in_session(
+            query,
+            facets,
+            limit,
+            offset,
+            lexical_mode,
+            fuzzy_max_distance,
+            retrieval_mode,
+            grouping,
+            match_nikud,
+            match_taamim,
+            ranking,
+            votes.as_deref().unwrap_or_default(),
+            pagination_session_id,
+            order.unwrap_or(ResultsOrder::Relevance),
             cancellation,
         )
     }
@@ -8898,6 +9135,175 @@ impl SearchEngine {
         ranking: Option<SemanticRankingOptions>,
         votes: &[SemanticVote],
         pagination_session_id: Option<String>,
+        order: ResultsOrder,
+        cancellation: &SemanticCancellationToken,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        if cancellation.flag.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        let mut normalized_facets = facets.clone();
+        normalized_facets.sort();
+        normalized_facets.dedup();
+        // An absent identifier continues to allow distinct query lists to coexist.
+        let identity = match &pagination_session_id {
+            Some(id) => paging_fingerprint(format_args!("id={id:?}")),
+            None => paging_fingerprint(format_args!(
+                "anonymous={:?}",
+                (
+                    &query,
+                    &normalized_facets,
+                    lexical_mode,
+                    fuzzy_max_distance,
+                    retrieval_mode,
+                    grouping,
+                    match_nikud,
+                    match_taamim,
+                    &ranking,
+                    limit
+                )
+            )),
+        };
+        let shared = {
+            let mut identities = self
+                .paging_identities
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = identities.get(&identity) {
+                Arc::clone(existing)
+            } else {
+                // Never evict a list in use: that would let a concurrent call create a
+                // second mutex for the same id. At most 16 idle identities are kept.
+                while identities.len() >= 16 {
+                    let candidate = identities
+                        .iter()
+                        .rev()
+                        .find(|(_, entry)| Arc::strong_count(entry) == 1)
+                        .map(|(key, _)| *key);
+                    match candidate {
+                        Some(key) => {
+                            identities.pop(&key);
+                        }
+                        None => break,
+                    }
+                }
+                let entry = Arc::new(SemanticPagingSlot::default());
+                identities.put(identity, Arc::clone(&entry));
+                entry
+            }
+        };
+        let lease = match shared.acquire(&cancellation.flag, &self.paging_identities) {
+            Ok(lease) => lease,
+            Err(error) => {
+                drop(shared);
+                prune_paging_identities(&self.paging_identities, false, None);
+                return Err(error);
+            }
+        };
+        drop(shared);
+        let shared = &lease.slot;
+        if cancellation.flag.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        self.refresh_book_order();
+        let mapping_epoch = if order == ResultsOrder::Relevance {
+            0
+        } else {
+            self.order_epoch()
+        };
+        let mut normalized_votes = BTreeMap::new();
+        if order != ResultsOrder::Relevance && retrieval_mode != SemanticRetrievalMode::LexicalOnly
+        {
+            for vote in votes {
+                normalized_votes.insert((&vote.file_path, vote.id), vote.relevant);
+            }
+        }
+        let signature = paging_fingerprint(format_args!(
+            "{:?}",
+            (
+                (
+                    &query,
+                    &normalized_facets,
+                    limit,
+                    lexical_mode,
+                    fuzzy_max_distance,
+                    retrieval_mode,
+                    grouping,
+                    match_nikud,
+                    match_taamim,
+                    &ranking
+                ),
+                (
+                    order,
+                    mapping_epoch,
+                    normalized_votes,
+                    page_cache::snapshot_of(&self.index_reader.searcher())
+                )
+            )
+        ));
+        let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = state
+            .touched
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(600));
+        let mut restart = offset > 0 && (!fresh || state.signature.as_ref() != Some(&signature));
+        let previous_backend = state.backend;
+        drop(state);
+        // Backends are checked after executing as a sidecar can become unavailable during a call.
+        let run = |requested_offset| {
+            self.search_semantic_in_session_inner(
+                query.clone(),
+                facets.clone(),
+                limit,
+                requested_offset,
+                lexical_mode,
+                fuzzy_max_distance,
+                retrieval_mode,
+                grouping,
+                match_nikud,
+                match_taamim,
+                ranking.clone(),
+                votes,
+                pagination_session_id.clone(),
+                order,
+                cancellation,
+            )
+        };
+        let mut response = run(if restart { 0 } else { offset })?;
+        let backend = response.timings.is_some();
+        if offset > 0 && !restart && previous_backend != Some(backend) {
+            restart = true;
+            response = run(0)?;
+        }
+        if cancellation.flag.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        if restart {
+            response.session_restarted = true;
+        }
+        let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.signature = Some(signature);
+        state.backend = Some(response.timings.is_some());
+        state.touched = Some(Instant::now());
+        Ok(response)
+    }
+
+    #[frb(ignore)]
+    #[allow(clippy::too_many_arguments)]
+    fn search_semantic_in_session_inner(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: &[SemanticVote],
+        pagination_session_id: Option<String>,
+        order: ResultsOrder,
         cancellation: &SemanticCancellationToken,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         #[cfg(not(feature = "semantic-integration"))]
@@ -8931,6 +9337,7 @@ impl SearchEngine {
                     fuzzy_max_distance,
                     retrieval_mode,
                     grouping,
+                    &order,
                     match_nikud,
                     match_taamim,
                     SemanticError::new(
@@ -8948,13 +9355,27 @@ impl SearchEngine {
                 fuzzy_max_distance,
                 retrieval_mode,
                 grouping,
+                order,
                 match_nikud,
                 match_taamim,
                 ranking: &ranking,
             };
 
             let searcher = self.index_reader.searcher();
-            let key = request.session_key(
+            let order_kind = match order {
+                ResultsOrder::Relevance => None,
+                ResultsOrder::Catalogue => Some(OrderKind::Catalogue),
+                ResultsOrder::Generation => Some(OrderKind::Generation),
+            };
+            // Sample the mapping once. A concurrent change is observed by the next request,
+            // whose different epoch starts a fresh session instead of mixing two orders.
+            let ordering = order_kind
+                .map(|kind| {
+                    self.order_tables()
+                        .map(|(epoch, tables)| (kind, epoch, tables))
+                })
+                .transpose()?;
+            let mut key = request.session_key(
                 &searcher,
                 open.coordinator
                     .vector_set_info()
@@ -8979,6 +9400,12 @@ impl SearchEngine {
                     })
                     .collect()
             };
+            if let Some((_, epoch, _)) = &ordering {
+                // A vote can change which candidates belong to the complete ordered set.
+                // Its next page must therefore restart, rather than append an earlier book.
+                key.options
+                    .push_str(&format!(" order_epoch={epoch} votes={votes:?}"));
+            }
             // A search whose semantic half failed is searched again, but its pages still page;
             // a first page with marks other than its session's is ranked by them afresh.
             let kept = self.semantic_sessions.get(&key).filter(|kept| {
@@ -9047,15 +9474,17 @@ impl SearchEngine {
                 .saturating_add(1);
             let mut window = session.window;
             let mut exhausted = session.exhausted;
+            let collect_all = ordering.is_some();
+            let order_entries = collect_all && window == 0;
             let mut additions = if replace_unshown {
                 session.replace_unshown()
-            } else if session.len() < wanted && !exhausted {
+            } else if (collect_all || session.len() < wanted) && !exhausted {
                 session.reopen()
             } else {
                 Additions::default()
             };
             let mut expanded: Option<Expanded> = None;
-            while revote || (session.len_with(&additions) < wanted && !exhausted) {
+            while revote || ((collect_all || session.len_with(&additions) < wanted) && !exhausted) {
                 // Try the already fused depth first after a vote. A wider window is useful
                 // only when the updated ranking cannot fill the requested page at that depth.
                 let requested_window = if revote {
@@ -9066,11 +9495,13 @@ impl SearchEngine {
                         .saturating_add(1)
                         .max(u64::from(window).saturating_mul(2))
                 };
-                if replace_unshown && !revote {
+                if collect_all || (replace_unshown && !revote) {
+                    // No ordered page is shown before collection finishes. Keep one coherent
+                    // final fusion window, including its representatives and scores, rather
+                    // than carrying preliminary rankings from smaller windows into it.
                     additions = session.replace_unshown();
                 }
                 revote = false;
-                let capped = requested_window > u64::from(MAX_SEMANTIC_CANDIDATE_WINDOW);
                 window = requested_window.min(u64::from(MAX_SEMANTIC_CANDIDATE_WINDOW)) as u32;
                 let first = session.window == 0 && expanded.is_none();
                 let step = self.expand_semantic_session(
@@ -9083,14 +9514,18 @@ impl SearchEngine {
                     query_vector.as_deref(),
                     cancel,
                 )?;
-                exhausted = step.exhausted;
+                let at_cap = window >= MAX_SEMANTIC_CANDIDATE_WINDOW;
+                let needs_wider_window = !step.exhausted;
+                exhausted = step.exhausted || at_cap;
                 expanded = Some(match expanded.take() {
                     Some(earlier) => earlier.followed_by(step),
                     None => step,
                 });
-                if capped {
+                if at_cap && needs_wider_window {
                     let expanded = expanded.as_mut().expect("just set");
-                    expanded.capped_request = Some(requested_window);
+                    // An exact-MAX request is also incomplete when the collectors have not
+                    // exhausted their candidates. The next required depth exceeds the cap.
+                    expanded.capped_request = Some(requested_window.max(u64::from(window) + 1));
                 }
             }
             search_cancellation::look(cancel, SearchCheckpoint::Painting)?;
@@ -9100,6 +9535,16 @@ impl SearchEngine {
                 .map_or_else(SemanticTimings::default, |expanded| expanded.timings);
 
             session.commit(additions);
+            if order_entries {
+                let (kind, _, tables) = ordering.as_ref().expect("an ordered session");
+                session.order_before_showing(|first, second| {
+                    tables
+                        .key(*kind, first.item.id)
+                        .cmp(&tables.key(*kind, second.item.id))
+                        .then_with(|| first.item.file_path.cmp(&second.item.file_path))
+                        .then_with(|| first.item.id.cmp(&second.item.id))
+                });
+            }
             session.window = window;
             session.exhausted = exhausted;
             session.state.votes = votes;
@@ -9359,6 +9804,7 @@ impl SearchEngine {
                 fuzzy_max_distance,
                 retrieval_mode,
                 grouping,
+                &order,
                 match_nikud,
                 match_taamim,
                 SemanticError::new(
@@ -9900,8 +10346,8 @@ impl SearchEngine {
         search_cancellation::look(cancel, SearchCheckpoint::Hydration)?;
         let hydrate_started = Instant::now();
         let fused = result.group_count.unwrap_or(result.total_count);
-        let exhausted = (lexical_done && semantic_done && fused <= window)
-            || window >= MAX_SEMANTIC_CANDIDATE_WINDOW;
+        // Natural exhaustion, distinct from the hard cap imposed by the caller.
+        let exhausted = lexical_done && semantic_done && fused <= window;
 
         // Where each line a vector set's hit was resolved to is, by (book, id); empty for a
         // session built on this device, whose lines are hydrated by book and id.
@@ -10206,6 +10652,7 @@ impl SearchEngine {
         fuzzy_max_distance: u8,
         requested_mode: SemanticRetrievalMode,
         grouping: Option<SemanticGroupingMode>,
+        order: &ResultsOrder,
         match_nikud: bool,
         match_taamim: bool,
         why: SemanticError,
@@ -10261,6 +10708,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 grouping,
+                order,
             )?,
             SemanticLexicalMode::Fuzzy => self.search_and_count_smart_fuzzy(
                 query,
@@ -10271,6 +10719,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 grouping,
+                order,
             )?,
         };
         let hl = HighlightConfig::default();
@@ -12257,6 +12706,7 @@ impl SearchEngine {
         self.highlight_cache.clear();
         self.term_cache.lock().unwrap().clear();
         self.term_work.clear_idle();
+        prune_paging_identities(&self.paging_identities, true, None);
         if let Some(dictionary) = &self.magic_dict {
             dictionary.release_memory();
         }
@@ -13142,6 +13592,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
+        order: &ResultsOrder,
     ) -> Result<SearchPageResult> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (q, truncated) = self.build_smart_exact_query(query, facets, &voc, true)?;
@@ -13151,7 +13602,7 @@ impl SearchEngine {
             self.search_text_field(&voc)?,
             limit,
             offset,
-            &ResultsOrder::Relevance,
+            order,
             &HighlightConfig::default(),
             truncated,
             grouping.as_ref(),
@@ -16931,6 +17382,7 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
+        order: &ResultsOrder,
     ) -> Result<SearchPageResult> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
@@ -16941,7 +17393,7 @@ impl SearchEngine {
             self.search_text_field(&voc)?,
             limit,
             offset,
-            &ResultsOrder::Relevance,
+            order,
             &HighlightConfig::default(),
             truncated,
             grouping.as_ref(),

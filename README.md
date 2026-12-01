@@ -601,6 +601,31 @@ either side's scores, then the alphas, BM25's `k`, the threshold and the
 bonuses. That is what this option is for: the runs, and the tuning after them,
 happen from the application, without a release of the engine.
 
+### Ordering semantic results before paging
+
+`searchSemantic` accepts an optional `order: ResultsOrder`. Omitting it, or
+passing `ResultsOrder.relevance`, keeps the existing incremental relevance
+ranking. `ResultsOrder.catalogue` and `ResultsOrder.generation` collect the
+entire bounded candidate session before returning the first page, then use the
+same `setBookOrder` mapping as lexical search. Generation ties use catalogue
+order, followed by the line ID; books absent from the mapping follow mapped
+books. Grouping still chooses its representative by relevance and keeps its
+members with it; the display order sorts those representatives.
+
+The candidate window remains capped at **10,000**, not the whole corpus.
+`countsAreExact` stays false for sidecar-backed responses, and
+`candidateWindowTruncated` reports that the cap prevented further expansion,
+including when an expansion lands exactly on the cap. A client must show this
+limit when it describes the completeness of a chronological result list.
+Collecting before paging can take longer than the first relevance page; the
+same cancellation token remains effective throughout collection.
+
+Use one `paginationSessionId` for the pages of a search. Display order, the
+book-order mapping's epoch and the normalized votes identify an ordered
+session. If any of them changes before a continuation, `sessionRestarted`
+tells the caller to restart at offset zero rather than combine two orders.
+The lexical fallback applies the requested order before pagination as well.
+
 ### Marks on shown results
 
 `votes` carries the user's marks on lines: the search runs with the query moved

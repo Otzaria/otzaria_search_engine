@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2014279961;
+  int get rustContentHash => 1528748761;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -1060,7 +1060,7 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<SemanticSearchResponse>
-  crateApiSearchEngineSearchEngineSearchSemanticWithPaginationSession({
+  crateApiSearchEngineSearchEngineSearchSemanticOrdered({
     required SearchEngine that,
     required String query,
     required List<String> facets,
@@ -1075,6 +1075,7 @@ abstract class RustLibApi extends BaseApi {
     SemanticRankingOptions? ranking,
     List<SemanticVote>? votes,
     String? paginationSessionId,
+    ResultsOrder? order,
     required SemanticCancellationToken cancellation,
   });
 
@@ -7621,7 +7622,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<SemanticSearchResponse>
-  crateApiSearchEngineSearchEngineSearchSemanticWithPaginationSession({
+  crateApiSearchEngineSearchEngineSearchSemanticOrdered({
     required SearchEngine that,
     required String query,
     required List<String> facets,
@@ -7636,6 +7637,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SemanticRankingOptions? ranking,
     List<SemanticVote>? votes,
     String? paginationSessionId,
+    ResultsOrder? order,
     required SemanticCancellationToken cancellation,
   }) {
     return handler.executeNormal(
@@ -7665,6 +7667,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_opt_list_semantic_vote(votes, serializer);
           sse_encode_opt_String(paginationSessionId, serializer);
+          sse_encode_opt_box_autoadd_results_order(order, serializer);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSemanticCancellationToken(
             cancellation,
             serializer,
@@ -7681,7 +7684,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_semantic_error,
         ),
         constMeta:
-            kCrateApiSearchEngineSearchEngineSearchSemanticWithPaginationSessionConstMeta,
+            kCrateApiSearchEngineSearchEngineSearchSemanticOrderedConstMeta,
         argValues: [
           that,
           query,
@@ -7697,6 +7700,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           ranking,
           votes,
           paginationSessionId,
+          order,
           cancellation,
         ],
         apiImpl: this,
@@ -7705,10 +7709,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   TaskConstMeta
-  get kCrateApiSearchEngineSearchEngineSearchSemanticWithPaginationSessionConstMeta =>
+  get kCrateApiSearchEngineSearchEngineSearchSemanticOrderedConstMeta =>
       const TaskConstMeta(
         debugName:
-            "SearchEngine_search_semantic_with_pagination_session(dart_style=searchSemantic)",
+            "SearchEngine_search_semantic_ordered(dart_style=searchSemantic)",
         argNames: [
           "that",
           "query",
@@ -7724,6 +7728,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "ranking",
           "votes",
           "paginationSessionId",
+          "order",
           "cancellation",
         ],
       );
@@ -10857,6 +10862,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ResultsOrder dco_decode_box_autoadd_results_order(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_results_order(raw);
+  }
+
+  @protected
   SearchResult dco_decode_box_autoadd_search_result(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_search_result(raw);
@@ -11553,6 +11564,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ResultGrouping? dco_decode_opt_box_autoadd_result_grouping(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_result_grouping(raw);
+  }
+
+  @protected
+  ResultsOrder? dco_decode_opt_box_autoadd_results_order(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_results_order(raw);
   }
 
   @protected
@@ -13191,6 +13208,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ResultsOrder sse_decode_box_autoadd_results_order(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_results_order(deserializer));
+  }
+
+  @protected
   SearchResult sse_decode_box_autoadd_search_result(
     SseDeserializer deserializer,
   ) {
@@ -14247,6 +14272,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_result_grouping(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  ResultsOrder? sse_decode_opt_box_autoadd_results_order(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_results_order(deserializer));
     } else {
       return null;
     }
@@ -16263,6 +16301,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_results_order(
+    ResultsOrder self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_results_order(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_search_result(
     SearchResult self,
     SseSerializer serializer,
@@ -17211,6 +17258,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_result_grouping(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_results_order(
+    ResultsOrder? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_results_order(self, serializer);
     }
   }
 
@@ -20448,51 +20508,14 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     highlight: highlight,
   );
 
-  /// Search through the sidecar. Tantivy supplies scored lexical candidates, beside the
-  /// sidecar's semantic half rather than before it; the sidecar's coordinator alone performs
-  /// hybrid fusion/grouping. Semantic-only items are hydrated from Tantivy before crossing
-  /// FFI. The same for an artifact opened with [`Self::open_semantic_artifact`] and a
-  /// development session.
-  ///
-  /// Pages continue one another: a search's results are kept in the order shown, so each
-  /// line and group appears once and a page asked again is the same page; a commit, a
-  /// library or semantic change, ten idle minutes or eviction start afresh. A continuation
-  /// whose session was lost returns the first page with `session_restarted`, so the caller
-  /// replaces its displayed results. A changed page size also starts a new session.
-  /// `has_more` says whether a page follows; the counts describe the last candidate window.
-  ///
-  /// `votes` are the user's marks on lines (see [`Self::search_semantic_voted`]): the search
-  /// runs with the query moved toward what was marked relevant; when they change, the next
-  /// page ranks the results not yet shown again. `None` for none.
-  ///
-  /// Pass a unique `pagination_session_id` for each independent result list, and reuse
-  /// it on every page of that list. This keeps identical searches with different marks
-  /// independent. Without an id, requests with the same search parameters share paging.
-  ///
-  /// Quoted words are looked up verbatim, with adjacency inside each quoted phrase.
-  /// A single quotation covering the whole query uses `Exact`; words outside a quotation
-  /// keep the requested lexical mode. An acronym's gershayim (רמב"ם) quotes nothing.
-  ///
-  /// A semantic path that cannot serve is not an error here: the response falls
-  /// back to lexical results and says why, in `fallback_reason` and, as a value
-  /// to branch on, `fallback_kind`. What fails the call is the lexical half
-  /// failing, which is an `Internal` [`SemanticError`].
-  ///
-  /// `ranking` replaces, for this search, every parameter hybrid ranking runs on (see
-  /// [`SemanticRankingOptions`], whose defaults are unmeasured). `None` ranks by
-  /// [`SemanticRankingOptions::defaults`]. An option outside its range is refused before the
-  /// search runs, as `InvalidInput` naming it, whether or not a session is open to rank by
-  /// it: a build without semantic support ignores the options.
-  ///
-  /// `cancellation` abandons the search: once it is cancelled, the next look at it
-  /// ends the search with a `Cancelled` [`SemanticError`], never with lexical results
-  /// in its place. The search looks before its lexical phase, hands the token to the
-  /// sidecar, which looks throughout the semantic half (before and after it embeds the
-  /// query, every 1,024 records of the vector scan, before and after fusion), and looks
-  /// again before it hydrates the sidecar's results and before it paints the page; a
-  /// lexical fallback is looked at before it runs and once its page is ready. Required,
-  /// since flutter_rust_bridge 2.13 cannot pass an optional borrowed opaque type: an
-  /// application with nothing to cancel passes a fresh token, which changes nothing.
+  /// Semantic paging with an explicit display order. `None` retains relevance ordering.
+  /// Catalogue/generation collect the entire bounded candidate session before the first
+  /// page is shown, then order its representatives by the same book-order table as lexical
+  /// search. This does not turn semantic candidates into all matches in the corpus:
+  /// `counts_are_exact` stays false and a reached candidate cap is reported explicitly.
+  /// Unmapped books follow mapped books; generation ties use catalogue order, then line.
+  /// A changed order mapping or marks restart an ordered continuation rather than moving
+  /// already displayed results. Relevance sessions retain their incremental vote behavior.
   Future<SemanticSearchResponse> searchSemantic({
     required String query,
     required List<String> facets,
@@ -20507,9 +20530,10 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
     SemanticRankingOptions? ranking,
     List<SemanticVote>? votes,
     String? paginationSessionId,
+    ResultsOrder? order,
     required SemanticCancellationToken cancellation,
   }) => RustLib.instance.api
-      .crateApiSearchEngineSearchEngineSearchSemanticWithPaginationSession(
+      .crateApiSearchEngineSearchEngineSearchSemanticOrdered(
         that: this,
         query: query,
         facets: facets,
@@ -20524,6 +20548,7 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
         ranking: ranking,
         votes: votes,
         paginationSessionId: paginationSessionId,
+        order: order,
         cancellation: cancellation,
       );
 

@@ -133,6 +133,20 @@ impl<E, S> SemanticSession<E, S> {
         self.entries.len()
     }
 
+    /// Order a fully collected session before any page has been shown. A result and its
+    /// held line/group identities move together, so later duplicate checks remain valid.
+    pub(crate) fn order_before_showing(
+        &mut self,
+        mut compare: impl FnMut(&E, &E) -> std::cmp::Ordering,
+    ) {
+        assert_eq!(self.shown, 0, "cannot reorder pages already shown");
+        let entries = std::mem::take(&mut self.entries);
+        let holds = std::mem::take(&mut self.holds);
+        let mut paired: Vec<_> = entries.into_iter().zip(holds).collect();
+        paired.sort_by(|(first, _), (second, _)| compare(first, second));
+        (self.entries, self.holds) = paired.into_iter().unzip();
+    }
+
     /// The results from `offset`, at most `limit` of them.
     pub(crate) fn page(&self, offset: u32, limit: u32) -> &[E] {
         let start = (offset as usize).min(self.entries.len());

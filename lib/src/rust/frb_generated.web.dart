@@ -298,6 +298,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ResultGrouping dco_decode_box_autoadd_result_grouping(dynamic raw);
 
   @protected
+  ResultsOrder dco_decode_box_autoadd_results_order(dynamic raw);
+
+  @protected
   SearchResult dco_decode_box_autoadd_search_result(dynamic raw);
 
   @protected
@@ -581,6 +584,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ResultGrouping? dco_decode_opt_box_autoadd_result_grouping(dynamic raw);
+
+  @protected
+  ResultsOrder? dco_decode_opt_box_autoadd_results_order(dynamic raw);
 
   @protected
   SearchResult? dco_decode_opt_box_autoadd_search_result(dynamic raw);
@@ -1129,6 +1135,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ResultsOrder sse_decode_box_autoadd_results_order(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SearchResult sse_decode_box_autoadd_search_result(
     SseDeserializer deserializer,
   );
@@ -1492,6 +1503,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ResultGrouping? sse_decode_opt_box_autoadd_result_grouping(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ResultsOrder? sse_decode_opt_box_autoadd_results_order(
     SseDeserializer deserializer,
   );
 
@@ -2190,6 +2206,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_results_order(
+    ResultsOrder self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_search_result(
     SearchResult self,
     SseSerializer serializer,
@@ -2644,6 +2666,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_result_grouping(
     ResultGrouping? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_results_order(
+    ResultsOrder? self,
     SseSerializer serializer,
   );
 

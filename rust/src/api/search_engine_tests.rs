@@ -12971,6 +12971,7 @@ mod semantic_sessions {
                 None,
                 votes,
                 Some(id.to_string()),
+                ResultsOrder::Relevance,
                 token,
             )
         };
