@@ -13208,7 +13208,7 @@ mod semantic_sessions {
                 Some(id.to_string()),
                 ResultsOrder::Relevance,
                 token,
-                &std::sync::Arc::default(),
+                None,
             )
         };
         let token = SemanticCancellationToken::new();

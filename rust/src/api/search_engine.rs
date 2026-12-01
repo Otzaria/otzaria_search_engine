@@ -9134,9 +9134,6 @@ impl SearchEngine {
         cancellation: &SemanticCancellationToken,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         // FRB 2.13 hashes exported Rust function names, so the wire name changes when the
         // arguments or response change. Dart's public name remains searchSemantic.
         self.search_semantic_in_session(
@@ -9155,7 +9152,7 @@ impl SearchEngine {
             pagination_session_id,
             ResultsOrder::Relevance,
             cancellation,
-            &ranges,
+            line_ranges,
         )
     }
 
@@ -9200,7 +9197,7 @@ impl SearchEngine {
             ranking,
             &[],
             cancellation,
-            line_ranges.clone(),
+            line_ranges,
         )
     }
 
@@ -9229,9 +9226,6 @@ impl SearchEngine {
         cancellation: &SemanticCancellationToken,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         self.search_semantic_in_session(
             query,
             facets,
@@ -9248,7 +9242,7 @@ impl SearchEngine {
             None,
             ResultsOrder::Relevance,
             cancellation,
-            &ranges,
+            line_ranges,
         )
     }
 
@@ -9281,9 +9275,6 @@ impl SearchEngine {
         cancellation: &SemanticCancellationToken,
         line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
-        let ranges =
-            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
-
         self.search_semantic_in_session(
             query,
             facets,
@@ -9300,7 +9291,7 @@ impl SearchEngine {
             pagination_session_id,
             order.unwrap_or(ResultsOrder::Relevance),
             cancellation,
-            &ranges,
+            line_ranges,
         )
     }
 
@@ -9323,9 +9314,11 @@ impl SearchEngine {
         pagination_session_id: Option<String>,
         order: ResultsOrder,
         cancellation: &SemanticCancellationToken,
-        ranges: &Arc<crate::line_ranges::LineRanges>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         search_cancellation::look(&cancellation.flag, SearchCheckpoint::Start)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
         let mut normalized_facets = facets.clone();
         normalized_facets.sort();
         normalized_facets.dedup();
@@ -9421,7 +9414,7 @@ impl SearchEngine {
                     order,
                     mapping_epoch,
                     normalized_votes,
-                    ranges,
+                    &ranges,
                     page_cache::snapshot_of(&self.index_reader.searcher())
                 )
             )
@@ -9451,7 +9444,7 @@ impl SearchEngine {
                 pagination_session_id.clone(),
                 order,
                 cancellation,
-                ranges,
+                &ranges,
             )
         };
         let mut response = run(if restart { 0 } else { offset })?;

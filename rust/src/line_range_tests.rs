@@ -33,6 +33,111 @@ fn range(path: &str, start: u32, end: Option<u32>) -> BookLineRange {
     }
 }
 
+#[test]
+fn semantic_entry_points_cancel_before_invalid_ranges_are_normalized() {
+    use crate::search_cancellation::{cancelling_at, SearchCheckpoint};
+    let (engine, _dir) = engine(&[("id:7", "/א", "מחט".into())]);
+    let bad = || Some(vec![range("id:7", 3, Some(2))]);
+    let token = SemanticCancellationToken::new();
+    token.cancel();
+    let check = |result: Result<SemanticSearchResponse, SemanticError>,
+                 points: Vec<SearchCheckpoint>| {
+        assert_eq!(result.err().unwrap().kind, SemanticErrorKind::Cancelled);
+        assert_eq!(points, [SearchCheckpoint::Start]);
+    };
+    let (result, points) = cancelling_at(None, || {
+        engine.search_semantic_voted(
+            "מחט".into(),
+            vec![],
+            1,
+            0,
+            SemanticLexicalMode::Exact,
+            0,
+            SemanticRetrievalMode::Hybrid,
+            None,
+            false,
+            false,
+            None,
+            &[],
+            &token,
+            bad(),
+        )
+    });
+    check(result, points);
+    let (result, points) = cancelling_at(None, || {
+        engine.search_semantic_ordered(
+            "מחט".into(),
+            vec![],
+            1,
+            0,
+            SemanticLexicalMode::Exact,
+            0,
+            SemanticRetrievalMode::Hybrid,
+            None,
+            false,
+            false,
+            None,
+            None,
+            None,
+            None,
+            &token,
+            bad(),
+        )
+    });
+    check(result, points);
+    #[cfg(feature = "flutter-bridge")]
+    {
+        let (result, points) = cancelling_at(None, || {
+            engine.search_semantic_with_pagination_session(
+                "מחט".into(),
+                vec![],
+                1,
+                0,
+                SemanticLexicalMode::Exact,
+                0,
+                SemanticRetrievalMode::Hybrid,
+                None,
+                false,
+                false,
+                None,
+                None,
+                None,
+                &token,
+                bad(),
+            )
+        });
+        check(result, points);
+    }
+    let (result, points) = cancelling_at(None, || {
+        engine.search_semantic_ordered(
+            "מחט".into(),
+            vec![],
+            1,
+            0,
+            SemanticLexicalMode::Exact,
+            0,
+            SemanticRetrievalMode::Hybrid,
+            None,
+            false,
+            false,
+            None,
+            None,
+            None,
+            None,
+            &SemanticCancellationToken::new(),
+            None,
+        )
+    });
+    assert!(result.is_ok());
+    assert_eq!(
+        points
+            .iter()
+            .filter(|&&p| p == SearchCheckpoint::Start)
+            .count(),
+        1
+    );
+}
+
 fn exact(
     engine: &SearchEngine,
     query: &str,
