@@ -73,6 +73,18 @@ pub fn pardes_chunking() -> ChunkerConfig {
     }
 }
 
+/// Frozen Daas profile supported by the remote model catalogue.
+/// The persisted Meivin key column is deliberately unchanged.
+pub fn daas_p256_chunking() -> ChunkerConfig {
+    ChunkerConfig {
+        chunking_version: 3,
+        embedding_text_version: 3,
+        normalization_version: 4,
+        max_windows_per_line: 255,
+        ..production_chunking()
+    }
+}
+
 /// Candidate recipe. Published legacy vectors keep their original runtime recipe.
 pub fn next_production_chunking() -> ChunkerConfig {
     ChunkerConfig {
@@ -86,7 +98,7 @@ pub fn next_production_chunking() -> ChunkerConfig {
 /// Every recipe currently supported by the application's live resolver. Keep this
 /// closed independently of offline build recipes: registering a plan does not prove
 /// that the interactive resolver can recompute that recipe's keys on a device.
-pub fn keyed_chunkings() -> [ChunkerConfig; 4] {
+pub fn keyed_chunkings() -> [ChunkerConfig; 5] {
     let production = production_chunking();
     let anchor = production.anchor();
     [
@@ -94,6 +106,7 @@ pub fn keyed_chunkings() -> [ChunkerConfig; 4] {
         anchor,
         pardes_chunking(),
         next_production_chunking(),
+        daas_p256_chunking(),
     ]
 }
 
@@ -972,12 +985,18 @@ mod tests {
                 WINDOWS_CHUNKING_IDENTITY,
                 PUBLISHED_CHUNKING_IDENTITY,
                 pardes_chunking().identity(),
-                next_production_chunking().identity()
+                next_production_chunking().identity(),
+                daas_p256_chunking().identity()
             ]
         );
         assert_eq!(
             keyed_chunking(PUBLISHED_CHUNKING_IDENTITY),
             Some(production_chunking().anchor())
+        );
+        assert_eq!(daas_p256_chunking().identity(), 5649720201833056504);
+        assert_eq!(
+            keyed_chunking(5649720201833056504),
+            Some(daas_p256_chunking())
         );
         assert_eq!(keyed_chunking(PUBLISHED_CHUNKING_IDENTITY ^ 1), None);
         assert_eq!(
