@@ -76,9 +76,29 @@ def main():
         row = runner.command('identity-child-churn', [sys.executable, '-c', program], 30)
         observations = [verify_observations(runner, row, True)]
         assert (runner.output / row['name'] / 'stdout.log').read_text(encoding='utf-8').strip() == 'child-churn-48-natural-exits'
+        events = row['process'].get('image_query_exit_events', [])
+        runner.manifest['image_query_exit_recovery_observed'] = bool(events)
+        assert events, 'Churn finished without exercising image-query exit confirmation; diagnostic is inconclusive.'
+        for event in events:
+            assert event['operation'] == 'QueryFullProcessImageNameW'
+            assert event['in_owned_job'] is True and event['exit_confirmed'] is True
+            assert event['status'] == 'exited_before_complete_sample'
+            assert event['wait_result'] == 'WAIT_OBJECT_0' and 0 < event['wait_requested_ms'] <= 50
+            assert event['same_handle_times']['creation_filetime'] > 0
+            assert event['original_error'] and event['original_traceback'] and not event['confirmation_errors']
+            assert event['image_path'] is None and event['memory_observation'] is None
+            assert event['lifetime_memory_peak_known'] is False
+        samples = [json.loads(line) for line in
+                   (runner.output / row['name'] / 'resources.jsonl').read_text(encoding='utf-8').splitlines()]
+        assert [event for sample in samples for event in sample['image_query_exit_events']] == events
+        assert sum(sample['image_and_memory_sample_gaps'] for sample in samples) == len(events)
+        assert row['sampling_coverage']['exit_confirmed_incomplete_samples'] == len(events)
         runner.manifest['diagnostic_contract'] = {
             'waves': 8, 'children_per_wave': 6, 'explicit_children_total': 48,
-            'stage_seconds': 30, 'no_change_to_error_admission': True,
+            'stage_seconds': 30, 'image_query_exit_wait_cap_ms': 50,
+            'image_query_error_admitted_only_after_same_handle_exit': True,
+            'active_process_image_query_failure_is_fatal': True,
+            'missing_image_and_memory_are_explicit_gaps_not_zeroes': True,
             'passing_diagnostic_does_not_explain_prior_permission_error': True}
         runner.resource_guard()
         runner.manifest['identity_observations'] = observations

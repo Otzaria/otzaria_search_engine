@@ -189,8 +189,12 @@ class Runner:
                     if elapsed >= cap:
                         raise TimeoutError('Stage exceeded its declared cap.')
                     guard = self.resource_guard()
-                    processes = job.sample()
-                    sample = {'elapsed_seconds': elapsed, 'at': utc(), **guard, 'processes': processes}
+                    gap_start = len(job.record.get('image_query_exit_events', []))
+                    processes = job.sample(min(clock + cap, self.deadline - CLEANUP_SECONDS))
+                    gaps = job.record.get('image_query_exit_events', [])[gap_start:]
+                    sample = {'elapsed_seconds': elapsed, 'at': utc(), **guard, 'processes': processes,
+                              'image_query_exit_events': gaps,
+                              'image_and_memory_sample_gaps': len(gaps)}
                     output.write(json.dumps(sample) + '\n')
                     output.flush()
                     resources.append(sample)
@@ -235,7 +239,7 @@ class Runner:
                     # Cargo must have reported its successful executable before
                     # deliberate setup cleanup; no daemon identity is assumed.
                     row['cargo_executable_before_cleanup'] = str(self.release_artifact(directory))
-                row['post_root_owned_processes'] = job.sample()
+                row['post_root_owned_processes'] = job.sample(min(clock + cap, self.deadline - CLEANUP_SECONDS))
                 row['completion_policy'] = 'natural_root_then_owned_build_cleanup'
             if time.monotonic() - clock >= cap:
                 raise TimeoutError('Stage exceeded its declared cap.')
@@ -257,6 +261,20 @@ class Runner:
             if job is not None:
                 job.cleanup()
                 row['process'] = job.record
+                image_events = job.record.get('image_query_exit_events', [])
+                confirmed = [event for event in image_events
+                             if event['status'] == 'exited_before_complete_sample']
+                row['sampling_coverage'] = {
+                    'image_query_failure_events': len(image_events),
+                    'exit_confirmed_incomplete_samples': len(confirmed),
+                    'exit_confirmed_process_identities': len({
+                        (event['pid'], event['same_handle_times']['creation_filetime'])
+                        for event in confirmed}),
+                    'total_exit_confirmation_wait_seconds': sum(
+                        event.get('wait_elapsed_seconds', 0) for event in image_events),
+                    'missing_memory_not_imputed': True,
+                    'all_short_lived_process_gaps_enumerated': False,
+                }
             row['finished_at'] = utc()
             row['elapsed_seconds'] = time.monotonic() - clock
             row['preparation_start_witness'] = witness

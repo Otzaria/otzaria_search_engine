@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import time
+import traceback
 from ctypes import wintypes as W
 from pathlib import Path
 
@@ -205,7 +206,45 @@ class OwnedJob:
             raise RuntimeError('Owned job process inventory exceeds the bounded capacity.')
         return list(result.ids[:result.count])
 
-    def sample(self):
+    def confirm_image_query_exit(self, handle, pid, error, deadline):
+        """Admit a missing sample only after positive exit on this retained handle."""
+        event = {'operation': 'QueryFullProcessImageNameW', 'pid': pid,
+                 'original_error': repr(error), 'original_winerror': getattr(error, 'winerror', None),
+                 'original_traceback': traceback.format_exc(), 'in_owned_job': True,
+                 'status': 'confirmation_pending', 'exit_confirmed': False,
+                 'image_path': None, 'memory_observation': None,
+                 'lifetime_memory_peak_known': False, 'confirmation_errors': []}
+        self.record.setdefault('image_query_exit_events', []).append(event)
+        try:
+            event['same_handle_times'] = self.api.times(handle)
+            creation = event['same_handle_times']['creation_filetime']
+            if type(creation) is not int or creation <= 0:
+                raise RuntimeError('Missing creation identity for failed image query.')
+            remaining_ms = int((deadline - time.monotonic()) * 1000)
+            timeout_ms = min(50, remaining_ms)
+            event['wait_requested_ms'] = max(0, timeout_ms)
+            if timeout_ms <= 0:
+                raise TimeoutError('No stage/controller budget for exit confirmation.')
+            wait_started = time.monotonic()
+            event['wait_started_elapsed_seconds'] = wait_started - self.started
+            try:
+                event['exit_confirmed'] = self.api.exited(handle, timeout_ms)
+            finally:
+                event['wait_elapsed_seconds'] = time.monotonic() - wait_started
+            if time.monotonic() >= deadline:
+                raise TimeoutError('Exit confirmation reached the stage/controller deadline.')
+            event['wait_result'] = 'WAIT_OBJECT_0' if event['exit_confirmed'] else 'WAIT_TIMEOUT'
+            if event['exit_confirmed']:
+                event['status'] = 'exited_before_complete_sample'
+                return
+            event['status'] = 'still_active_after_bounded_wait'
+        except BaseException as confirmation_error:
+            event['status'] = 'confirmation_failed'
+            event['confirmation_errors'].append(repr(confirmation_error))
+        # The original image-query failure, not a context error, remains primary.
+        raise error
+
+    def sample(self, deadline):
         result = []
         for pid in self.pids():
             handle = None
@@ -237,11 +276,9 @@ class OwnedJob:
                     image_path = self.api.image(handle)
                 except OSError as error:
                     pending_api_error = error
-                    operation = 'WaitForSingleObject after image query failure'
-                    if self.api.exited(handle):
-                        continue
                     operation = 'QueryFullProcessImageNameW'
-                    raise error
+                    self.confirm_image_query_exit(handle, pid, error, deadline)
+                    continue
                 counters = MemoryCounters()
                 counters.cb = ctypes.sizeof(counters)
                 operation = 'K32GetProcessMemoryInfo'
@@ -259,7 +296,7 @@ class OwnedJob:
                                'private_bytes': counters.private_bytes,
                                'os_peak_working_set_bytes': counters.peak_working_set})
             except BaseException as primary:
-                # Observation only: every existing error still aborts the command.
+                # Every unconfirmed error still aborts the command.
                 # Context collection must never hide or replace that primary error.
                 context = {'operation': operation, 'pid': pid,
                            'primary_error': repr(primary),

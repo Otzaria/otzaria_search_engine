@@ -4,10 +4,18 @@ Dispatch explicitly selects either `measurements` or `diagnostic-only`. The
 diagnostic now uses eight bounded waves of six short Python children, a 30-second
 stage and a 120-second controller including 30 seconds for cleanup, with no Rust
 or corpus work. Failed sampler calls retain the API operation, PID, original
-Windows error, same-handle observations and traceback; admission is unchanged.
-This diagnoses the unattributed Access Denied during build setup at `7882377`,
-without accepting that failed run or assuming the failed call's identity. A
-passing churn control alone does not explain that earlier error.
+Windows error, same-handle observations and traceback. The `e15454b` diagnostic
+identified an image-name query failure, but its two immediate waits did not prove
+exit. The next diagnostic permits only that query failure to wait up to 50 ms on
+the same Job-checked handle, within the stage/controller deadline. Positive exit
+plus creation identity is required; a live process, failed wait, missing identity
+or exhausted budget preserves the original failure. Every admitted event retains
+its error/traceback, wait duration and missing image/memory observation. Gap counts
+are explicit; missing memory is never replaced by zero or treated as a known peak.
+These counts cover observed image-query failures, not every possible short-lived
+process. The diagnostic is inconclusive unless this branch is actually exercised.
+It does not explain the unattributed Access Denied during build setup at `7882377`,
+accept any failed run, or authorize a full benchmark by itself.
 
 The earlier two-control diagnostic at
 `242d168` recorded `conhost.exe` even for a Python root with no explicit spawn;
