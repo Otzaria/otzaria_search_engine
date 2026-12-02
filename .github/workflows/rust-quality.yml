@@ -46,7 +46,7 @@ jobs:
         if: inputs.mode == 'measurements'
         shell: pwsh
         timeout-minutes: 2
-        run: python -B -m unittest discover -s tool/windows_corpus -p test_results.py -v
+        run: python -B -m unittest discover -s tool/windows_corpus -p 'test_*.py' -v
       - name: Pilot and five paired rounds on the same host
         if: inputs.mode == 'measurements'
         shell: pwsh

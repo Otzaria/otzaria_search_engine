@@ -1,12 +1,14 @@
 # Issue 2996: bounded Windows Release engine measurements
 
-The current dispatch explicitly selects `diagnostic-only`: two short Python
-process controls record executable image identities from the same Job-checked
-handles as the memory samples. Its controller is limited to 120 seconds,
-including 30 seconds for cleanup; it performs no Rust, corpus, index or search
-work. A successful diagnostic is not a completed benchmark. The failed `fd088`
-attempt and its original singleton admission remain unchanged. The full recipe
-below is available only through the separate `measurements` dispatch choice.
+Dispatch explicitly selects either `measurements` or `diagnostic-only`. The
+diagnostic uses two short Python controls, a 120-second controller including 30
+seconds for cleanup, and no Rust or corpus work. The actual diagnostic at
+`242d168` recorded `conhost.exe` even for a Python root with no explicit spawn;
+its second control also recorded the deliberately launched Python child. Both
+Jobs finished naturally. This does not identify the old `fd088` child
+retroactively, and that failed benchmark remains incomplete. The full recipe
+below now records exact-root and whole-Job memory separately without excluding
+any sampled child. A successful diagnostic alone is not a completed benchmark.
 
 This research branch runs one benchmark job through `workflow_dispatch`. It does
 not run, replace on the default branch, or claim success for the normal Rust and
@@ -86,22 +88,32 @@ estimate. No latency SLO or historical-code speedup is claimed.
 
 A Windows Job Object owns each process before its suspended main thread is
 resumed. Descendants cannot escape through a creation race. Process handles and
-job membership bind 100 ms samples to their identities. The output separates
-working-set resident bytes, private bytes, and OS working-set high-water
-observations. Preparation buffer/spill/lock/read diagnostics remain separate:
-their budget is not a process-RSS limit. This engine-process memory is not total
-Flutter-app RSS. OS/index caches remain warm; each measurement uses a fresh
-process. Resource observations and process-owned cleanup are retained on failure.
+job membership bind 100 ms samples to PID, creation FILETIME and executable image
+path from the same process handle. The exact root must match the built executable;
+all sampled members remain in the whole-Job sum. Stable image identity and natural
+root/Job completion are required; no helper-name allowlist or child exclusion is
+used. The output separates root-only working set/private bytes from sums over the
+whole sampled Job, plus explicitly named OS high-water observations. Summed working
+sets may count shared resident pages more than once; short-lived members or peaks
+can fall between samples. Preparation buffer/spill/lock/read diagnostics remain
+separate: their budget is not a process-RSS limit. Neither resource scope is total
+Flutter-app RSS. OS/index caches remain warm; each measurement uses a fresh process.
+Resource observations and process-owned cleanup are retained on failure.
 
-Before SDK setup, actual Windows controls exercise a natural exit, a timed-out
-parent with children, and a successful parent that leaves a live child. The last
+Before SDK setup, actual Windows controls exercise a sampled natural root, a
+timed-out parent with children, a successful parent that leaves a live child, and
+a parent with a sampled child that finishes naturally. Both natural controls
+exercise the same identity and root/whole-Job admission as the measured phases.
+The live-child
 control covers an explicit build-only teardown policy: after a natural root exit
 of zero and Cargo's successful executable report, still-owned build descendants
 may be terminated through that same private Job. Their PID/creation identities,
 termination and empty-Job proof are retained. This does not identify them as
 compiler daemons or count setup as measurement. The executable is checked after
 cleanup. Every measured phase still requires natural completion without forced
-termination; its result parser and process checks are unchanged.
+termination; the result parser is unchanged. Seven additional resource-admission
+controls preserve separate root/Job totals and reject unowned samples, missing/drifting images, wrong root identity, forced or
+failed completion, missing roots and duplicate/invalid memory observations.
 
 Only small manifests, raw sample/log files, summaries and SHA inventories are
 uploaded. Corpus files, indexes, build caches and models are excluded. The

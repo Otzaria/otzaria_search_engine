@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 from results import CASES, TEST_NAME, summarize, validate
+from resources import normalized_image, summarize_owned_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = 'ee0555d14522fdf836cfd0aed52368aea6f6955c'
@@ -431,7 +432,7 @@ class Runner:
                     'samples_argument': samples, 'spools_absent_before': True})
         assert row['resource_summary']['process_samples'] > 0
         sampled = [json.loads(line) for line in (directory / 'resources.jsonl').read_text().splitlines()]
-        assert {p['pid'] for sample in sampled for p in sample['processes']} == {row['process']['pid']}, 'Unexpected measured child process.'
+        self.accept_owned_tree(row, sampled, str(self.binary))
         parsed = validate(directory, mode, samples, row['preparation_start_witness'], self.expected_fingerprints)
         if mode == 'build':
             self.index_docs = parsed['indexing']['docs']
@@ -454,8 +455,20 @@ class Runner:
         self.save()
         return row
 
+    def accept_owned_tree(self, row, sampled, executable):
+        admitted = summarize_owned_tree(sampled, row['process'], executable)
+        # Existing whole-Job measurements must be preserved exactly, not silently
+        # replaced by the smaller root-only values.
+        for field in ('sampled_tree_working_set_peak_bytes', 'sampled_tree_private_peak_bytes'):
+            assert admitted['resource_summary'][field] == row['resource_summary'][field]
+        row['resource_summary'].update(admitted.pop('resource_summary'))
+        row.update(admitted)
+        self.save()
+
     def run(self):
-        self.command('owned-normal-control', [sys.executable, '-c', 'print("owned-control-ok")'], 10)
+        row = self.command('owned-normal-control', [sys.executable, '-c', 'import time; print("owned-control-ok"); time.sleep(1.0)'], 10)
+        sampled = [json.loads(line) for line in (self.output / row['name'] / 'resources.jsonl').read_text().splitlines()]
+        self.accept_owned_tree(row, sampled, sys.executable)
         self.command('owned-timeout-control', [sys.executable, '-c',
                      'import subprocess,sys,time; subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"]); time.sleep(30)'],
                      1, expected_timeout=True)
@@ -467,6 +480,12 @@ class Runner:
         assert control['owned_build_cleanup_accepted']
         assert control['process']['natural_exit'] and control['process']['exit_code'] == 0
         assert control['process']['before_cleanup_pids'] and control['process']['owned_job_empty']
+        row = self.command('owned-natural-child-control', [sys.executable, '-c',
+                           'import subprocess,sys,time; p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(0.7)"]); time.sleep(1.0); assert p.wait()==0'], 10)
+        sampled = [json.loads(line) for line in (self.output / row['name'] / 'resources.jsonl').read_text().splitlines()]
+        self.accept_owned_tree(row, sampled, sys.executable)
+        assert any(not item['root'] and normalized_image(item['image_path']) == normalized_image(sys.executable)
+                   for item in row['process_inventory']), 'The explicit natural child was not observed.'
         self.prepare_data()
         self.build()
         self.phase('initial-index-build', 'build', cap=300)
