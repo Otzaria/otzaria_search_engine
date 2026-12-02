@@ -85,6 +85,16 @@ their budget is not a process-RSS limit. This engine-process memory is not total
 Flutter-app RSS. OS/index caches remain warm; each measurement uses a fresh
 process. Resource observations and process-owned cleanup are retained on failure.
 
+Before SDK setup, actual Windows controls exercise a natural exit, a timed-out
+parent with children, and a successful parent that leaves a live child. The last
+control covers an explicit build-only teardown policy: after a natural root exit
+of zero and Cargo's successful executable report, still-owned build descendants
+may be terminated through that same private Job. Their PID/creation identities,
+termination and empty-Job proof are retained. This does not identify them as
+compiler daemons or count setup as measurement. The executable is checked after
+cleanup. Every measured phase still requires natural completion without forced
+termination; its result parser and process checks are unchanged.
+
 Only small manifests, raw sample/log files, summaries and SHA inventories are
 uploaded. Corpus files, indexes, build caches and models are excluded. The
 existing Flutter snapshot/cancellation tests and full app Release/first-paint

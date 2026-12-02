@@ -161,8 +161,12 @@ class Runner:
         assert memory >= FLOOR_MEMORY, ('Available-memory floor', memory)
         return {'free_disk_bytes': disk, 'available_physical_bytes': memory}
 
-    def command(self, name, argv, cap, env=None, measurement=None, expected_timeout=False):
+    def command(self, name, argv, cap, env=None, measurement=None, expected_timeout=False,
+                close_build_descendants=False):
         from owned_job import OwnedJob
+        if close_build_descendants:
+            assert name in ('owned-build-cleanup-control', 'build-release')
+            assert measurement is None and not expected_timeout
         self.source_guard()
         self.resource_guard()
         directory = self.output / name
@@ -216,11 +220,21 @@ class Runner:
             self.resource_guard()
             job.record['exit_code'] = job.exit_code()
             job.record['natural_exit'] = True
-            # A successful root with live descendants is not a completed owned job.
+            # Every measurement requires natural completion of its entire Job.
+            # Build setup may explicitly close still-owned helpers after success.
             until = time.monotonic() + 5
             while job.pids() and time.monotonic() < until:
                 time.sleep(0.05)
-            assert not job.pids(), 'Owned descendants outlived the root process.'
+            remaining = job.pids()
+            if remaining:
+                assert close_build_descendants, 'Owned descendants outlived the root process.'
+                assert job.record['exit_code'] == 0
+                if name == 'build-release':
+                    # Cargo must have reported its successful executable before
+                    # deliberate setup cleanup; no daemon identity is assumed.
+                    row['cargo_executable_before_cleanup'] = str(self.release_artifact(directory))
+                row['post_root_owned_processes'] = job.sample()
+                row['completion_policy'] = 'natural_root_then_owned_build_cleanup'
             if time.monotonic() - clock >= cap:
                 raise TimeoutError('Stage exceeded its declared cap.')
             self.resource_guard()
@@ -277,7 +291,14 @@ class Runner:
             return row
         if primary is not None:
             raise primary
-        assert cleanup_ok and not job.record['terminated']
+        assert cleanup_ok
+        if job.record['terminated']:
+            assert close_build_descendants and job.record['natural_exit'] and job.record['exit_code'] == 0
+            identities = row['post_root_owned_processes']
+            assert all(p['creation_filetime'] > 0 for p in identities)
+            assert set(job.record['before_cleanup_pids']) <= {p['pid'] for p in identities}
+            row['owned_build_cleanup_accepted'] = True
+            self.save()
         return row
 
     def download(self, url, destination, size, expected_sha, deadline, combined=None):
@@ -359,6 +380,17 @@ class Runner:
             path.unlink()
         self.save()
 
+    def release_artifact(self, directory):
+        messages = [json.loads(line) for line in (directory / 'stdout.log').read_text(encoding='utf-8').splitlines()]
+        assert [value for value in messages if value.get('reason') == 'build-finished'] == [
+            {'reason': 'build-finished', 'success': True}]
+        artifacts = [Path(value['executable']).resolve() for value in messages
+                     if value.get('reason') == 'compiler-artifact'
+                     and value.get('executable') and value['profile']['test']]
+        assert len(artifacts) == 1 and artifacts[0].suffix.lower() == '.exe'
+        assert artifacts[0].is_relative_to(self.work / 'target')
+        return artifacts[0]
+
     def build(self):
         self.command('install-rust-toolchain', ['rustup', 'toolchain', 'install', RUST, '--profile', 'minimal'], 600)
         self.command('rust-version', ['rustup', 'run', RUST, 'rustc', '-vV'], 20)
@@ -366,15 +398,9 @@ class Runner:
         assert 'release: 1.99.0' in version and 'host: x86_64-pc-windows-msvc' in version
         self.command('build-release', ['rustup', 'run', RUST, 'cargo', 'test', '--manifest-path', 'rust/Cargo.toml',
                                        '--locked', '--release', '--no-default-features', '--features', 'sqlite-bundled',
-                                       '--lib', '--no-run', '--message-format=json-render-diagnostics'], 1200)
-        artifacts = []
-        for line in (self.output / 'build-release/stdout.log').read_text(encoding='utf-8').splitlines():
-            value = json.loads(line)
-            if value.get('reason') == 'compiler-artifact' and value.get('executable') and value['profile']['test']:
-                artifacts.append(Path(value['executable']).resolve())
-        assert len(artifacts) == 1 and artifacts[0].suffix.lower() == '.exe'
-        self.binary = artifacts[0]
-        assert self.binary.is_relative_to(self.work / 'target')
+                                       '--lib', '--no-run', '--message-format=json-render-diagnostics'], 1200,
+                     close_build_descendants=True)
+        self.binary = self.release_artifact(self.output / 'build-release')
         self.binary_hash = sha(self.binary)
         self.manifest['binary'] = {'path': str(self.binary), 'sha256': self.binary_hash,
                                    'release': True, 'features': ['sqlite-bundled'],
@@ -435,6 +461,12 @@ class Runner:
                      1, expected_timeout=True)
         control = self.manifest['stages'][-1]
         assert len(control['process']['before_cleanup_pids']) >= 2
+        control = self.command('owned-build-cleanup-control', [sys.executable, '-c',
+                               'import subprocess,sys; subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"]); print("parent-exit-zero")'],
+                               10, close_build_descendants=True)
+        assert control['owned_build_cleanup_accepted']
+        assert control['process']['natural_exit'] and control['process']['exit_code'] == 0
+        assert control['process']['before_cleanup_pids'] and control['process']['owned_job_empty']
         self.prepare_data()
         self.build()
         self.phase('initial-index-build', 'build', cap=300)
