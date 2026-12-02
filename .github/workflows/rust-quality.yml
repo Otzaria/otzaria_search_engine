@@ -3,6 +3,15 @@ name: Issue 2996 Windows Release corpus measurements
 # Research branch only. This is not the normal Rust/Semantic CI matrix.
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Explicitly select the short identity diagnostic or full measurements
+        required: true
+        type: choice
+        default: diagnostic-only
+        options:
+          - diagnostic-only
+          - measurements
 
 permissions:
   contents: read
@@ -14,9 +23,9 @@ concurrency:
 jobs:
   measurements:
     if: github.ref == 'refs/heads/measure/2996-windows-release-corpus-a-20261202'
-    name: Bounded real-corpus Windows Release benchmark
+    name: ${{ inputs.mode == 'diagnostic-only' && 'Bounded process identity diagnostic' || 'Bounded real-corpus Windows Release benchmark' }}
     runs-on: windows-2022
-    timeout-minutes: 95
+    timeout-minutes: ${{ inputs.mode == 'diagnostic-only' && 5 || 95 }}
     steps:
       - name: Preserve exact source bytes
         shell: pwsh
@@ -34,15 +43,24 @@ jobs:
           python-version: '3.13'
           architecture: x64
       - name: Validate measurement acceptance controls
+        if: inputs.mode == 'measurements'
         shell: pwsh
         timeout-minutes: 2
         run: python -B -m unittest discover -s tool/windows_corpus -p test_results.py -v
       - name: Pilot and five paired rounds on the same host
+        if: inputs.mode == 'measurements'
         shell: pwsh
         timeout-minutes: 91
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python -B tool/windows_corpus/run.py
+      - name: Diagnose owned process image identities without SDK or corpus setup
+        if: inputs.mode == 'diagnostic-only'
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -B tool/windows_corpus/diagnose_owned_tree.py
       - name: Retain raw measurements, partial failures, and ownership receipts
         if: always()
         uses: actions/upload-artifact@v4

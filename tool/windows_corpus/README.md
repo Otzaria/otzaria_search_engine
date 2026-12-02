@@ -1,5 +1,13 @@
 # Issue 2996: bounded Windows Release engine measurements
 
+The current dispatch explicitly selects `diagnostic-only`: two short Python
+process controls record executable image identities from the same Job-checked
+handles as the memory samples. Its controller is limited to 120 seconds,
+including 30 seconds for cleanup; it performs no Rust, corpus, index or search
+work. A successful diagnostic is not a completed benchmark. The failed `fd088`
+attempt and its original singleton admission remain unchanged. The full recipe
+below is available only through the separate `measurements` dispatch choice.
+
 This research branch runs one benchmark job through `workflow_dispatch`. It does
 not run, replace on the default branch, or claim success for the normal Rust and
 Semantic Quality matrix. There is no product change or product-fix PR.

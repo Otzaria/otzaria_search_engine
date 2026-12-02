@@ -70,6 +70,7 @@ class WindowsApi:
             'OpenProcess': ([W.DWORD, W.BOOL, W.DWORD], W.HANDLE),
             'IsProcessInJob': ([W.HANDLE, W.HANDLE, ctypes.POINTER(W.BOOL)], W.BOOL),
             'GetProcessTimes': ([W.HANDLE] + [ctypes.POINTER(W.FILETIME)] * 4, W.BOOL),
+            'QueryFullProcessImageNameW': ([W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD)], W.BOOL),
             'K32GetProcessMemoryInfo': ([W.HANDLE, ctypes.c_void_p, W.DWORD], W.BOOL),
             'GlobalMemoryStatusEx': ([ctypes.POINTER(MemoryStatus)], W.BOOL),
         }
@@ -105,6 +106,14 @@ class WindowsApi:
         self.checked(self.k.GetProcessTimes(handle, *(ctypes.byref(v) for v in values)))
         return {'creation_filetime': filetime(values[0]),
                 'kernel_100ns': filetime(values[2]), 'user_100ns': filetime(values[3])}
+
+    def image(self, handle):
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = W.DWORD(len(buffer))
+        self.checked(self.k.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)))
+        if not 0 < size.value < len(buffer):
+            raise RuntimeError('Missing or truncated process image identity.')
+        return buffer.value
 
 
 class OwnedJob:
@@ -144,6 +153,9 @@ class OwnedJob:
                 None, None, True, flags, env, str(cwd), startup)
             self.record['pid'] = self.pid
             self.record.update(api.times(self.process))
+            self.record['image_path'] = api.image(self.process)
+            if os.path.normcase(os.path.abspath(self.record['image_path'])) != os.path.normcase(os.path.abspath(executable)):
+                raise RuntimeError('Created root image differs from the requested executable.')
             api.checked(api.k.AssignProcessToJobObject(self.job, self.process))
             self.record['assigned_before_resume'] = True
             previous_suspend_count = api.k.ResumeThread(self.thread)
@@ -208,6 +220,12 @@ class OwnedJob:
                     continue  # A reused PID cannot become a measured child.
                 if self.api.exited(handle):
                     continue
+                try:
+                    image_path = self.api.image(handle)
+                except OSError:
+                    if self.api.exited(handle):
+                        continue
+                    raise
                 counters = MemoryCounters()
                 counters.cb = ctypes.sizeof(counters)
                 if not self.api.k.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
@@ -215,6 +233,7 @@ class OwnedJob:
                         continue
                     raise ctypes.WinError(ctypes.get_last_error())
                 result.append({'pid': pid, **self.api.times(handle),
+                               'image_path': image_path, 'in_owned_job': True,
                                'working_set_bytes': counters.working_set,
                                'private_bytes': counters.private_bytes,
                                'os_peak_working_set_bytes': counters.peak_working_set})
