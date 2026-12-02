@@ -1,0 +1,50 @@
+{
+  "README.md": {
+    "sha256": "8a9e1ee3a9008e6844afc1b560f8a7b0acb3d5bf4d631dba48ba57d1363dc2b0",
+    "bytes": 14651
+  },
+  "earlier-runs.json": {
+    "sha256": "3c544d4e96887ece827b343a473cd66efdd334f788755239a73acb161a528b9e",
+    "bytes": 2451
+  },
+  "latency.csv": {
+    "sha256": "5c07897c0d49a0b547cad551b0637e4dde8688c14ae9b5c7a9b4f5e51ee8cc0f",
+    "bytes": 12300
+  },
+  "launch-summary.json": {
+    "sha256": "15f860739b4e7f7e10e72603f5c90b94a89d60fad56cf607fe71e3cefcc33e12",
+    "bytes": 11671
+  },
+  "launches.csv": {
+    "sha256": "7b824bcd3639a8ae3f557e06ad9c3e60dc04dfdac79d7ecfb5a18298f741a6b9",
+    "bytes": 5532
+  },
+  "overlap-witnesses.json": {
+    "sha256": "4c1e8dc6ff44ca3539d39bbb6dee989787d8ca49b7f367485c288afa06cf767a",
+    "bytes": 14975
+  },
+  "paired-rounds.csv": {
+    "sha256": "659b9a562a896626d66221d72ba83ab46e700d3438944e00f9b0917506873f31",
+    "bytes": 1849
+  },
+  "raw-run-46866995204.zip": {
+    "sha256": "3b5b8c5c9ddf7f824daf8c47a9b71ad3016b6bf888ed952226409da6db8fc4c2",
+    "bytes": 2442043
+  },
+  "result-fingerprints.json": {
+    "sha256": "7c1d0b5c4aa75cf5151c74971059c3ce4b52f913cc9661e1bc53baf198616a08",
+    "bytes": 5209
+  },
+  "run-provenance.json": {
+    "sha256": "70f7bcf382a2d7179734691fa96ed8de5ed44fde5cbce995de6e77e036243fee",
+    "bytes": 14008
+  },
+  "sampling-coverage.json": {
+    "sha256": "3cb2509eb3ce8c1bdbfa735c3060effac53777df4208f64f1d9b8ff2fc3ff64f",
+    "bytes": 14000
+  },
+  "summary.json": {
+    "sha256": "05d32b932c3c310a5d35e53d09d9fb034b4504c60a97d2cf089ba59a85e0c5e2",
+    "bytes": 102841
+  }
+}
