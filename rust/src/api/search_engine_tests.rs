@@ -16861,3 +16861,159 @@ fn scoped_degraded_cross_line_respects_heading_range_in_materialization() {
         );
     }
 }
+
+mod acronym_scope_additional_regressions {
+    use super::*;
+    fn dictionary(engine: &mut SearchEngine, json: &str) {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(json.as_bytes()).unwrap();
+        assert!(engine.set_acronyms_dictionary_path(file.path().to_string_lossy().into_owned()));
+    }
+    fn opts(word: &str) -> HashMap<String, HashMap<String, bool>> {
+        HashMap::from([(
+            format!("{word}_0"),
+            HashMap::from([("ראשי תיבות".into(), true)]),
+        )])
+    }
+    #[test]
+    fn repeated_word_expansion_does_not_reuse_one_token() {
+        let (mut engine, _dir) = make_engine();
+        for (i, text) in ["אמן אמן", "אמן", "אמן תיבה אמן", "אמן אמן אמן"]
+            .iter()
+            .enumerate()
+        {
+            add(&mut engine, i as u64 + 1, text, &format!("id:{i}"));
+        }
+        engine.commit().unwrap();
+        dictionary(
+            &mut engine,
+            &serde_json::json!({"אא": ["אמן אמן"]}).to_string(),
+        );
+        let field = engine.schema.get_field("text").unwrap();
+        for scope in [SearchScope::SameParagraph, SearchScope::SameSection] {
+            for max in [0, 128] {
+                let alts = engine
+                    .acronym_alternatives(
+                        "אא",
+                        &opts("אא"),
+                        &SearchText::new(false, false),
+                        vec![],
+                        max,
+                        field,
+                        &scope,
+                        true,
+                        &Arc::default(),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    engine
+                        .index_reader
+                        .searcher()
+                        .search(alts[0].0.as_ref(), &Count)
+                        .unwrap(),
+                    2
+                );
+            }
+        }
+    }
+    #[test]
+    fn partial_any_order_and_spacing_do_not_relax_expansion() {
+        let (mut engine, _dir) = make_engine();
+        for (i, text) in [
+            "עמש",
+            "על מנת שלא",
+            "על תיבה מנת שלא",
+            "שלא מנת על",
+            "על מנת",
+        ]
+        .iter()
+        .enumerate()
+        {
+            add(&mut engine, i as u64 + 1, text, &format!("id:{i}"));
+        }
+        engine.commit().unwrap();
+        dictionary(
+            &mut engine,
+            &serde_json::json!({"עמש": ["על מנת שלא"]}).to_string(),
+        );
+        for scope in [
+            SearchScope::WordDistance,
+            SearchScope::SameParagraph,
+            SearchScope::SameSection,
+        ] {
+            for mode in [WordMatch::All, WordMatch::AtLeast(1), WordMatch::Most] {
+                let (q, _, _, truncated, _) = engine
+                    .build_advanced_query(
+                        "עמש",
+                        40,
+                        &HashMap::new(),
+                        true,
+                        &HashMap::new(),
+                        &opts("עמש"),
+                        vec![],
+                        &SearchText::new(false, false),
+                        &scope,
+                        &mode,
+                        true,
+                        &Arc::default(),
+                    )
+                    .unwrap();
+                assert!(!truncated);
+                assert_eq!(
+                    engine
+                        .index_reader
+                        .searcher()
+                        .search(q.as_ref(), &Count)
+                        .unwrap(),
+                    2
+                );
+            }
+        }
+    }
+    #[test]
+    fn negative_section_scope_excludes_only_sections_with_canonical_phrase() {
+        let (mut engine, _dir) = make_engine();
+        engine.add_text_book("ספר".into(), "/root".into(), "id:negative".into(), "<h1>ראשון</h1>\nמטרה רבנו משה בן מימון\nמטרה המשך\n<h1>שני</h1>\nמטרה רבנו משה בן אותו מימון\nמטרה בן משה רבנו מימון".into(), None, TextStorage::InIndex, None, None).unwrap();
+        engine.commit().unwrap();
+        dictionary(
+            &mut engine,
+            &serde_json::json!({"רמב\"ם": ["רבנו משה בן מימון"]}).to_string(),
+        );
+        let field = engine.schema.get_field("text").unwrap();
+        for (scope, expected) in [
+            (SearchScope::WordDistance, 3),
+            (SearchScope::SameParagraph, 3),
+            (SearchScope::SameSection, 2),
+        ] {
+            let positive = Box::new(TermQuery::new(
+                Term::from_field_text(field, "מטרה"),
+                IndexRecordOption::Basic,
+            ));
+            let (q, truncated) = engine
+                .apply_advanced_negative_query(
+                    positive,
+                    false,
+                    "רמב\"ם",
+                    0,
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &opts("רמב\"ם"),
+                    &SearchText::new(false, false),
+                    &scope,
+                    false,
+                    &Arc::default(),
+                )
+                .unwrap();
+            assert!(!truncated);
+            assert_eq!(
+                engine
+                    .index_reader
+                    .searcher()
+                    .search(q.as_ref(), &Count)
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}

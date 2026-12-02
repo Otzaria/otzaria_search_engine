@@ -168,7 +168,8 @@ tantivy-fst = { path = "vendor/tantivy-fst" }
 # #3134-#3138 and #3189-#3191. Otzaria/tantivy@otzaria-0.26 is 0.26.2 plus those PRs.
 # The pinned shutdown fix also drains merges before releasing the writer lock.
 # Also exposes SeekDangerResult for guarded, candidate-only negative probes.
-tantivy = { git = "https://github.com/Otzaria/tantivy", rev = "130b2682807d2a609d09ba432ba4d0ccc8faf7ed" }
+# Bounded phrase posting unions avoid unnecessary bitmap scans while preserving scoring.
+tantivy = { git = "https://github.com/Otzaria/tantivy", rev = "ef08d2c9303a51ccab21b7b2977f28078b4399eb" }
 
 # Applies to the build hook's `--release` builds as well: it passes no profile overrides.
 [profile.release]
