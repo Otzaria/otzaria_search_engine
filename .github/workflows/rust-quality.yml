@@ -20,7 +20,10 @@ jobs:
     steps:
       - name: Preserve exact source bytes
         shell: pwsh
-        run: git config --global core.autocrlf false
+        run: |
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config --global core.eol lf
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.sha }}
