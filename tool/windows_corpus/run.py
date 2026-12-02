@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 import uuid
 from pathlib import Path
@@ -245,6 +246,7 @@ class Runner:
         except BaseException as error:
             primary = error
             row['failure'] = repr(error)
+            row['failure_traceback'] = traceback.format_exc()
             if job is not None:
                 try:
                     job.record['natural_exit'] = job.exited()

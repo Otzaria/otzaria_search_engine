@@ -208,37 +208,86 @@ class OwnedJob:
     def sample(self):
         result = []
         for pid in self.pids():
-            handle = self.api.k.OpenProcess(0x1000 | 0x10 | 0x00100000, False, pid)
-            if not handle:
-                if pid not in self.pids():
-                    continue
-                raise ctypes.WinError(ctypes.get_last_error())
+            handle = None
+            operation = 'OpenProcess'
+            pending_api_error = None
+            member_value = None
+            image_path = None
             try:
+                handle = self.api.k.OpenProcess(0x1000 | 0x10 | 0x00100000, False, pid)
+                if not handle:
+                    # Capture the failing call's error before any follow-up API.
+                    pending_api_error = ctypes.WinError(ctypes.get_last_error())
+                    operation = 'QueryInformationJobObject after OpenProcess failure'
+                    if pid not in self.pids():
+                        continue
+                    operation = 'OpenProcess'
+                    raise pending_api_error
                 member = W.BOOL()
+                operation = 'IsProcessInJob'
                 self.api.checked(self.api.k.IsProcessInJob(handle, self.job, ctypes.byref(member)))
-                if not member.value:
+                member_value = bool(member.value)
+                if not member_value:
                     continue  # A reused PID cannot become a measured child.
+                operation = 'WaitForSingleObject before image query'
                 if self.api.exited(handle):
                     continue
                 try:
+                    operation = 'QueryFullProcessImageNameW'
                     image_path = self.api.image(handle)
-                except OSError:
+                except OSError as error:
+                    pending_api_error = error
+                    operation = 'WaitForSingleObject after image query failure'
                     if self.api.exited(handle):
                         continue
-                    raise
+                    operation = 'QueryFullProcessImageNameW'
+                    raise error
                 counters = MemoryCounters()
                 counters.cb = ctypes.sizeof(counters)
+                operation = 'K32GetProcessMemoryInfo'
                 if not self.api.k.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                    pending_api_error = ctypes.WinError(ctypes.get_last_error())
+                    operation = 'WaitForSingleObject after memory query failure'
                     if self.api.exited(handle):
                         continue
-                    raise ctypes.WinError(ctypes.get_last_error())
+                    operation = 'K32GetProcessMemoryInfo'
+                    raise pending_api_error
+                operation = 'GetProcessTimes'
                 result.append({'pid': pid, **self.api.times(handle),
                                'image_path': image_path, 'in_owned_job': True,
                                'working_set_bytes': counters.working_set,
                                'private_bytes': counters.private_bytes,
                                'os_peak_working_set_bytes': counters.peak_working_set})
+            except BaseException as primary:
+                # Observation only: every existing error still aborts the command.
+                # Context collection must never hide or replace that primary error.
+                context = {'operation': operation, 'pid': pid,
+                           'primary_error': repr(primary),
+                           'primary_winerror': getattr(primary, 'winerror', None),
+                           'original_api_error': repr(pending_api_error) if pending_api_error else None,
+                           'original_winerror': getattr(pending_api_error, 'winerror', None),
+                           'handle_acquired': bool(handle), 'in_owned_job': member_value,
+                           'image_path_observed_before_failure': image_path,
+                           'context_errors': []}
+                try:
+                    context['job_pids_after_failure'] = self.pids()
+                except BaseException as error:
+                    context['context_errors'].append({'operation': 'QueryInformationJobObject', 'error': repr(error)})
+                if handle:
+                    try:
+                        context['handle_exited_after_failure'] = self.api.exited(handle)
+                    except BaseException as error:
+                        context['context_errors'].append({'operation': 'WaitForSingleObject', 'error': repr(error)})
+                    if member_value is True:
+                        try:
+                            context['same_handle_times_after_failure'] = self.api.times(handle)
+                        except BaseException as error:
+                            context['context_errors'].append({'operation': 'GetProcessTimes', 'error': repr(error)})
+                self.record['sampling_failure'] = context
+                raise
             finally:
-                self.api.k.CloseHandle(handle)
+                if handle:
+                    self.api.k.CloseHandle(handle)
         return result
 
     def exited(self):

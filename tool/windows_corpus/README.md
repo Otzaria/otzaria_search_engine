@@ -1,8 +1,15 @@
 # Issue 2996: bounded Windows Release engine measurements
 
 Dispatch explicitly selects either `measurements` or `diagnostic-only`. The
-diagnostic uses two short Python controls, a 120-second controller including 30
-seconds for cleanup, and no Rust or corpus work. The actual diagnostic at
+diagnostic now uses eight bounded waves of six short Python children, a 30-second
+stage and a 120-second controller including 30 seconds for cleanup, with no Rust
+or corpus work. Failed sampler calls retain the API operation, PID, original
+Windows error, same-handle observations and traceback; admission is unchanged.
+This diagnoses the unattributed Access Denied during build setup at `7882377`,
+without accepting that failed run or assuming the failed call's identity. A
+passing churn control alone does not explain that earlier error.
+
+The earlier two-control diagnostic at
 `242d168` recorded `conhost.exe` even for a Python root with no explicit spawn;
 its second control also recorded the deliberately launched Python child. Both
 Jobs finished naturally. This does not identify the old `fd088` child

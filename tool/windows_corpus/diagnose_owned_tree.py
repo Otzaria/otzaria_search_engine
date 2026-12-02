@@ -1,4 +1,4 @@
-"""Short identity diagnostic only; never invokes Rust, data setup, or measurement."""
+"""Short child-churn diagnostic only; never invokes Rust, data setup, or measurement."""
 import json
 import ntpath
 import sys
@@ -61,13 +61,25 @@ def main():
                                 'complete': False, 'benchmark_measurement_credit': False,
                                 'sdk_or_corpus_work_allowed': False})
         runner.save()
-        observations = []
-        row = runner.command('identity-slow-natural-root', [sys.executable, '-c',
-                             'import time; print("identity-root"); time.sleep(1.0)'], 10)
-        observations.append(verify_observations(runner, row, False))
-        row = runner.command('identity-natural-child', [sys.executable, '-c',
-                             'import subprocess,sys,time; p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(0.7)"]); time.sleep(1.0); assert p.wait()==0'], 10)
-        observations.append(verify_observations(runner, row, True))
+        # Eight bounded waves, with six short children per wave. The final child
+        # in each wave lives long enough to be sampled while siblings exit.
+        program = '\n'.join([
+            'import subprocess, sys, time',
+            'for wave in range(8):',
+            '    children = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(" + str(0.005 if n < 5 else 0.25) + ")"]) for n in range(6)]',
+            '    for child in children:',
+            '        assert child.wait() == 0',
+            '    time.sleep(0.025)',
+            'print("child-churn-48-natural-exits")',
+            'time.sleep(0.3)',
+        ])
+        row = runner.command('identity-child-churn', [sys.executable, '-c', program], 30)
+        observations = [verify_observations(runner, row, True)]
+        assert (runner.output / row['name'] / 'stdout.log').read_text(encoding='utf-8').strip() == 'child-churn-48-natural-exits'
+        runner.manifest['diagnostic_contract'] = {
+            'waves': 8, 'children_per_wave': 6, 'explicit_children_total': 48,
+            'stage_seconds': 30, 'no_change_to_error_admission': True,
+            'passing_diagnostic_does_not_explain_prior_permission_error': True}
         runner.resource_guard()
         runner.manifest['identity_observations'] = observations
         runner.manifest['diagnostic_complete'] = True
