@@ -1428,14 +1428,22 @@ pub(crate) fn for_each_html_stripped_piece_at(
     let bytes = text.as_bytes();
     let mut copied = 0;
     let mut i = 0;
+    // A failed suffix search stays failed at every later position. Remember it
+    // so unterminated markup does not rescan a potentially 16 MiB source row
+    // for every '<' or '&'. Keep emitting each piece with its original range.
+    let mut tag_end_possible = true;
+    let mut entity_end_possible = true;
     while i < bytes.len() {
         let (replacement, next) = match bytes[i] {
-            b'<' => match bytes[i + 1..].iter().position(|&b| b == b'>') {
+            b'<' => match tag_end_possible.then(|| text[i + 1..].find('>')).flatten() {
                 Some(close) => {
                     let breaking = tag_breaks_word(text, i, i + 1 + close);
                     (if breaking { " " } else { "" }, i + close + 2)
                 }
-                None => ("<", i + 1),
+                None => {
+                    tag_end_possible = false;
+                    ("<", i + 1)
+                }
             },
             b'&' => match space_entity_len(&bytes[i..]) {
                 Some(len) => (" ", i + len),
@@ -1443,7 +1451,7 @@ pub(crate) fn for_each_html_stripped_piece_at(
                     // A space entity inside the span is one character, and its `;` is gone.
                     let mut j = i + 1;
                     let mut semi = None;
-                    while j < bytes.len() {
+                    while entity_end_possible && j < bytes.len() {
                         match bytes[j] {
                             b';' => {
                                 semi = Some(j);
@@ -1452,6 +1460,9 @@ pub(crate) fn for_each_html_stripped_piece_at(
                             b'&' => j += space_entity_len(&bytes[j..]).unwrap_or(1),
                             _ => j += 1,
                         }
+                    }
+                    if semi.is_none() {
+                        entity_end_possible = false;
                     }
                     match semi {
                         Some(semi) if semi > i + 1 => ("", semi + 1),
@@ -3592,6 +3603,60 @@ mod tests {
         // שם תג ששבירה היא רק קידומת שלו אינו תג שבירה.
         assert_eq!(strip_html_for_indexing("א<param>ב"), "אב");
         assert_eq!(strip_html_for_indexing("א<h7>ב"), "אב");
+    }
+
+    #[test]
+    fn unterminated_markup_keeps_source_ranges_and_later_space_entities() {
+        for (source, expected) in [
+            ("א<<&foo&bar", "א<<&foo&bar"),
+            ("&foo&nbsp;&bar&thinsp;&tail", "&foo &bar &tail"),
+            ("<&foo&nbsp;<<&tail", "<&foo <<&tail"),
+            ("&;&nbsp;&;&ensp;", "&; &; "),
+            ("<b>א</b><<&foo&nbsp;&tail", "א<<&foo &tail"),
+        ] {
+            let mut output = String::new();
+            let mut previous_end = 0;
+            for_each_html_stripped_piece_at(source, |range, piece| {
+                assert!(range.start >= previous_end);
+                let original = &source[range.clone()];
+                assert!(original == piece || (piece == " " && original.starts_with('&')));
+                previous_end = range.end;
+                output.push_str(piece);
+            });
+            assert_eq!(output, expected, "{source:?}");
+            assert_eq!(output, strip_html_for_indexing_reference(source));
+        }
+    }
+
+    #[test]
+    fn html_suffix_searches_match_reference_for_exhaustive_markup_fragments() {
+        // Include the whole whitespace entity as one fragment: a generic '&'
+        // search skips its semicolon, but the later entity must still be emitted.
+        let fragments = ["<", ">", "&", ";", "x", "א", "&nbsp;"];
+        for length in 0..=5u32 {
+            for mut ordinal in 0..fragments.len().pow(length) {
+                let mut source = String::new();
+                for _ in 0..length {
+                    source.push_str(fragments[ordinal % fragments.len()]);
+                    ordinal /= fragments.len();
+                }
+                assert_eq!(
+                    strip_html_for_indexing(&source),
+                    strip_html_for_indexing_reference(&source),
+                    "{source:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_unterminated_markup_is_preserved() {
+        for marker in ["<", "&"] {
+            let source = marker.repeat(262_144);
+            assert_eq!(strip_html_for_indexing(&source), source);
+        }
+        let source = "&&nbsp;".repeat(32_768);
+        assert_eq!(strip_html_for_indexing(&source), "& ".repeat(32_768));
     }
 
     #[test]
