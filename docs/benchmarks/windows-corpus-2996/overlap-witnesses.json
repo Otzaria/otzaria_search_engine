@@ -1,0 +1,710 @@
+[
+  {
+    "stage": "pilot-mixed-normal",
+    "measured": false,
+    "round": null,
+    "economy": false,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 33554248,
+      "observed_at": "2026-12-02T11:07:02.244151+00:00",
+      "elapsed_seconds": 0.36171029999991333,
+      "completed_stream_records_after_observation": 95,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-UDT2bD"
+    },
+    "raw_streams": 4842,
+    "accepted_streams": 4745,
+    "excluded_streams": 97,
+    "accepted_first_index": 96,
+    "accepted_last_index": 4840,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1186
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1186
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1187
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1186
+      }
+    ]
+  },
+  {
+    "stage": "pilot-mixed-economy",
+    "measured": false,
+    "round": null,
+    "economy": true,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 3327465,
+      "observed_at": "2026-12-02T11:07:34.919464+00:00",
+      "elapsed_seconds": 0.10398290000011912,
+      "completed_stream_records_after_observation": 16,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-XZO6hT"
+    },
+    "raw_streams": 5890,
+    "accepted_streams": 5872,
+    "excluded_streams": 18,
+    "accepted_first_index": 17,
+    "accepted_last_index": 5888,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1468
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1468
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1468
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1468
+      }
+    ]
+  },
+  {
+    "stage": "round-1-mixed-normal",
+    "measured": true,
+    "round": 1,
+    "economy": false,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 36091404,
+      "observed_at": "2026-12-02T11:08:11.548004+00:00",
+      "elapsed_seconds": 0.40922520000003715,
+      "completed_stream_records_after_observation": 103,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-21Nz5E"
+    },
+    "raw_streams": 4832,
+    "accepted_streams": 4727,
+    "excluded_streams": 105,
+    "accepted_first_index": 104,
+    "accepted_last_index": 4830,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1182
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1181
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1182
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1182
+      }
+    ]
+  },
+  {
+    "stage": "round-1-mixed-economy",
+    "measured": true,
+    "round": 1,
+    "economy": true,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 4433921,
+      "observed_at": "2026-12-02T11:08:45.088161+00:00",
+      "elapsed_seconds": 0.10511180000003151,
+      "completed_stream_records_after_observation": 17,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-RJKfrw"
+    },
+    "raw_streams": 5885,
+    "accepted_streams": 5866,
+    "excluded_streams": 19,
+    "accepted_first_index": 18,
+    "accepted_last_index": 5883,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1467
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1467
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1466
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1466
+      }
+    ]
+  },
+  {
+    "stage": "round-2-mixed-economy",
+    "measured": true,
+    "round": 2,
+    "economy": true,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 4694096,
+      "observed_at": "2026-12-02T11:09:23.890073+00:00",
+      "elapsed_seconds": 0.10358610000002955,
+      "completed_stream_records_after_observation": 19,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-DYgDGA"
+    },
+    "raw_streams": 5877,
+    "accepted_streams": 5856,
+    "excluded_streams": 21,
+    "accepted_first_index": 20,
+    "accepted_last_index": 5875,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1464
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1464
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1464
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1464
+      }
+    ]
+  },
+  {
+    "stage": "round-2-mixed-normal",
+    "measured": true,
+    "round": 2,
+    "economy": false,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 33554248,
+      "observed_at": "2026-12-02T11:09:56.619259+00:00",
+      "elapsed_seconds": 0.34190840000019307,
+      "completed_stream_records_after_observation": 97,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-qmIP2E"
+    },
+    "raw_streams": 4669,
+    "accepted_streams": 4570,
+    "excluded_streams": 99,
+    "accepted_first_index": 98,
+    "accepted_last_index": 4667,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1143
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1143
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1142
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1142
+      }
+    ]
+  },
+  {
+    "stage": "round-3-mixed-normal",
+    "measured": true,
+    "round": 3,
+    "economy": false,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 33554248,
+      "observed_at": "2026-12-02T11:10:29.388101+00:00",
+      "elapsed_seconds": 0.3600162000000182,
+      "completed_stream_records_after_observation": 102,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-YY1vA1"
+    },
+    "raw_streams": 4909,
+    "accepted_streams": 4805,
+    "excluded_streams": 104,
+    "accepted_first_index": 103,
+    "accepted_last_index": 4907,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1201
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1202
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1201
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1201
+      }
+    ]
+  },
+  {
+    "stage": "round-3-mixed-economy",
+    "measured": true,
+    "round": 3,
+    "economy": true,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 5280836,
+      "observed_at": "2026-12-02T11:11:02.326315+00:00",
+      "elapsed_seconds": 0.10421390000010433,
+      "completed_stream_records_after_observation": 20,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-T2tpIE"
+    },
+    "raw_streams": 6001,
+    "accepted_streams": 5979,
+    "excluded_streams": 22,
+    "accepted_first_index": 21,
+    "accepted_last_index": 5999,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1495
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1495
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1494
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1495
+      }
+    ]
+  },
+  {
+    "stage": "round-4-mixed-economy",
+    "measured": true,
+    "round": 4,
+    "economy": true,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 5541549,
+      "observed_at": "2026-12-02T11:11:40.851784+00:00",
+      "elapsed_seconds": 0.10459160000004886,
+      "completed_stream_records_after_observation": 20,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-c4Rxdq"
+    },
+    "raw_streams": 5893,
+    "accepted_streams": 5871,
+    "excluded_streams": 22,
+    "accepted_first_index": 21,
+    "accepted_last_index": 5891,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1468
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1468
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1467
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1468
+      }
+    ]
+  },
+  {
+    "stage": "round-4-mixed-normal",
+    "measured": true,
+    "round": 4,
+    "economy": false,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 33554248,
+      "observed_at": "2026-12-02T11:12:14.305085+00:00",
+      "elapsed_seconds": 0.3580753999999615,
+      "completed_stream_records_after_observation": 100,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-buwaIO"
+    },
+    "raw_streams": 5065,
+    "accepted_streams": 4963,
+    "excluded_streams": 102,
+    "accepted_first_index": 101,
+    "accepted_last_index": 5063,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1241
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1241
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1240
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1241
+      }
+    ]
+  },
+  {
+    "stage": "round-5-mixed-normal",
+    "measured": true,
+    "round": 5,
+    "economy": false,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 38827955,
+      "observed_at": "2026-12-02T11:12:50.467403+00:00",
+      "elapsed_seconds": 0.40996990000007827,
+      "completed_stream_records_after_observation": 115,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-oHOBAP"
+    },
+    "raw_streams": 4751,
+    "accepted_streams": 4634,
+    "excluded_streams": 117,
+    "accepted_first_index": 116,
+    "accepted_last_index": 4749,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1158
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1158
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1159
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1159
+      }
+    ]
+  },
+  {
+    "stage": "round-5-mixed-economy",
+    "measured": true,
+    "round": 5,
+    "economy": true,
+    "spools_absent_before": true,
+    "witness": {
+      "size_bytes": 4564514,
+      "observed_at": "2026-12-02T11:13:24.286971+00:00",
+      "elapsed_seconds": 0.10432839999998578,
+      "completed_stream_records_after_observation": 17,
+      "source": "indexing_buffers::temporary_file / TextBuffer or DocumentSpool",
+      "continuous_cpu_overlap_claim": false,
+      "file_name": ".otzaria-prepare-LI6Voe"
+    },
+    "raw_streams": 5945,
+    "accepted_streams": 5926,
+    "excluded_streams": 19,
+    "accepted_first_index": 18,
+    "accepted_last_index": 5943,
+    "per_case_counts": [
+      {
+        "case": [
+          "אמר",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1482
+      },
+      {
+        "case": [
+          "אמר",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1482
+      },
+      {
+        "case": [
+          "שבת",
+          "catalogue",
+          0,
+          0
+        ],
+        "count": 1481
+      },
+      {
+        "case": [
+          "שבת",
+          "relevance",
+          0,
+          0
+        ],
+        "count": 1481
+      }
+    ]
+  }
+]
