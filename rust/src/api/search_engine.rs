@@ -18325,9 +18325,8 @@ impl SearchEngine {
             .iter()
             .map(hebrew_query::WordPattern::joined)
             .collect();
-        // "ראשי תיבות": תת-שאילתות פענוח ר"ת שיש ל-OR עם השאילתה הראשית.
-        // נבנות עכשיו — לפני ש-`query` (מחרוזת) מוצללת ע"י תוצאת בניית
-        // השאילתה — ובאותם facets/scope כדי שה-OR יישאר מפולטר נכון.
+        // חלופות הפענוח שומרות על המסננים ועל הביטוי הצמוד,
+        // גם כשהשאילתה הראשית מחפשת בכל הפסקה או הכותרת.
         let acronym_alts = self.acronym_alternatives(
             query,
             search_options,
@@ -18490,9 +18489,9 @@ impl SearchEngine {
                 &proximity,
                 max_expansions,
                 text_field,
-                scope,
+                &SearchScope::WordDistance,
                 &WordMatch::All,
-                cross_line,
+                cross_line && matches!(scope, SearchScope::WordDistance),
                 None,
                 ranges,
             )?;
