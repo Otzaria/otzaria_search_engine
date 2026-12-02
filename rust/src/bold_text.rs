@@ -136,6 +136,20 @@ pub(crate) struct Prepared {
     spans: String,
 }
 
+impl Prepared {
+    /// Gives the bold words the positions their line's text has around its notes.
+    pub(crate) fn reposition(&mut self, notes: &crate::note_positions::Prepared) {
+        if let (Some(plain), Some(positions)) = (&mut self.plain, notes.plain_positions()) {
+            positions.apply(&mut plain.tokens);
+        }
+        if let (Some(vocalized), Some(positions)) =
+            (&mut self.vocalized, notes.vocalized_positions())
+        {
+            positions.apply(&mut vocalized.tokens);
+        }
+    }
+}
+
 impl Indexer {
     pub(crate) fn new(
         schema: &Schema,

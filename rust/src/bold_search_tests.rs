@@ -91,8 +91,8 @@ fn advanced(
 
 #[test]
 fn schema_12_appends_source_fields_without_changing_existing_fields() {
-    assert_eq!(INDEX_SCHEMA_VERSION, 12);
-    let old = schema_of_version(11).unwrap();
+    assert_eq!(INDEX_SCHEMA_VERSION, 13);
+    let old = index_schema_of_version(true, false);
     let new = current_schema();
     for (field, entry) in old.fields() {
         assert_eq!(new.get_field_entry(field), entry);
@@ -770,56 +770,6 @@ fn library_database_indexing_preserves_bold_scope_and_validates_display_text() {
     assert_eq!(stale.total_count, 2);
     assert_eq!(stale.results[0].text_status, TextStatus::Stale);
     assert!(!stale.results[0].text.contains("<font"));
-}
-
-#[test]
-fn schemas_10_and_11_remain_usable_without_partial_upgrade() {
-    for version in [10, 11] {
-        let dir = TempDir::new().unwrap();
-        let old = schema_of_version(version).unwrap();
-        Index::create_in_dir(dir.path(), old.clone()).unwrap();
-        write_index_metadata(
-            dir.path(),
-            &index_metadata(version, Some(ChunkKeyRecipe::current())),
-        )
-        .unwrap();
-        let metadata = fs::read(index_metadata_path(dir.path())).unwrap();
-        let marker = dir.path().join("unrelated-user-file");
-        fs::write(&marker, "keep").unwrap();
-        {
-            let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
-            assert!(!engine.supports_bold_text_search());
-            add_book(&mut engine, "a", "<h1>אור עולם</h1>\n<b>אור עולם</b>");
-            assert_eq!(exact(&engine, "אור עולם", 100, 0, None).total_count, 2);
-            let error = engine
-                .count_exact("אור".into(), vec![], false, false, None, Some(true), None)
-                .unwrap_err();
-            assert!(error
-                .to_string()
-                .contains("bold_text_search_requires_rebuild"));
-            for regex in ["/אור/", r"/אור\b.*עולם/"] {
-                let error = engine
-                    .count_user_regex(
-                        regex.into(),
-                        vec![],
-                        &UserRegexCancellationToken::new(),
-                        Some(true),
-                        None,
-                    )
-                    .err()
-                    .expect("older schema must reject source-bold regex search");
-                assert!(error
-                    .to_string()
-                    .contains("bold_text_search_requires_rebuild"));
-            }
-        }
-        assert_eq!(fs::read(index_metadata_path(dir.path())).unwrap(), metadata);
-        assert_eq!(Index::open_in_dir(dir.path()).unwrap().schema(), old);
-        assert_eq!(fs::read_to_string(marker).unwrap(), "keep");
-        let reopened = SearchEngine::open_read_only(dir.path().to_str().unwrap()).unwrap();
-        assert!(!reopened.supports_bold_text_search());
-        assert_eq!(exact(&reopened, "אור", 100, 0, Some(false)).total_count, 2);
-    }
 }
 
 #[test]

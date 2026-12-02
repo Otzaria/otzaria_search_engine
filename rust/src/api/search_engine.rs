@@ -70,6 +70,7 @@ use crate::lexicons::{
     AcronymLexicon, TranslationLexicon, MAX_ACRONYM_EXPANSIONS, MAX_TRANSLATION_EXPANSIONS,
 };
 use crate::magic::{MagicDictionary, MAX_LEXICAL_FORMS};
+use crate::note_positions;
 use crate::note_spans::{self, DisplayText, NoteSpans};
 use crate::page_cache::{self, PageCache, PageKey};
 use crate::quote_expansion::{self, AutomatonQuery, QuoteTransparent};
@@ -3093,6 +3094,9 @@ impl SemanticSnippetPainter {
         let (lead, tail) = glued_punctuation(text, snippet.fragment_range());
         let fragment = [lead, snippet.fragment(), tail].concat();
         let fragment_start = snippet.fragment_range().start - lead.len();
+        let notes = text.note_ranges();
+        let fragment_notes =
+            note_positions::within(&notes, fragment_start..fragment_start + fragment.len());
         let term_html = || {
             (
                 fragment_start,
@@ -3108,6 +3112,7 @@ impl SemanticSnippetPainter {
                 phrase,
                 &self.hl,
                 None,
+                &fragment_notes,
             )
             .map(|(offset, html)| (fragment_start + offset, html))
             .or_else(|| {
@@ -3117,6 +3122,7 @@ impl SemanticSnippetPainter {
                     phrase,
                     &self.hl,
                     Some(self.hl.max_chars as usize),
+                    &notes,
                 )
             })
             .or_else(|| (lexically_confirmed && phrase.allow_term_fallback).then(term_html)),
@@ -3782,12 +3788,13 @@ const INDEX_FORMAT: &str = "otzaria-search-index";
 // v11 adds only stored note provenance. Version 10's normalization and chunk-key
 // recipe are unchanged, and its indexes stay readable and writable in place.
 // v12 מוסיפה שדות לעיצוב המקור, עם אותם מיקומי מילים כמו הטקסט המלא.
-// 10/11 נשארות קריאות וכתיבות, אך אינן תומכות בסינון מודגש עד בנייה מחדש.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 12;
+// v13 keeps v12's fields; a line's footnotes move out of its words' positions (see
+// `note_positions`). An older index cuts phrases at every note, so it is rebuilt.
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 13;
 /// The oldest schema version this engine opens, searches and writes to as it was built.
 /// Every version from it to [`INDEX_SCHEMA_VERSION`] is one this engine reads, each with
 /// the one schema [`schema_of_version`] gives it; an older one is `rebuild_required`.
-const MIN_READABLE_SCHEMA_VERSION: u32 = 10;
+const MIN_READABLE_SCHEMA_VERSION: u32 = 13;
 /// The column that holds each line's chunk key: see [`crate::semantic_keys`].
 const CHUNK_KEY_FIELD: &str = "chunkKey";
 const TANTIVY_INDEX_VERSION: &str = "0.26.2";
@@ -5285,8 +5292,6 @@ fn current_schema() -> Schema {
 /// The one schema an index of `version` has, for the versions this engine reads.
 fn schema_of_version(version: u32) -> Option<Schema> {
     match version {
-        10 => Some(index_schema_of_version(false, false)),
-        11 => Some(index_schema_of_version(true, false)),
         INDEX_SCHEMA_VERSION => Some(index_schema()),
         _ => None,
     }
@@ -11154,6 +11159,7 @@ impl SearchEngine {
         }
         let mut stamped: HashMap<String, Stamps> = HashMap::new();
         let mut bold_indexer = self.bold_indexer()?;
+        let mut note_indexer = self.note_indexer()?;
         let writer = self.writer_mut()?;
         for (id, doc) in docs {
             let base = id & !0xFFFF_FFFF;
@@ -11180,7 +11186,6 @@ impl SearchEngine {
             let mut document = doc!(
                 title_f        => doc.title,
                 reference_f    => doc.reference,
-                text_f         => normalized_text.as_str(),
                 id_f           => id,
                 is_pdf_f       => doc.is_pdf,
                 file_path_f    => doc.file_path.as_str(),
@@ -11210,30 +11215,35 @@ impl SearchEngine {
                 .as_deref()
                 .filter(|vocalized| !vocalized.is_empty())
                 .map(hebrew_query::normalize_vocalized_text_for_indexing);
+            let notes = NoteSpans::from_renderings(
+                &doc.text,
+                doc.text_vocalized.as_deref().unwrap_or(&doc.text),
+                &normalized_text,
+                vocalized.as_deref(),
+            );
+            let positioned = note_indexer.prepare(&notes, &normalized_text, vocalized.as_deref());
             if let Some(indexer) = bold_indexer.as_mut().filter(|_| !doc.is_pdf) {
-                if let Some(prepared) = indexer.prepare(
+                if let Some(mut prepared) = indexer.prepare(
                     &doc.text,
                     doc.text_vocalized.as_deref().unwrap_or(&doc.text),
                     &normalized_text,
                     vocalized.as_deref(),
                 ) {
+                    prepared.reposition(&positioned);
                     indexer.add(&mut document, prepared, None);
                 }
             }
             if let Some(field) = note_field {
-                let notes = NoteSpans::from_renderings(
-                    &doc.text,
-                    doc.text_vocalized.as_deref().unwrap_or(&doc.text),
-                    &normalized_text,
-                    vocalized.as_deref(),
-                );
                 if let Some(encoded) = notes.encode() {
                     document.add_text(field, encoded);
                 }
             }
-            if let Some(vocalized) = &vocalized {
-                document.add_text(text_vocalized_f, vocalized);
-            }
+            positioned.add(
+                &mut document,
+                (text_f, text_vocalized_f),
+                &normalized_text,
+                vocalized.as_deref(),
+            );
             add_stored_text(
                 &mut document,
                 stored_fields,
@@ -11407,12 +11417,9 @@ impl SearchEngine {
             sorted.to_mut().sort_unstable();
         }
         let mut stored = sorted.iter().copied().map(Ok);
+        // Every line with notes needs them: its body keeps consecutive positions across them.
         let mut notes = note_spans::BookNotes::new(&self.index_path);
-        if self.schema.get_field(note_spans::FIELD).is_ok()
-            && (text_storage == TextStorage::InIndex || !stored_lines.is_empty())
-        {
-            notes.push_text(text)?;
-        }
+        notes.push_text(text)?;
         self.prepare_text_book_reader(
             book,
             &mut std::io::Cursor::new(text),
@@ -11453,9 +11460,6 @@ impl SearchEngine {
         content.feed(&text.len().to_le_bytes());
         let mut text_hash = Fnv::new();
         let mut notes = note_spans::BookNotes::new(&self.index_path);
-        let collect_notes = self.schema.get_field(note_spans::FIELD).is_ok()
-            && (text_storage == TextStorage::InIndex
-                || stored_lines.iter()?.next().transpose()?.is_some());
         let mut reader = text.reader()?;
         let mut buffer = [0u8; 64 << 10];
         loop {
@@ -11466,9 +11470,7 @@ impl SearchEngine {
             }
             content.feed(&buffer[..count]);
             text_hash.feed(&buffer[..count]);
-            if collect_notes {
-                notes.push(&buffer[..count])?;
-            }
+            notes.push(&buffer[..count])?;
         }
         drop(reader);
         feed_metadata(
@@ -11574,6 +11576,7 @@ impl SearchEngine {
         // threads apply backpressure).
         let prepare_started = Instant::now();
         let bold_indexer = self.bold_indexer()?;
+        let note_indexer = self.note_indexer()?;
 
         // Sequential cheap pass: the reference trail is stateful across
         // lines, so resolve each line to its reference index first. The
@@ -11619,6 +11622,7 @@ impl SearchEngine {
             Option<cross_line::LineEdges>,
             Option<String>,
             Option<bold_text::Prepared>,
+            note_positions::Prepared,
         );
         anyhow::ensure!(!stop(), "indexing preparation interrupted");
         let mut source_notes = note_spans::BookNotes::new(&self.index_path);
@@ -11639,33 +11643,52 @@ impl SearchEngine {
                     .par_iter()
                     .enumerate()
                     .map_init(
-                        || (edge_analyzer.clone(), bold_indexer.clone()),
-                        |(analyzer, bold), (segment, raw_line)| {
+                        || {
+                            (
+                                edge_analyzer.clone(),
+                                bold_indexer.clone(),
+                                note_indexer.clone(),
+                            )
+                        },
+                        |(analyzer, bold, positions), (segment, raw_line)| {
                             let (plain, vocalized) =
                                 hebrew_query::normalize_line_for_indexing(raw_line);
                             let line_hash = line_dedup_hash(&plain);
                             let line_check = (!stores_text(segment))
                                 .then(|| crate::line_source::line_check(raw_line));
                             // A heading interrupts the text: no phrase continues into or out of it.
-                            let edges = (!raw_line.starts_with("<h"))
+                            let mut edges = (!raw_line.starts_with("<h"))
                                 .then(|| cross_line::line_edges(analyzer, &plain))
                                 .flatten();
-                            let notes = (note_field.is_some() && stores_text(segment))
-                                .then(|| {
-                                    line_notes[segment]
-                                        .normalize(raw_line, &plain, vocalized.as_deref())
-                                        .encode()
-                                })
-                                .flatten();
-                            let bold = bold.as_mut().and_then(|indexer| {
-                                indexer.prepare_source_line(
+                            let spans = (!line_notes[segment].is_empty()).then(|| {
+                                line_notes[segment].normalize(
                                     raw_line,
-                                    &bold_ranges[segment],
                                     &plain,
                                     vocalized.as_deref(),
                                 )
                             });
-                            (plain, vocalized, line_hash, line_check, edges, notes, bold)
+                            let positioned =
+                                spans.as_ref().map_or_else(Default::default, |spans| {
+                                    positions.prepare(spans, &plain, vocalized.as_deref())
+                                });
+                            positioned.reposition_edges(edges.as_mut());
+                            let notes = spans
+                                .filter(|_| note_field.is_some() && stores_text(segment))
+                                .and_then(|spans| spans.encode());
+                            let bold = bold.as_mut().and_then(|indexer| {
+                                let mut prepared = indexer.prepare_source_line(
+                                    raw_line,
+                                    &bold_ranges[segment],
+                                    &plain,
+                                    vocalized.as_deref(),
+                                )?;
+                                prepared.reposition(&positioned);
+                                Some(prepared)
+                            });
+                            (
+                                plain, vocalized, line_hash, line_check, edges, notes, bold,
+                                positioned,
+                            )
                         },
                     )
                     .collect()
@@ -11684,7 +11707,7 @@ impl SearchEngine {
                     let lines: Vec<_> = normalized
                         .iter()
                         .zip(&reference_of_line)
-                        .map(|((plain, _, _, _, _, _, _), section)| LineRef {
+                        .map(|((plain, _, _, _, _, _, _, _), section)| LineRef {
                             text: plain,
                             section: u64::from(*section),
                         })
@@ -11695,7 +11718,7 @@ impl SearchEngine {
                     let semantic: Vec<_> = normalized
                         .iter()
                         .enumerate()
-                        .map(|(index, (plain, _, _, _, _, _, _))| {
+                        .map(|(index, (plain, _, _, _, _, _, _, _))| {
                             if semantic_keys::production_chunking().embedding_text_version == 4 {
                                 line_notes[index]
                                     .normalize(lines[index], plain, None)
@@ -11727,7 +11750,16 @@ impl SearchEngine {
         let mut document_bytes = 0usize;
         for (
             segment,
-            (normalized_line, vocalized_line, line_hash, line_check, edges, notes, bold),
+            (
+                normalized_line,
+                vocalized_line,
+                line_hash,
+                line_check,
+                edges,
+                notes,
+                bold,
+                positioned,
+            ),
         ) in normalized.into_iter().enumerate()
         {
             anyhow::ensure!(!stop(), "indexing preparation interrupted");
@@ -11736,7 +11768,6 @@ impl SearchEngine {
             let mut document = doc!(
                 title_f        => title.as_str(),
                 reference_f    => reference,
-                text_f         => normalized_line.as_str(),
                 id_f           => id,
                 is_pdf_f       => false,
                 file_path_f    => file_path.as_str(),
@@ -11757,9 +11788,12 @@ impl SearchEngine {
             for facet in &extra_facet_values {
                 document.add_facet(topics_f, facet.clone());
             }
-            if let Some(vocalized) = &vocalized_line {
-                document.add_text(text_vocalized_f, vocalized);
-            }
+            positioned.add(
+                &mut document,
+                (text_f, text_vocalized_f),
+                &normalized_line,
+                vocalized_line.as_deref(),
+            );
             if let Some(edges) = &edges {
                 edge_fields.add(&mut document, edges, true, true);
             }
@@ -11843,6 +11877,7 @@ impl SearchEngine {
             edges: Option<cross_line::LineEdges>,
             notes: Option<String>,
             bold: Option<bold_text::Prepared>,
+            positioned: note_positions::Prepared,
             reference: Arc<String>,
             section: u32,
             ordinal: usize,
@@ -11885,6 +11920,7 @@ impl SearchEngine {
         let edge_analyzer = self.text_index_analyzer()?;
         let mut next_stored = stored_lines.next().transpose()?;
         let bold_indexer = self.bold_indexer()?;
+        let note_indexer = self.note_indexer()?;
         let mut bold_source = bold_text::SourceParser::default();
         let mut documents = Vec::new();
         let mut spooled_documents: Option<crate::indexing_buffers::DocumentSpool> = None;
@@ -11963,8 +11999,14 @@ impl SearchEngine {
                     raw_lines
                         .par_iter()
                         .map_init(
-                            || (edge_analyzer.clone(), bold_indexer.clone()),
-                            |(analyzer, bold),
+                            || {
+                                (
+                                    edge_analyzer.clone(),
+                                    bold_indexer.clone(),
+                                    note_indexer.clone(),
+                                )
+                            },
+                            |(analyzer, bold, positions),
                              (
                                 raw,
                                 reference,
@@ -11979,16 +12021,20 @@ impl SearchEngine {
                                 let hash = line_dedup_hash(&plain);
                                 let check =
                                     (!stores_text).then(|| crate::line_source::line_check(raw));
-                                let edges = (!raw.starts_with("<h"))
+                                let mut edges = (!raw.starts_with("<h"))
                                     .then(|| cross_line::line_edges(analyzer, &plain))
                                     .flatten();
-                                let notes = (note_field.is_some() && *stores_text)
-                                    .then(|| {
-                                        source_notes
-                                            .normalize(raw, &plain, vocalized.as_deref())
-                                            .encode()
-                                    })
-                                    .flatten();
+                                let spans = (!source_notes.is_empty()).then(|| {
+                                    source_notes.normalize(raw, &plain, vocalized.as_deref())
+                                });
+                                let positioned =
+                                    spans.as_ref().map_or_else(Default::default, |spans| {
+                                        positions.prepare(spans, &plain, vocalized.as_deref())
+                                    });
+                                positioned.reposition_edges(edges.as_mut());
+                                let notes = spans
+                                    .filter(|_| note_field.is_some() && *stores_text)
+                                    .and_then(|spans| spans.encode());
                                 let (semantic, semantic_notes) =
                                     if semantic_keys::production_chunking().embedding_text_version
                                         == 4
@@ -12001,12 +12047,14 @@ impl SearchEngine {
                                         (None, Vec::new())
                                     };
                                 let bold = bold.as_mut().and_then(|indexer| {
-                                    indexer.prepare_source_line(
+                                    let mut prepared = indexer.prepare_source_line(
                                         raw,
                                         source_bold,
                                         &plain,
                                         vocalized.as_deref(),
-                                    )
+                                    )?;
+                                    prepared.reposition(&positioned);
+                                    Some(prepared)
                                 });
                                 Line {
                                     plain,
@@ -12018,6 +12066,7 @@ impl SearchEngine {
                                     edges,
                                     notes,
                                     bold,
+                                    positioned,
                                     reference: reference.clone(),
                                     section: *section,
                                     ordinal: *ordinal,
@@ -12058,7 +12107,7 @@ impl SearchEngine {
                 let segment = line.ordinal;
                 let id = id_base + segment as u64 + 1;
                 let mut document = doc!(title_f => book.title.as_str(),
-                    reference_f => line.reference.as_str(), text_f => line.plain.as_str(),
+                    reference_f => line.reference.as_str(),
                     id_f => id, is_pdf_f => false, file_path_f => book.file_path.as_str(),
                     topics_f => topics_facet.clone(), section_id_f => u64::from(line.section),
                     line_hash_f => line.hash);
@@ -12076,9 +12125,12 @@ impl SearchEngine {
                 for facet in &extra_facets {
                     document.add_facet(topics_f, facet.clone());
                 }
-                if let Some(vocalized) = &line.vocalized {
-                    document.add_text(text_vocalized_f, vocalized);
-                }
+                std::mem::take(&mut line.positioned).add(
+                    &mut document,
+                    (text_f, text_vocalized_f),
+                    &line.plain,
+                    line.vocalized.as_deref(),
+                );
                 if let Some(edges) = &line.edges {
                     edge_fields.add(&mut document, edges, true, true);
                 }
@@ -15778,6 +15830,19 @@ impl SearchEngine {
         };
         Ok(bold_text::Indexer::new(
             &self.schema,
+            analyzer("hebrew")?,
+            analyzer("hebrew_vocalized")?,
+        ))
+    }
+
+    fn note_indexer(&self) -> Result<note_positions::Indexer> {
+        let analyzer = |name| {
+            self.index
+                .tokenizers()
+                .get(name)
+                .with_context(|| format!("{name} tokenizer not registered"))
+        };
+        Ok(note_positions::Indexer::new(
             analyzer("hebrew")?,
             analyzer("hebrew_vocalized")?,
         ))
@@ -20426,7 +20491,8 @@ impl SearchEngine {
         hl: &HighlightConfig,
         window: Option<usize>,
     ) -> Option<String> {
-        Self::phrase_filtered_snippet(searcher, fragment, phrase, hl, window).map(|(_, html)| html)
+        Self::phrase_filtered_snippet(searcher, fragment, phrase, hl, window, &[])
+            .map(|(_, html)| html)
     }
 
     /// [`Self::phrase_filtered_snippet_html`] with the byte offset in `fragment` where
@@ -20437,6 +20503,7 @@ impl SearchEngine {
         phrase: &PhraseHighlight,
         hl: &HighlightConfig,
         window: Option<usize>,
+        notes: &[Range<usize>],
     ) -> Option<(usize, String)> {
         let whole = fragment;
         phrase
@@ -20444,25 +20511,26 @@ impl SearchEngine {
             .enumerate()
             .find_map(|(selected, variant)| {
                 let word_count = variant.per_word_terms.len();
-                let ranges = Self::phrase_occurrences(searcher, fragment, variant)?;
+                let ranges = Self::phrase_occurrences(searcher, fragment, variant, notes)?;
                 let (fragment, mut ranges) = match window {
                     Some(budget) => {
                         crop_around_first_occurrence(fragment, &ranges, word_count, budget)?
                     }
                     None => (fragment, ranges),
                 };
+                let offset = fragment.as_ptr() as usize - whole.as_ptr() as usize;
+                let cropped = note_positions::within(notes, offset..offset + fragment.len());
                 // A snippet can contain both the acronym and its expansion, or
                 // multiple expansions. Paint every complete variant in that window.
                 for (i, other) in phrase.variants().enumerate() {
                     if i != selected {
                         ranges.extend(
-                            Self::phrase_occurrences(searcher, fragment, other)
+                            Self::phrase_occurrences(searcher, fragment, other, &cropped)
                                 .into_iter()
                                 .flatten(),
                         );
                     }
                 }
-                let offset = fragment.as_ptr() as usize - whole.as_ptr() as usize;
                 Some((offset, Self::paint_ranges(fragment, ranges, hl)))
             })
     }
@@ -20473,12 +20541,15 @@ impl SearchEngine {
         searcher: &Searcher,
         fragment: &str,
         phrase: &PhraseHighlight,
+        notes: &[Range<usize>],
     ) -> Option<Vec<(usize, usize)>> {
-        Self::phrase_occurrences_in_layout(
+        Self::phrase_occurrences_in_scope(
             searcher,
             fragment,
             phrase,
             &crate::pdf_layout::LayoutMap::default(),
+            None,
+            notes,
         )
     }
 
@@ -20488,7 +20559,7 @@ impl SearchEngine {
         phrase: &PhraseHighlight,
         layout: &crate::pdf_layout::LayoutMap,
     ) -> Option<Vec<(usize, usize)>> {
-        Self::phrase_occurrences_in_scope(searcher, fragment, phrase, layout, None)
+        Self::phrase_occurrences_in_scope(searcher, fragment, phrase, layout, None, &[])
     }
 
     fn phrase_occurrences_in_scope(
@@ -20497,12 +20568,20 @@ impl SearchEngine {
         phrase: &PhraseHighlight,
         layout: &crate::pdf_layout::LayoutMap,
         allowed: Option<&[Range<usize>]>,
+        notes: &[Range<usize>],
     ) -> Option<Vec<(usize, usize)>> {
         let word_count = phrase.per_word_terms.len();
         if word_count == 0 {
             return None;
         }
         let mut analyzer = searcher.index().tokenizers().get(phrase.analyzer)?;
+        let mut tokens = Vec::new();
+        let mut stream = analyzer.token_stream(fragment);
+        while let Some(token) = stream.next() {
+            tokens.push(token.clone());
+        }
+        // The positions the index gave these words around the line's notes.
+        let positions = note_positions::NotePositions::of_tokens(&tokens, notes);
 
         // Index positions count words, not emitted tokens: quote-free twins
         // and paired readings share their position and cannot fill successive
@@ -20514,8 +20593,7 @@ impl SearchEngine {
         }
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut by_word = vec![Vec::new(); word_count];
-        let mut stream = analyzer.token_stream(fragment);
-        while let Some(token) = stream.next() {
+        for token in &tokens {
             if allowed.is_some_and(|ranges| {
                 !bold_text::contains(ranges, token.offset_from, token.offset_to)
             }) {
@@ -20531,7 +20609,9 @@ impl SearchEngine {
             }
             if matched {
                 candidates.push(Candidate {
-                    order: token.position,
+                    order: positions
+                        .as_ref()
+                        .map_or(token.position, |positions| positions.get(token.position)),
                     from: token.offset_from,
                     to: token.offset_to,
                 });
@@ -20651,7 +20731,7 @@ impl SearchEngine {
         if matches!(phrase.proximity, Proximity::Ordered(_)) {
             Self::phrase_occurrences_in_layout(searcher, text, phrase, layout)
         } else {
-            Self::phrase_occurrences(searcher, text, phrase)
+            Self::phrase_occurrences(searcher, text, phrase, &[])
         }
     }
 
@@ -20875,6 +20955,7 @@ impl SearchEngine {
                 .text
                 .replace_range(line_break.clone(), cross_line::SNIPPET_LINE_BREAK);
         }
+        let notes = joined.note_ranges();
         phrase
             .variants()
             .filter(|variant| variant.cross_line)
@@ -20890,9 +20971,12 @@ impl SearchEngine {
                         variant,
                         &layout,
                         Some(allowed),
+                        &notes,
                     )?
-                } else {
+                } else if is_pdf {
                     Self::phrase_occurrences_with_layout(searcher, &joined, &layout, variant)?
+                } else {
+                    Self::phrase_occurrences(searcher, &joined, variant, &notes)?
                 };
                 let crossing = ranges.chunks_exact(word_count).position(|occurrence| {
                     occurrence[0].0 < line_break.start
@@ -21136,6 +21220,7 @@ impl SearchEngine {
                                         hl,
                                         phrase,
                                         bold.ranges(&text, vocalized_field),
+                                        &text.note_ranges(),
                                     )
                                 } else {
                                     Self::snippet_html(
@@ -21144,6 +21229,7 @@ impl SearchEngine {
                                         &text,
                                         hl,
                                         phrase,
+                                        &text.note_ranges(),
                                     )
                                 };
                                 match snippet {
@@ -21229,6 +21315,7 @@ impl SearchEngine {
                         variant,
                         &crate::pdf_layout::LayoutMap::default(),
                         bold.as_ref().map(|spans| spans.ranges(&text.plain, false)),
+                        &text.notes.ranges(&text.plain, false),
                     )
                     .is_some()
                 })
@@ -21325,6 +21412,7 @@ impl SearchEngine {
         text: &str,
         hl: &HighlightConfig,
         phrase: Option<&PhraseHighlight>,
+        notes: &[Range<usize>],
     ) -> Option<(usize, String)> {
         let mut snippet = snippet_generator.snippet(text);
         snippet.set_snippet_prefix_postfix(&hl.highlight_prefix, &hl.highlight_postfix);
@@ -21337,6 +21425,8 @@ impl SearchEngine {
         let (lead, tail) = glued_punctuation(text, snippet.fragment_range());
         let fragment = [lead, snippet.fragment(), tail].concat();
         let fragment_start = snippet.fragment_range().start - lead.len();
+        let fragment_notes =
+            note_positions::within(notes, fragment_start..fragment_start + fragment.len());
         let term_html = || {
             let html = htmlescape::encode_minimal(lead)
                 + &snippet.to_html()
@@ -21344,20 +21434,23 @@ impl SearchEngine {
             (fragment_start, html)
         };
         let (offset, snippet_html) = match phrase {
-            Some(pf) => Self::phrase_filtered_snippet(searcher, &fragment, pf, hl, None)
-                .map(|(offset, html)| (fragment_start + offset, html))
-                .or_else(|| {
-                    Self::phrase_filtered_snippet(
-                        searcher,
-                        text,
-                        pf,
-                        hl,
-                        Some(hl.max_chars as usize),
-                    )
-                })
-                // The caller's display fallback wraps the source before adding
-                // its synthetic ellipsis, and can use the vocalized rendering.
-                .or_else(|| pf.allow_term_fallback.then(term_html))?,
+            Some(pf) => {
+                Self::phrase_filtered_snippet(searcher, &fragment, pf, hl, None, &fragment_notes)
+                    .map(|(offset, html)| (fragment_start + offset, html))
+                    .or_else(|| {
+                        Self::phrase_filtered_snippet(
+                            searcher,
+                            text,
+                            pf,
+                            hl,
+                            Some(hl.max_chars as usize),
+                            notes,
+                        )
+                    })
+                    // The caller's display fallback wraps the source before adding
+                    // its synthetic ellipsis, and can use the vocalized rendering.
+                    .or_else(|| pf.allow_term_fallback.then(term_html))?
+            }
             None => term_html(),
         };
         (!snippet_html.is_empty()).then_some((offset, snippet_html))
@@ -21372,6 +21465,7 @@ impl SearchEngine {
         hl: &HighlightConfig,
         phrase: Option<&PhraseHighlight>,
         allowed: &[Range<usize>],
+        notes: &[Range<usize>],
     ) -> Option<(usize, String)> {
         if allowed.is_empty() {
             return None;
@@ -21385,6 +21479,7 @@ impl SearchEngine {
                     variant,
                     &layout,
                     Some(allowed),
+                    notes,
                 ) else {
                     continue;
                 };
@@ -21404,6 +21499,7 @@ impl SearchEngine {
                         alternative,
                         &layout,
                         Some(allowed),
+                        notes,
                     ) {
                         painted.extend(
                             ranges

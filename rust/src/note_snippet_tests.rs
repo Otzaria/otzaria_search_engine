@@ -464,8 +464,8 @@ fn note_provenance_ordinary_italics_and_superscripts_are_unchanged() {
 
 #[test]
 fn note_provenance_schema_11_only_appends_a_stored_unindexed_field() {
-    let old = schema_of_version(10).unwrap();
-    let new = schema_of_version(11).unwrap();
+    let old = index_schema_of_version(false, false);
+    let new = index_schema_of_version(true, false);
     for (field, entry) in old.fields() {
         assert_eq!(new.get_field_entry(field), entry, "{}", entry.name());
     }
@@ -480,136 +480,26 @@ fn note_provenance_schema_11_only_appends_a_stored_unindexed_field() {
     );
 }
 
+/// Their phrases stop at every footnote: they are rebuilt, never opened or written.
 #[test]
-fn note_provenance_schema_10_opens_and_accepts_writes_without_being_upgraded() {
-    let dir = TempDir::new().unwrap();
-    Index::create_in_dir(dir.path(), schema_of_version(10).unwrap()).unwrap();
-    write_index_metadata(
-        dir.path(),
-        &index_metadata(10, Some(ChunkKeyRecipe::current())),
-    )
-    .unwrap();
-    let metadata_before = fs::read(index_metadata_path(dir.path())).unwrap();
-    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
-    add_book(&mut engine, BOOK, RAW, TextStorage::InIndex);
-    assert!(engine.schema.get_field("noteSpans").is_err());
-    let hits = exact(&engine, "מפורשת");
-    assert_eq!(hits.len(), 1);
-    assert!(
-        !hits[0].text.contains(NOTE),
-        "schema10 did not store note provenance"
-    );
-    assert_eq!(
-        fs::read(index_metadata_path(dir.path())).unwrap(),
-        metadata_before
-    );
-    drop(engine);
-    let compatibility = check_index_compatibility(dir.path().to_string_lossy().into_owned());
-    assert!(compatibility.compatible);
-    assert_eq!(compatibility.found_schema_version, Some(10));
-    let reopened = SearchEngine::new(dir.path().to_str().unwrap());
-    let again = exact(&reopened, "מפורשת");
-    assert_eq!(again[0].id, hits[0].id);
-    assert_eq!(again[0].text, hits[0].text);
-}
-
-/// Same raw source indexed under both schemas: no changes to ids, text, postings,
-/// deduplication hashes, fingerprints, chunk keys, or the scores of lexical queries.
-#[test]
-fn note_provenance_changes_display_only_across_schema_versions() {
-    let mut engines = Vec::new();
-    let mut dirs = Vec::new();
-    let raw = format!("{RAW}\nגוף מפורשת סוף\nמְ<sup>נַ</sup>שֶּׁה <i class='footnote'>בָּרָא</i>\n<i class=footnote>ראשונה\nשנייה</i>");
-    for version in [10, 11] {
+fn indexes_before_note_positions_require_a_rebuild() {
+    for (version, schema) in [
+        (10, index_schema_of_version(false, false)),
+        (11, index_schema_of_version(true, false)),
+        (12, index_schema()),
+    ] {
         let dir = TempDir::new().unwrap();
-        Index::create_in_dir(dir.path(), schema_of_version(version).unwrap()).unwrap();
+        Index::create_in_dir(dir.path(), schema).unwrap();
         write_index_metadata(
             dir.path(),
             &index_metadata(version, Some(ChunkKeyRecipe::current())),
         )
         .unwrap();
-        let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
-        add_book(&mut engine, BOOK, &raw, TextStorage::InIndex);
-        engines.push(engine);
-        dirs.push(dir);
-    }
-    let snapshot = |engine: &SearchEngine| {
-        let searcher = engine.index_reader.searcher();
-        let schema = &engine.schema;
-        let address = searcher
-            .search(&AllQuery, &TopDocs::with_limit(10).order_by_score())
-            .unwrap();
-        let mut rows = Vec::new();
-        for (_, address) in address {
-            let doc = load_document(&searcher, address).unwrap();
-            let columns = searcher.segment_reader(address.segment_ord).fast_fields();
-            let id = doc
-                .get_first(schema.get_field("id").unwrap())
-                .unwrap()
-                .as_u64()
-                .unwrap();
-            let line = engine.get_document_by_id(id).unwrap().unwrap().text;
-            let columns = [
-                "lineHash",
-                "contentHash",
-                "textHash",
-                "chunkKey",
-                "lineFirst",
-                "lineLast",
-            ]
-            .map(|name| columns.u64(name).unwrap().first(address.doc_id));
-            rows.push((id, line, columns));
-        }
-        rows.sort_by_key(|row| row.0);
-        rows
-    };
-    assert_eq!(snapshot(&engines[0]), snapshot(&engines[1]));
-    for query in [
-        "מפורשת",
-        "גוף מפורשת",
-        "מנשה",
-        "ברא",
-        "ראשונה",
-        "שנייה",
-        "ראשונה שנייה",
-    ] {
-        let hits = |engine: &SearchEngine| {
-            exact(engine, query)
-                .into_iter()
-                .map(|hit| (hit.id, hit.segment, hit.continues_to_next_line))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(hits(&engines[0]), hits(&engines[1]), "{query}");
-        let scores = |engine: &SearchEngine| {
-            let (query, _) = engine
-                .build_exact_query(
-                    query,
-                    &[],
-                    &SearchText::new(false, false),
-                    &std::sync::Arc::default(),
-                )
-                .unwrap();
-            let searcher = engine.index_reader.searcher();
-            let mut scores = searcher
-                .search(&*query, &TopDocs::with_limit(20).order_by_score())
-                .unwrap()
-                .into_iter()
-                .map(|(score, address)| {
-                    let document = load_document(&searcher, address).unwrap();
-                    (
-                        document
-                            .get_first(engine.schema.get_field("id").unwrap())
-                            .unwrap()
-                            .as_u64()
-                            .unwrap(),
-                        score.to_bits(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            scores.sort_unstable();
-            scores
-        };
-        assert_eq!(scores(&engines[0]), scores(&engines[1]), "{query}");
+        let compatibility = check_index_compatibility(dir.path().to_string_lossy().into_owned());
+        assert!(!compatibility.compatible, "{version}");
+        assert_eq!(compatibility.status, "rebuild_required", "{version}");
+        assert_eq!(compatibility.found_schema_version, Some(version));
+        assert_eq!(compatibility.required_schema_version, 13);
     }
 }
 
@@ -856,4 +746,262 @@ fn note_provenance_semantic_lexical_fallback_does_not_escape_note_markup() {
         hit.snippet_html
     );
     assert!(!hit.snippet_html.contains("&lt;otzaria-note"));
+}
+
+// ── #114: a note body is searchable without splitting the body's phrases ──────────────
+
+/// The shape of book 8010, line 6262 in library v41: two markers whose bodies are in
+/// `line_note`, a period after the first marker and an ordinary number in the body.
+const GAP_LINE: &str = "הרי שסמך על מקצת הודאתו<sup class=\"footnote-marker\">3963</sup>. \
+     משמע שאין לו מגו<sup class=\"footnote-marker\">3964</sup> כדאיתא בדף 45 עמוד ב";
+const GAP_NOTES: [&str; 2] = ["עיין בתשובת חכם צבי", "וכן כתב זרזיף"];
+
+/// The line as the app and the native path index it, each body after its marker.
+fn gap_rehydrated() -> String {
+    GAP_LINE
+        .replacen(
+            "3963</sup>",
+            &format!("3963</sup><i class=\"footnote\">{}</i>", GAP_NOTES[0]),
+            1,
+        )
+        .replacen(
+            "3964</sup>",
+            &format!("3964</sup><i class=\"footnote\">{}</i>", GAP_NOTES[1]),
+            1,
+        )
+}
+
+fn gap_library(dir: &TempDir) -> rusqlite::Connection {
+    let path = dir.path().join("gap.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE book(id INTEGER PRIMARY KEY, title TEXT);
+        INSERT INTO book VALUES(8010, 'שלמי כהן');
+        CREATE TABLE line(id INTEGER PRIMARY KEY, bookId INTEGER, lineIndex INTEGER, content TEXT);
+        CREATE INDEX lines_by_book ON line(bookId, lineIndex);
+        CREATE TABLE line_note(lineId INTEGER, noteIndex INTEGER, charPos INTEGER, hasMarker INTEGER, body TEXT);
+        INSERT INTO line VALUES(9272373, 8010, 0, '<h1>שלמי כהן</h1>');",
+    )
+    .unwrap();
+    db.execute("INSERT INTO line VALUES(9272374, 8010, 1, ?1)", [GAP_LINE])
+        .unwrap();
+    for (index, body) in GAP_NOTES.iter().enumerate() {
+        db.execute(
+            "INSERT INTO line_note VALUES(9272374, ?1, -1, 1, ?2)",
+            rusqlite::params![index as i64, body],
+        )
+        .unwrap();
+    }
+    configure_line_source(path.to_string_lossy().into_owned()).unwrap();
+    db
+}
+
+fn gap_library_engine(economy: bool) -> (SearchEngine, TempDir) {
+    let (mut engine, dir) = engine();
+    engine.set_economy_indexing(economy).unwrap();
+    engine.open_index_writer().unwrap();
+    let indexed = engine
+        .add_library_books(
+            vec![LibraryBookInput {
+                source: LibraryBookSource::Library,
+                attached_slug: None,
+                book_id: 8010,
+                db_title: Some("שלמי כהן".into()),
+                title: "שלמי כהן".into(),
+                topics: "/notes".into(),
+                file_path: "id:8010".into(),
+                extra_facets: None,
+                source_hash: None,
+                text_storage: TextStorage::LibraryDb,
+            }],
+            &IndexingCancellationToken::new(),
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    assert_eq!(indexed[0].status, LibraryBookStatus::Indexed);
+    assert_eq!(indexed[0].docs, 2);
+    (engine, dir)
+}
+
+/// Each word at its own position, `slop` words allowed between neighbours.
+fn within(engine: &SearchEngine, words: &[&str], slop: u32) -> Vec<SearchResult> {
+    engine
+        .search(
+            words.iter().map(|word| word.to_string()).collect(),
+            vec![],
+            20,
+            0,
+            slop,
+            100,
+            ResultsOrder::Catalogue,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+}
+
+/// The app's word-distance search, which paints the complete occurrences it finds.
+fn distance(engine: &SearchEngine, query: &str, distance: u32) -> Vec<SearchResult> {
+    engine
+        .search_and_count_advanced(
+            query.into(),
+            String::new(),
+            vec![],
+            20,
+            0,
+            distance,
+            0,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            SearchScope::WordDistance,
+            SearchScope::SameParagraph,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .results
+}
+
+fn painted(hit: &SearchResult, word: &str) -> bool {
+    hit.text.contains(&format!("<font color=red>{word}</font>"))
+}
+
+/// `word` is painted inside one of the line's notes, of any number.
+fn painted_in_a_note(hit: &SearchResult, word: &str) {
+    assert_eq!(hit.text_status, TextStatus::Ok);
+    let paint = format!("<font color=red>{word}</font>");
+    let found = hit.text.split(NOTE).skip(1).any(|rest| {
+        rest.split_once(END_NOTE)
+            .is_some_and(|(note, _)| note.contains(&paint))
+    });
+    assert!(found, "{word} not painted in a note: {}", hit.text);
+}
+
+fn assert_note_gap_contract(engine: &SearchEngine, label: &str) {
+    // A selection that ends at the first marker.
+    for slop in [0, 1] {
+        let hits = within(engine, &["הרי", "שסמך", "על", "מקצת", "הודאתו"], slop);
+        assert_eq!(hits.len(), 1, "{label}: ends at the marker, slop {slop}");
+        assert_eq!(hits[0].segment, 1, "{label}");
+    }
+    // The body continues across the marker and its note.
+    for slop in [0, 1] {
+        let hits = within(engine, &["הודאתו", "משמע"], slop);
+        assert_eq!(hits.len(), 1, "{label}: across the note, slop {slop}");
+        assert_eq!(hits[0].segment, 1, "{label}");
+        let hits = distance(engine, "הודאתו משמע", slop);
+        assert_eq!(hits.len(), 1, "{label}: distance {slop}");
+        assert_eq!(hits[0].segment, 1, "{label}");
+        assert_eq!(hits[0].text_status, TextStatus::Ok, "{label}");
+        assert!(painted(&hits[0], "הודאתו"), "{label}: {}", hits[0].text);
+        assert!(painted(&hits[0], "משמע"), "{label}: {}", hits[0].text);
+        assert!(!painted(&hits[0], "עיין"), "{label}: {}", hits[0].text);
+    }
+    for query in ["הודאתו. משמע", "הודאתו . משמע", "מקצת הודאתו. משמע שאין"]
+    {
+        let hits = exact(engine, query);
+        assert_eq!(hits.len(), 1, "{label}: {query}");
+        assert_eq!(hits[0].segment, 1, "{label}: {query}");
+        assert!(painted(&hits[0], "משמע"), "{label}: {}", hits[0].text);
+    }
+    // The second marker sits between two body words as well.
+    assert_eq!(exact(engine, "מגו כדאיתא").len(), 1, "{label}");
+    // Words found only in a note still point at its line, inside the note.
+    for word in ["זרזיף", "בתשובת"] {
+        let hits = exact(engine, word);
+        assert_eq!(hits.len(), 1, "{label}: {word}");
+        assert_eq!(hits[0].segment, 1, "{label}: {word}");
+        painted_in_a_note(&hits[0], word);
+    }
+    // A phrase inside one note still matches, and is painted inside it.
+    let hits = exact(engine, "עיין בתשובת חכם");
+    assert_eq!(hits.len(), 1, "{label}");
+    painted_in_a_note(&hits[0], "בתשובת");
+    // A note is neither inside the body's phrases nor joined to another note.
+    for words in [
+        &["הודאתו", "עיין"][..],
+        &["צבי", "משמע"],
+        &["צבי", "וכן"],
+        &["מגו", "וכן"],
+    ] {
+        assert!(within(engine, words, 1).is_empty(), "{label}: {words:?}");
+        assert!(
+            distance(engine, &words.join(" "), 1).is_empty(),
+            "{label}: {words:?}"
+        );
+    }
+    // An unbounded window still spans the body and its notes.
+    assert_eq!(
+        within(engine, &["הודאתו", "זרזיף"], u32::MAX).len(),
+        1,
+        "{label}"
+    );
+    // Numbers stay searchable: one in the body, and the marker's own.
+    assert_eq!(
+        within(engine, &["בדף", "45", "עמוד"], 0).len(),
+        1,
+        "{label}"
+    );
+    let hits = distance(engine, "בדף 45 עמוד", 0);
+    assert_eq!(hits.len(), 1, "{label}");
+    assert!(painted(&hits[0], "45"), "{label}: {}", hits[0].text);
+    assert_eq!(exact(engine, "3963").len(), 1, "{label}");
+}
+
+#[test]
+fn note_gap_library_native_paths_keep_the_body_contiguous() {
+    let _guard = crate::external_text_tests::guard();
+    let db_dir = TempDir::new().unwrap();
+    let _db = gap_library(&db_dir);
+    for economy in [false, true] {
+        let (engine, _dir) = gap_library_engine(economy);
+        assert_note_gap_contract(&engine, if economy { "economy" } else { "native" });
+    }
+}
+
+#[test]
+fn note_gap_app_paths_keep_the_body_contiguous() {
+    let text = format!("<h1>שלמי כהן</h1>\n{}", gap_rehydrated());
+    let (mut placed, _placed_dir) = engine();
+    add_book(&mut placed, "id:8010", &text, TextStorage::InIndex);
+    assert_note_gap_contract(&placed, "per book");
+
+    let (mut batch, _batch_dir) = engine();
+    let inputs = text
+        .split('\n')
+        .enumerate()
+        .map(|(ordinal, line)| DocumentInput {
+            ordinal: ordinal as u32,
+            title: "שלמי כהן".into(),
+            reference: String::new(),
+            topics: "/notes".into(),
+            text: line.into(),
+            segment: ordinal as u64,
+            is_pdf: false,
+            file_path: "id:8010".into(),
+            content_hash: None,
+            text_hash: None,
+            source_hash: None,
+            text_vocalized: None,
+            section_ordinal: None,
+            extra_facets: None,
+            text_storage: None,
+        })
+        .collect();
+    batch.add_documents_batch(inputs).unwrap();
+    batch.commit().unwrap();
+    assert_note_gap_contract(&batch, "documents");
 }

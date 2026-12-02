@@ -267,7 +267,7 @@ fn phrase_occurrences_agree_with_exhaustive_ordered_gap_oracle() {
                     expected.extend(chosen.iter().map(|&i| offsets[after + i]));
                     after += chosen.last().unwrap() + 1;
                 }
-                let actual = SearchEngine::phrase_occurrences(&searcher, &text, &phrase);
+                let actual = SearchEngine::phrase_occurrences(&searcher, &text, &phrase, &[]);
                 assert_eq!(actual.unwrap_or_default(), expected, "{text:?}, {gaps:?}");
             }
         }
@@ -290,7 +290,7 @@ fn phrase_occurrences_preserve_shared_positions_and_nonoverlap() {
         allow_term_fallback: true,
     };
     let text = "רמב\"ם רמב\"ם רמב\"ם";
-    let ranges = SearchEngine::phrase_occurrences(&searcher, text, &phrase).unwrap();
+    let ranges = SearchEngine::phrase_occurrences(&searcher, text, &phrase, &[]).unwrap();
     assert_eq!(
         ranges.len(),
         2,
@@ -305,9 +305,9 @@ fn phrase_occurrences_preserve_shared_positions_and_nonoverlap() {
         ],
         ..phrase
     };
-    assert!(SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא]", &phrase).is_none());
+    assert!(SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא]", &phrase, &[]).is_none());
     assert_eq!(
-        SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא] (הוצא) [היצא]", &phrase)
+        SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא] (הוצא) [היצא]", &phrase, &[])
             .unwrap()
             .len(),
         2
@@ -1006,7 +1006,7 @@ const RELEASED_VERSION_5_SCHEMA: &str = r#"[
 #[test]
 fn version_10_is_version_5_with_its_disk_savings_and_stamps() {
     let released: Schema = serde_json::from_str(RELEASED_VERSION_5_SCHEMA).unwrap();
-    let current = schema_of_version(10).unwrap();
+    let current = index_schema_of_version(false, false);
     let entry = |name: &str| current.get_field_entry(current.get_field(name).unwrap());
     let mut removed = Vec::new();
     for (_, old) in released.fields() {
