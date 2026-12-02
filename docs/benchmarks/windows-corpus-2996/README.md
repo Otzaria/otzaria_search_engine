@@ -85,7 +85,7 @@ Each baseline case has **105 observations**: 21 in each of five fresh processes.
 | תורה | catalogue | none | 0 | 3.031 | 3.747 | 4.091 | 11.099 |
 | תורה | relevance | none | 0 | 0.339 | 0.543 | 2.681 | 3.935 |
 
-These baseline rows include all 105 observations per case. [latency.csv](latency.csv) and the exact [summary.json](summary.json) preserve all 64 scenario/cache-class cells, including the first/subsequent split. Quantiles use descriptive nearest rank: p95 requires at least 20 observations and p99 at least 100. The first-in-process groups contain only five observations, so their p95 and p99 are deliberately absent. No confidence interval is inferred from five launches.
+These baseline rows include all 105 observations per case. [latency.csv](latency.csv) and [summary.json](summary.json) preserve all 64 scenario/cache-class cells, including the first/subsequent split. Quantiles use descriptive nearest rank: p95 requires at least 20 observations and p99 at least 100. The first-in-process groups contain only five observations, so their p95 and p99 are deliberately absent. No confidence interval is inferred from five launches.
 
 ## Correctness and process evidence
 
@@ -109,6 +109,6 @@ The remaining work described in [the issue's 20 November update](https://github.
 
 - [Original verified raw archive](raw-run-46866995204.zip): 2,442,043 bytes, 216 members, SHA-256 `3b5b8c5c9ddf7f824daf8c47a9b71ad3016b6bf888ed952226409da6db8fc4c2`. It contains only measurement records/logs/receipts; no corpus database, index, executable, build cache or model is included.
 - [Run/source/corpus provenance](run-provenance.json), including the executable digest and exact selection.
-- [Exact generated summary](summary.json), SHA-256 `05d32b932c3c310a5d35e53d09d9fb034b4504c60a97d2cf089ba59a85e0c5e2`.
+- [Generated summary](summary.json): public copy with CRLF line endings normalized to LF, SHA-256 `6e9d8196c2e6cba786bfa6c21de8f539a6fe20cc633b297dde6613ca91058217`. Its parsed JSON is identical to the original `summary.json` in the raw archive, whose SHA-256 is `05d32b932c3c310a5d35e53d09d9fb034b4504c60a97d2cf089ba59a85e0c5e2`.
 - [Per-launch values](launches.csv), [paired round ratios](paired-rounds.csv), [all latency cells](latency.csv), and [descriptive per-launch distributions](launch-summary.json).
-- [File hashes](hashes.json) bind the public copies to the accepted raw artifact. Numeric CSV/JSON values retain their precision; only displayed tables are rounded.
+- [File hashes](hashes.json) bind the public files, including the summary's documented line-ending normalization. Numeric CSV/JSON values retain their precision; only displayed tables are rounded.
