@@ -1,10 +1,52 @@
-"""Short child-churn diagnostic only; never invokes Rust, data setup, or measurement."""
+"""Real-handle controls with explicit test-only errors; never invokes a benchmark."""
 import json
 import ntpath
 import sys
 import time
 
 import run as benchmark
+
+
+class ControlledImageFailureApi:
+    """Delegate all Win32 calls; inject one marked error after a real image query."""
+    def __init__(self, actual, ready, release, release_before_error):
+        self.actual = actual
+        self.ready, self.release = ready, release
+        self.release_before_error = release_before_error
+        self.root_creation = None
+        self.root_image = None
+        self.root_seen = None
+        self.error = None
+        self.observation = {'failure_injected_by_diagnostic': True,
+                            'operating_system_image_query_failure_claimed': False,
+                            'injected': False}
+
+    def __getattr__(self, name):
+        return getattr(self.actual, name)
+
+    def image(self, handle):
+        image = self.actual.image(handle)
+        creation = self.actual.times(handle)['creation_filetime']
+        if self.root_creation is None:
+            # The constructor queries its suspended root before assigning/resuming.
+            self.root_creation, self.root_image = creation, image
+            self.root_seen = time.monotonic()
+        elif (creation == self.root_creation and self.error is None
+              and self.ready.is_file() and time.monotonic() - self.root_seen >= 0.25):
+            assert image == self.root_image
+            assert not self.actual.exited(handle), 'Controlled process exited before injection.'
+            self.error = PermissionError(13, 'CONTROLLED image-query failure; injected by diagnostic only')
+            self.error.winerror = 5
+            self.observation.update({'injected': True, 'same_handle_creation_filetime': creation,
+                                     'actual_image_query_succeeded_before_injection': image,
+                                     'same_handle_live_before_injection': True,
+                                     'ready_content': self.ready.read_text(encoding='utf-8'),
+                                     'release_before_error': self.release_before_error})
+            assert self.observation['ready_content'] == 'ready\n'
+            if self.release_before_error:
+                self.release.write_text('release\n', encoding='utf-8')
+            raise self.error
+        return image
 
 
 def verify_observations(runner, row, explicit_child):
@@ -49,6 +91,83 @@ def verify_observations(runner, row, explicit_child):
     return result
 
 
+def controlled_exit(runner, positive):
+    name = 'controlled-natural-exit' if positive else 'controlled-still-live'
+    directory = runner.work / name
+    directory.mkdir(exist_ok=False)
+    ready, release = directory / 'ready.txt', directory / 'release.txt'
+    assert not ready.exists() and not release.exists()
+    program = '\n'.join([
+        'import pathlib, sys, time',
+        'ready, release = (pathlib.Path(value) for value in sys.argv[1:])',
+        'ready.write_text("ready\\n", encoding="utf-8")',
+        'deadline = time.monotonic() + 10',
+        'while not release.is_file() and time.monotonic() < deadline:',
+        '    time.sleep(0.001)',
+        'assert release.read_text(encoding="utf-8") == "release\\n"',
+        'print("controlled-child-natural-exit")',
+    ])
+    actual_api = runner.api
+    probe = ControlledImageFailureApi(actual_api, ready, release, positive)
+    caught = None
+    runner.api = probe
+    try:
+        try:
+            runner.command(name, [sys.executable, '-c', program, str(ready), str(release)], 20)
+        except BaseException as error:
+            caught = error
+    finally:
+        runner.api = actual_api
+    if caught is not None and (positive or caught is not probe.error):
+        raise caught
+    row = runner.manifest['stages'][-1]
+    assert row['name'] == name
+    row['injected_image_query_control'] = probe.observation
+    runner.save()
+    assert probe.observation['injected'], 'Control did not inject its marked error.'
+    process = row['process']
+    assert process['owned_job_empty'] and not process['cleanup_errors'] and row['source_guard_after'] is True
+    assert process['creation_filetime'] == probe.root_creation
+    events = process.get('image_query_exit_events', [])
+    assert len(events) == 1
+    event = events[0]
+    assert event['pid'] == process['pid'] and event['same_handle_times']['creation_filetime'] == probe.root_creation
+    assert event['operation'] == 'QueryFullProcessImageNameW' and event['in_owned_job'] is True
+    assert event['original_winerror'] == 5 and 'CONTROLLED' in event['original_error']
+    assert 'CONTROLLED' in event['original_traceback'] and not event['confirmation_errors']
+    assert event['wait_requested_ms'] == 50
+    assert event['image_path'] is None and event['memory_observation'] is None
+    assert event['lifetime_memory_peak_known'] is False
+    samples = [json.loads(line) for line in
+               (runner.output / name / 'resources.jsonl').read_text(encoding='utf-8').splitlines()]
+    if positive:
+        assert event['exit_confirmed'] is True and event['wait_result'] == 'WAIT_OBJECT_0'
+        assert event['status'] == 'exited_before_complete_sample'
+        observations = verify_observations(runner, row, False)
+        assert (runner.output / name / 'stdout.log').read_text(encoding='utf-8').strip() == 'controlled-child-natural-exit'
+        assert [item for sample in samples for item in sample['image_query_exit_events']] == events
+        assert sum(sample['image_and_memory_sample_gaps'] for sample in samples) == 1
+        assert row['sampling_coverage']['exit_confirmed_incomplete_samples'] == 1
+    else:
+        assert caught is probe.error, 'The still-live control must preserve the injected primary.'
+        assert event['exit_confirmed'] is False and event['wait_result'] == 'WAIT_TIMEOUT'
+        assert event['status'] == 'still_active_after_bounded_wait'
+        assert process['natural_exit'] is False and process['terminated'] is True
+        assert process['pid'] in process['before_cleanup_pids']
+        assert row['sampling_coverage']['exit_confirmed_incomplete_samples'] == 0
+        assert all(not sample['image_query_exit_events'] for sample in samples)
+        assert row['failure'] and row['failure_traceback']
+        observations = None
+        row['expected_still_live_rejection_control_passed'] = True
+    row['real_handle_injected_error_control_passed'] = True
+    runner.save()
+    return {'name': name, 'positive_natural_exit': positive, 'passed': True,
+            'injection': probe.observation, 'event': event,
+            'sampled_root_observations': observations,
+            'operating_system_generated_error_claimed': False,
+            'benchmark_measurement_credit': False}
+
+
 def main():
     # Reuse the reviewed command/Job/guard implementation with a short total limit.
     # Runner.run, prepare_data, build and phase are never called by this entry point.
@@ -61,41 +180,13 @@ def main():
                                 'complete': False, 'benchmark_measurement_credit': False,
                                 'sdk_or_corpus_work_allowed': False})
         runner.save()
-        # Eight bounded waves, with six short children per wave. The final child
-        # in each wave lives long enough to be sampled while siblings exit.
-        program = '\n'.join([
-            'import subprocess, sys, time',
-            'for wave in range(8):',
-            '    children = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(" + str(0.005 if n < 5 else 0.25) + ")"]) for n in range(6)]',
-            '    for child in children:',
-            '        assert child.wait() == 0',
-            '    time.sleep(0.025)',
-            'print("child-churn-48-natural-exits")',
-            'time.sleep(0.3)',
-        ])
-        row = runner.command('identity-child-churn', [sys.executable, '-c', program], 30)
-        observations = [verify_observations(runner, row, True)]
-        assert (runner.output / row['name'] / 'stdout.log').read_text(encoding='utf-8').strip() == 'child-churn-48-natural-exits'
-        events = row['process'].get('image_query_exit_events', [])
-        runner.manifest['image_query_exit_recovery_observed'] = bool(events)
-        assert events, 'Churn finished without exercising image-query exit confirmation; diagnostic is inconclusive.'
-        for event in events:
-            assert event['operation'] == 'QueryFullProcessImageNameW'
-            assert event['in_owned_job'] is True and event['exit_confirmed'] is True
-            assert event['status'] == 'exited_before_complete_sample'
-            assert event['wait_result'] == 'WAIT_OBJECT_0' and 0 < event['wait_requested_ms'] <= 50
-            assert event['same_handle_times']['creation_filetime'] > 0
-            assert event['original_error'] and event['original_traceback'] and not event['confirmation_errors']
-            assert event['image_path'] is None and event['memory_observation'] is None
-            assert event['lifetime_memory_peak_known'] is False
-        samples = [json.loads(line) for line in
-                   (runner.output / row['name'] / 'resources.jsonl').read_text(encoding='utf-8').splitlines()]
-        assert [event for sample in samples for event in sample['image_query_exit_events']] == events
-        assert sum(sample['image_and_memory_sample_gaps'] for sample in samples) == len(events)
-        assert row['sampling_coverage']['exit_confirmed_incomplete_samples'] == len(events)
+        observations = [controlled_exit(runner, True), controlled_exit(runner, False)]
         runner.manifest['diagnostic_contract'] = {
-            'waves': 8, 'children_per_wave': 6, 'explicit_children_total': 48,
-            'stage_seconds': 30, 'image_query_exit_wait_cap_ms': 50,
+            'controls': 2, 'stage_seconds_each': 20, 'image_query_exit_wait_cap_ms': 50,
+            'test_only_image_error_injection': True,
+            'actual_Windows_handle_job_times_and_wait': True,
+            'positive_natural_exit_and_negative_still_live_rejection_required': True,
+            'v8_churn_is_retained_historical_evidence_not_replayed': True,
             'image_query_error_admitted_only_after_same_handle_exit': True,
             'active_process_image_query_failure_is_fatal': True,
             'missing_image_and_memory_are_explicit_gaps_not_zeroes': True,
