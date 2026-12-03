@@ -3788,13 +3788,14 @@ const INDEX_FORMAT: &str = "otzaria-search-index";
 // v11 adds only stored note provenance. Version 10's normalization and chunk-key
 // recipe are unchanged, and its indexes stay readable and writable in place.
 // v12 מוסיפה שדות לעיצוב המקור, עם אותם מיקומי מילים כמו הטקסט המלא.
-// v13 keeps v12's fields; a line's footnotes move out of its words' positions (see
-// `note_positions`). An older index cuts phrases at every note, so it is rebuilt.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 13;
+// 10/11 נשארות קריאות וכתיבות, אך אינן תומכות בסינון מודגש עד בנייה מחדש.
+// מיקומי הערות השוליים (`note_positions`) אינם משנים סכמה: אינדקס קיים נשאר קריא,
+// וביטוי שעובר דרך הערה נמצא בו רק אחרי בנייה מחדש.
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 12;
 /// The oldest schema version this engine opens, searches and writes to as it was built.
 /// Every version from it to [`INDEX_SCHEMA_VERSION`] is one this engine reads, each with
 /// the one schema [`schema_of_version`] gives it; an older one is `rebuild_required`.
-const MIN_READABLE_SCHEMA_VERSION: u32 = 13;
+const MIN_READABLE_SCHEMA_VERSION: u32 = 10;
 /// The column that holds each line's chunk key: see [`crate::semantic_keys`].
 const CHUNK_KEY_FIELD: &str = "chunkKey";
 const TANTIVY_INDEX_VERSION: &str = "0.26.2";
@@ -5292,6 +5293,8 @@ fn current_schema() -> Schema {
 /// The one schema an index of `version` has, for the versions this engine reads.
 fn schema_of_version(version: u32) -> Option<Schema> {
     match version {
+        10 => Some(index_schema_of_version(false, false)),
+        11 => Some(index_schema_of_version(true, false)),
         INDEX_SCHEMA_VERSION => Some(index_schema()),
         _ => None,
     }
@@ -11424,6 +11427,7 @@ impl SearchEngine {
             book,
             &mut std::io::Cursor::new(text),
             &mut notes,
+            self.semantic_notes(text_storage, !stored_lines.is_empty()),
             book_fingerprint(text, &book.title, &book.topics, book.extra_facets.clone()),
             content_fingerprint(text),
             text_storage,
@@ -11460,6 +11464,10 @@ impl SearchEngine {
         content.feed(&text.len().to_le_bytes());
         let mut text_hash = Fnv::new();
         let mut notes = note_spans::BookNotes::new(&self.index_path);
+        let semantic_notes = self.semantic_notes(
+            text_storage,
+            stored_lines.iter()?.next().transpose()?.is_some(),
+        );
         let mut reader = text.reader()?;
         let mut buffer = [0u8; 64 << 10];
         loop {
@@ -11484,6 +11492,7 @@ impl SearchEngine {
             book,
             &mut text.reader()?,
             &mut notes,
+            semantic_notes,
             content.finish(),
             text_hash.finish(),
             text_storage,
@@ -11657,13 +11666,11 @@ impl SearchEngine {
                             let line_check = (!stores_text(segment))
                                 .then(|| crate::line_source::line_check(raw_line));
                             // A heading interrupts the text: no phrase continues into or out of it.
-                            let spans = (!line_notes[segment].is_empty()).then(|| {
-                                line_notes[segment].normalize(
-                                    raw_line,
-                                    &plain,
-                                    vocalized.as_deref(),
-                                )
-                            });
+                            let spans = Some(line_notes[segment].normalize(
+                                raw_line,
+                                &plain,
+                                vocalized.as_deref(),
+                            ));
                             let positioned =
                                 spans.as_ref().map_or_else(Default::default, |spans| {
                                     positions.prepare(spans, &plain, vocalized.as_deref())
@@ -11860,6 +11867,7 @@ impl SearchEngine {
         book: &TextBookMeta,
         reader: &mut dyn std::io::BufRead,
         source_notes: &mut note_spans::BookNotes,
+        semantic_notes: bool,
         content_hash: u64,
         text_hash: u64,
         text_storage: TextStorage,
@@ -11917,6 +11925,7 @@ impl SearchEngine {
         let note_field = self.schema.get_field(note_spans::FIELD).ok();
         let mut note_reader = source_notes.reader()?;
         let mut source_offset = 0;
+        let no_notes = note_spans::LineNotes::default();
         let line_check_f = self.schema.get_field(LINE_CHECK_FIELD)?;
         let edge_fields = cross_line::EdgeFields::from_schema(&self.schema)?;
         let edge_analyzer = self.text_index_analyzer()?;
@@ -12023,9 +12032,8 @@ impl SearchEngine {
                                 let hash = line_dedup_hash(&plain);
                                 let check =
                                     (!stores_text).then(|| crate::line_source::line_check(raw));
-                                let spans = (!source_notes.is_empty()).then(|| {
-                                    source_notes.normalize(raw, &plain, vocalized.as_deref())
-                                });
+                                let spans =
+                                    Some(source_notes.normalize(raw, &plain, vocalized.as_deref()));
                                 let positioned =
                                     spans.as_ref().map_or_else(Default::default, |spans| {
                                         positions.prepare(spans, &plain, vocalized.as_deref())
@@ -12044,7 +12052,12 @@ impl SearchEngine {
                                     if semantic_keys::production_chunking().embedding_text_version
                                         == 4
                                     {
-                                        let (main, notes) = source_notes
+                                        let semantic_source = if semantic_notes {
+                                            source_notes
+                                        } else {
+                                            &no_notes
+                                        };
+                                        let (main, notes) = semantic_source
                                             .normalize(raw, &plain, None)
                                             .semantic_parts(&plain);
                                         (Some(main), notes)
@@ -15838,6 +15851,12 @@ impl SearchEngine {
             analyzer("hebrew")?,
             analyzer("hebrew_vocalized")?,
         ))
+    }
+
+    /// Whether a book's semantic text reads its footnotes; chunk keys depend on it.
+    fn semantic_notes(&self, text_storage: TextStorage, stores_lines: bool) -> bool {
+        self.schema.get_field(note_spans::FIELD).is_ok()
+            && (text_storage == TextStorage::InIndex || stores_lines)
     }
 
     fn note_indexer(&self) -> Result<note_positions::Indexer> {

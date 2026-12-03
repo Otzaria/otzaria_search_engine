@@ -1006,7 +1006,7 @@ const RELEASED_VERSION_5_SCHEMA: &str = r#"[
 #[test]
 fn version_10_is_version_5_with_its_disk_savings_and_stamps() {
     let released: Schema = serde_json::from_str(RELEASED_VERSION_5_SCHEMA).unwrap();
-    let current = index_schema_of_version(false, false);
+    let current = schema_of_version(10).unwrap();
     let entry = |name: &str| current.get_field_entry(current.get_field(name).unwrap());
     let mut removed = Vec::new();
     for (_, old) in released.fields() {

@@ -464,8 +464,8 @@ fn note_provenance_ordinary_italics_and_superscripts_are_unchanged() {
 
 #[test]
 fn note_provenance_schema_11_only_appends_a_stored_unindexed_field() {
-    let old = index_schema_of_version(false, false);
-    let new = index_schema_of_version(true, false);
+    let old = schema_of_version(10).unwrap();
+    let new = schema_of_version(11).unwrap();
     for (field, entry) in old.fields() {
         assert_eq!(new.get_field_entry(field), entry, "{}", entry.name());
     }
@@ -480,26 +480,136 @@ fn note_provenance_schema_11_only_appends_a_stored_unindexed_field() {
     );
 }
 
-/// Their phrases stop at every footnote: they are rebuilt, never opened or written.
 #[test]
-fn indexes_before_note_positions_require_a_rebuild() {
-    for (version, schema) in [
-        (10, index_schema_of_version(false, false)),
-        (11, index_schema_of_version(true, false)),
-        (12, index_schema()),
-    ] {
+fn note_provenance_schema_10_opens_and_accepts_writes_without_being_upgraded() {
+    let dir = TempDir::new().unwrap();
+    Index::create_in_dir(dir.path(), schema_of_version(10).unwrap()).unwrap();
+    write_index_metadata(
+        dir.path(),
+        &index_metadata(10, Some(ChunkKeyRecipe::current())),
+    )
+    .unwrap();
+    let metadata_before = fs::read(index_metadata_path(dir.path())).unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    add_book(&mut engine, BOOK, RAW, TextStorage::InIndex);
+    assert!(engine.schema.get_field("noteSpans").is_err());
+    let hits = exact(&engine, "מפורשת");
+    assert_eq!(hits.len(), 1);
+    assert!(
+        !hits[0].text.contains(NOTE),
+        "schema10 did not store note provenance"
+    );
+    assert_eq!(
+        fs::read(index_metadata_path(dir.path())).unwrap(),
+        metadata_before
+    );
+    drop(engine);
+    let compatibility = check_index_compatibility(dir.path().to_string_lossy().into_owned());
+    assert!(compatibility.compatible);
+    assert_eq!(compatibility.found_schema_version, Some(10));
+    let reopened = SearchEngine::new(dir.path().to_str().unwrap());
+    let again = exact(&reopened, "מפורשת");
+    assert_eq!(again[0].id, hits[0].id);
+    assert_eq!(again[0].text, hits[0].text);
+}
+
+/// Same raw source indexed under both schemas: no changes to ids, text, postings,
+/// deduplication hashes, fingerprints, chunk keys, or the scores of lexical queries.
+#[test]
+fn note_provenance_changes_display_only_across_schema_versions() {
+    let mut engines = Vec::new();
+    let mut dirs = Vec::new();
+    let raw = format!("{RAW}\nגוף מפורשת סוף\nמְ<sup>נַ</sup>שֶּׁה <i class='footnote'>בָּרָא</i>\n<i class=footnote>ראשונה\nשנייה</i>");
+    for version in [10, 11] {
         let dir = TempDir::new().unwrap();
-        Index::create_in_dir(dir.path(), schema).unwrap();
+        Index::create_in_dir(dir.path(), schema_of_version(version).unwrap()).unwrap();
         write_index_metadata(
             dir.path(),
             &index_metadata(version, Some(ChunkKeyRecipe::current())),
         )
         .unwrap();
-        let compatibility = check_index_compatibility(dir.path().to_string_lossy().into_owned());
-        assert!(!compatibility.compatible, "{version}");
-        assert_eq!(compatibility.status, "rebuild_required", "{version}");
-        assert_eq!(compatibility.found_schema_version, Some(version));
-        assert_eq!(compatibility.required_schema_version, 13);
+        let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+        add_book(&mut engine, BOOK, &raw, TextStorage::InIndex);
+        engines.push(engine);
+        dirs.push(dir);
+    }
+    let snapshot = |engine: &SearchEngine| {
+        let searcher = engine.index_reader.searcher();
+        let schema = &engine.schema;
+        let address = searcher
+            .search(&AllQuery, &TopDocs::with_limit(10).order_by_score())
+            .unwrap();
+        let mut rows = Vec::new();
+        for (_, address) in address {
+            let doc = load_document(&searcher, address).unwrap();
+            let columns = searcher.segment_reader(address.segment_ord).fast_fields();
+            let id = doc
+                .get_first(schema.get_field("id").unwrap())
+                .unwrap()
+                .as_u64()
+                .unwrap();
+            let line = engine.get_document_by_id(id).unwrap().unwrap().text;
+            let columns = [
+                "lineHash",
+                "contentHash",
+                "textHash",
+                "chunkKey",
+                "lineFirst",
+                "lineLast",
+            ]
+            .map(|name| columns.u64(name).unwrap().first(address.doc_id));
+            rows.push((id, line, columns));
+        }
+        rows.sort_by_key(|row| row.0);
+        rows
+    };
+    assert_eq!(snapshot(&engines[0]), snapshot(&engines[1]));
+    for query in [
+        "מפורשת",
+        "גוף מפורשת",
+        "מנשה",
+        "ברא",
+        "ראשונה",
+        "שנייה",
+        "ראשונה שנייה",
+    ] {
+        let hits = |engine: &SearchEngine| {
+            exact(engine, query)
+                .into_iter()
+                .map(|hit| (hit.id, hit.segment, hit.continues_to_next_line))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hits(&engines[0]), hits(&engines[1]), "{query}");
+        let scores = |engine: &SearchEngine| {
+            let (query, _) = engine
+                .build_exact_query(
+                    query,
+                    &[],
+                    &SearchText::new(false, false),
+                    &std::sync::Arc::default(),
+                )
+                .unwrap();
+            let searcher = engine.index_reader.searcher();
+            let mut scores = searcher
+                .search(&*query, &TopDocs::with_limit(20).order_by_score())
+                .unwrap()
+                .into_iter()
+                .map(|(score, address)| {
+                    let document = load_document(&searcher, address).unwrap();
+                    (
+                        document
+                            .get_first(engine.schema.get_field("id").unwrap())
+                            .unwrap()
+                            .as_u64()
+                            .unwrap(),
+                        score.to_bits(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            scores.sort_unstable();
+            scores
+        };
+        assert_eq!(scores(&engines[0]), scores(&engines[1]), "{query}");
     }
 }
 
