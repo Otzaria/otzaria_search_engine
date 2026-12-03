@@ -11657,9 +11657,6 @@ impl SearchEngine {
                             let line_check = (!stores_text(segment))
                                 .then(|| crate::line_source::line_check(raw_line));
                             // A heading interrupts the text: no phrase continues into or out of it.
-                            let mut edges = (!raw_line.starts_with("<h"))
-                                .then(|| cross_line::line_edges(analyzer, &plain))
-                                .flatten();
                             let spans = (!line_notes[segment].is_empty()).then(|| {
                                 line_notes[segment].normalize(
                                     raw_line,
@@ -11671,7 +11668,12 @@ impl SearchEngine {
                                 spans.as_ref().map_or_else(Default::default, |spans| {
                                     positions.prepare(spans, &plain, vocalized.as_deref())
                                 });
-                            positioned.reposition_edges(edges.as_mut());
+                            let edges = (!raw_line.starts_with("<h"))
+                                .then(|| {
+                                    let body = note_positions::body_text(&plain, spans.as_ref());
+                                    cross_line::line_edges(analyzer, &body)
+                                })
+                                .flatten();
                             let notes = spans
                                 .filter(|_| note_field.is_some() && stores_text(segment))
                                 .and_then(|spans| spans.encode());
@@ -12021,9 +12023,6 @@ impl SearchEngine {
                                 let hash = line_dedup_hash(&plain);
                                 let check =
                                     (!stores_text).then(|| crate::line_source::line_check(raw));
-                                let mut edges = (!raw.starts_with("<h"))
-                                    .then(|| cross_line::line_edges(analyzer, &plain))
-                                    .flatten();
                                 let spans = (!source_notes.is_empty()).then(|| {
                                     source_notes.normalize(raw, &plain, vocalized.as_deref())
                                 });
@@ -12031,7 +12030,13 @@ impl SearchEngine {
                                     spans.as_ref().map_or_else(Default::default, |spans| {
                                         positions.prepare(spans, &plain, vocalized.as_deref())
                                     });
-                                positioned.reposition_edges(edges.as_mut());
+                                let edges = (!raw.starts_with("<h"))
+                                    .then(|| {
+                                        let body =
+                                            note_positions::body_text(&plain, spans.as_ref());
+                                        cross_line::line_edges(analyzer, &body)
+                                    })
+                                    .flatten();
                                 let notes = spans
                                     .filter(|_| note_field.is_some() && *stores_text)
                                     .and_then(|spans| spans.encode());
@@ -20575,13 +20580,16 @@ impl SearchEngine {
             return None;
         }
         let mut analyzer = searcher.index().tokenizers().get(phrase.analyzer)?;
-        let mut tokens = Vec::new();
-        let mut stream = analyzer.token_stream(fragment);
-        while let Some(token) = stream.next() {
-            tokens.push(token.clone());
-        }
-        // The positions the index gave these words around the line's notes.
-        let positions = note_positions::NotePositions::of_tokens(&tokens, notes);
+        // At the positions the index gave these words around the line's notes.
+        let tokens =
+            note_positions::note_tokens(&mut analyzer, fragment, notes).unwrap_or_else(|| {
+                let mut tokens = Vec::new();
+                let mut stream = analyzer.token_stream(fragment);
+                while let Some(token) = stream.next() {
+                    tokens.push(token.clone());
+                }
+                tokens
+            });
 
         // Index positions count words, not emitted tokens: quote-free twins
         // and paired readings share their position and cannot fill successive
@@ -20609,9 +20617,7 @@ impl SearchEngine {
             }
             if matched {
                 candidates.push(Candidate {
-                    order: positions
-                        .as_ref()
-                        .map_or(token.position, |positions| positions.get(token.position)),
+                    order: token.position,
                     from: token.offset_from,
                     to: token.offset_to,
                 });

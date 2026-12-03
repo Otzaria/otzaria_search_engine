@@ -431,19 +431,19 @@ fn note_provenance_semantic_ellipsis_keeps_explicit_crop_boundaries() {
     assert_eq!(html, "…<otzaria-note><mark>אב</mark></otzaria-note>…");
 }
 
+/// A line's edges are its body words: notes on two lines are not one phrase.
 #[test]
-fn note_provenance_cross_line_phrase_carries_notes_from_both_lines() {
+fn note_provenance_notes_on_neighbouring_lines_are_not_joined() {
     let (mut engine, _dir) = engine();
     let raw = "גוף <i class='footnote'>מילהראשונה</i>\n<i class='footnote'>מילהשנייה</i> סוף";
     add_book(&mut engine, BOOK, raw, TextStorage::InIndex);
-    let hits = exact(&engine, "מילהראשונה מילהשנייה");
-    assert_eq!(hits.len(), 1);
-    assert!(
-        hits[0].continues_to_next_line,
-        "fixture must use cross-line matching"
-    );
-    assert_eq!(hits[0].text.matches(NOTE).count(), 2, "{}", hits[0].text);
-    assert!(hits[0].text.contains("<otzaria-note><font color=red>מילהראשונה</font></otzaria-note><br><otzaria-note><font color=red>מילהשנייה</font></otzaria-note>"), "{}", hits[0].text);
+    assert!(exact(&engine, "מילהראשונה מילהשנייה").is_empty());
+    assert_eq!(continuing(&engine, "גוף סוף"), [(0, true)]);
+    for word in ["מילהראשונה", "מילהשנייה"] {
+        let hits = exact(&engine, word);
+        assert_eq!(hits.len(), 1, "{word}");
+        painted_in_a_note(&hits[0], word);
+    }
 }
 
 #[test]
@@ -1004,4 +1004,112 @@ fn note_gap_app_paths_keep_the_body_contiguous() {
     batch.add_documents_batch(inputs).unwrap();
     batch.commit().unwrap();
     assert_note_gap_contract(&batch, "documents");
+}
+
+fn continuing(engine: &SearchEngine, query: &str) -> Vec<(u64, bool)> {
+    exact(engine, query)
+        .into_iter()
+        .map(|hit| (hit.segment, hit.continues_to_next_line))
+        .collect()
+}
+
+const TRAILING_NOTE: &str = "<h1>ספר</h1>\nפתיחה הרי הודאתו<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">עיין שם</i>\nמשמע שאין לו";
+
+/// A line's edges are its body words: a phrase continues past a trailing note.
+#[test]
+fn note_gap_body_phrase_continues_after_a_trailing_note() {
+    let (mut engine, _dir) = engine();
+    add_book(&mut engine, BOOK, TRAILING_NOTE, TextStorage::InIndex);
+    assert_eq!(continuing(&engine, "הודאתו משמע"), [(1, true)]);
+    let hits = exact(&engine, "הודאתו משמע");
+    assert!(painted(&hits[0], "הודאתו"), "{}", hits[0].text);
+    assert!(painted(&hits[0], "משמע"), "{}", hits[0].text);
+    assert!(!painted(&hits[0], "שם"), "{}", hits[0].text);
+    assert!(hits[0].text.contains(NOTE), "{}", hits[0].text);
+}
+
+#[test]
+fn note_gap_note_is_not_joined_to_the_next_line() {
+    let (mut engine, _dir) = engine();
+    add_book(&mut engine, BOOK, TRAILING_NOTE, TextStorage::InIndex);
+    assert!(continuing(&engine, "שם משמע").is_empty());
+}
+
+#[test]
+fn note_gap_body_phrase_continues_into_a_line_opening_with_a_note() {
+    let (mut engine, _dir) = engine();
+    add_book(
+        &mut engine,
+        BOOK,
+        "<h1>ספר</h1>\nפתיחה הרי הודאתו\n<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">עיין שם</i>משמע שאין לו",
+        TextStorage::InIndex,
+    );
+    let hits = exact(&engine, "הודאתו משמע");
+    assert_eq!(
+        continuing(&engine, "הודאתו משמע"),
+        [(1, true)],
+        "{}",
+        hits[0].text
+    );
+    assert!(continuing(&engine, "הודאתו עיין").is_empty());
+}
+
+#[test]
+fn note_gap_vocalized_phrase_reads_through_a_note() {
+    let (mut engine, _dir) = engine();
+    add_book(
+        &mut engine,
+        BOOK,
+        "<h1>ספר</h1>\nהֲרֵי הוֹדָאָתוֹ<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">עַיֵּן שָׁם</i>. מַשְׁמַע שֶׁאֵין",
+        TextStorage::InIndex,
+    );
+    let hits = engine
+        .search_exact(
+            "הוֹדָאָתוֹ מַשְׁמַע".into(),
+            vec![],
+            20,
+            0,
+            ResultsOrder::Relevance,
+            true,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(
+        hits[0].text.contains("<font color=red>"),
+        "{}",
+        hits[0].text
+    );
+}
+
+#[test]
+fn note_gap_bold_phrase_reads_through_a_note() {
+    let (mut engine, _dir) = engine();
+    add_book(
+        &mut engine,
+        BOOK,
+        "<h1>ספר</h1>\n<b>הרי הודאתו<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">עיין שם</i>. משמע שאין</b> לו",
+        TextStorage::InIndex,
+    );
+    let hits = engine
+        .search_exact(
+            "הודאתו משמע".into(),
+            vec![],
+            20,
+            0,
+            ResultsOrder::Relevance,
+            false,
+            false,
+            None,
+            None,
+            Some(true),
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(painted(&hits[0], "משמע"), "{}", hits[0].text);
 }
