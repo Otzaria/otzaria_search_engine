@@ -318,6 +318,66 @@ struct BookInfo {
     is_pdf: bool,
 }
 
+/// What [`BookInfo`] is read from in one segment, opened once for all its books.
+struct BookInfoReaders<'a> {
+    searcher: &'a Searcher,
+    facets: tantivy::fastfield::FacetReader,
+    is_pdf_field: Field,
+    /// The `isPdf` column; `None` reads the stored document, for an index that stores it.
+    is_pdf: Option<Column<bool>>,
+}
+
+impl<'a> BookInfoReaders<'a> {
+    fn open(searcher: &'a Searcher, segment_ord: u32) -> Result<Self, ResolveError> {
+        let reader = searcher.segment_reader(segment_ord);
+        let schema = searcher.schema();
+        let is_pdf_field = schema.get_field("isPdf").map_err(index_error)?;
+        let entry = schema.get_field_entry(is_pdf_field);
+        let is_pdf = if entry.is_stored() || !entry.is_fast() {
+            None
+        } else {
+            reader
+                .fast_fields()
+                .column_opt::<bool>("isPdf")
+                .map_err(index_error)?
+        };
+        Ok(Self {
+            searcher,
+            facets: reader.facet_reader("topics").map_err(index_error)?,
+            is_pdf_field,
+            is_pdf,
+        })
+    }
+
+    fn book_info(&self, address: DocAddress) -> Result<BookInfo, ResolveError> {
+        let mut facet = Facet::default();
+        let mut facets = Vec::new();
+        for ord in self.facets.facet_ords(address.doc_id) {
+            self.facets
+                .facet_from_ord(ord, &mut facet)
+                .map_err(index_error)?;
+            facets.push(facet.to_string());
+        }
+        facets.sort();
+        facets.dedup();
+        let is_pdf = match &self.is_pdf {
+            Some(column) => column.first(address.doc_id),
+            None => {
+                let document: TantivyDocument =
+                    crate::doc_store::load_document(self.searcher, address).map_err(index_error)?;
+                document
+                    .get_first(self.is_pdf_field)
+                    .and_then(|value| value.as_bool())
+            }
+        }
+        .unwrap_or(false);
+        Ok(BookInfo {
+            facets: facets.into(),
+            is_pdf,
+        })
+    }
+}
+
 type AnchorPositions = Vec<(u64, u32)>;
 type AnchorCache = HashMap<Arc<str>, Arc<AnchorPositions>>;
 
@@ -977,11 +1037,27 @@ impl<'a> LiveResolver<'a> {
                 }
             }
         }
-        // A stored document read per book, its block decompressed: most of the cost.
-        let books = first
+        // Each segment's readers are opened once: opening them per book cost seconds.
+        let mut by_segment: HashMap<u32, Vec<(Arc<str>, DocAddress)>> = HashMap::new();
+        for (name, address) in first {
+            by_segment
+                .entry(address.segment_ord)
+                .or_default()
+                .push((name, address));
+        }
+        let books = by_segment
             .into_par_iter()
-            .map(|(name, address)| Ok((name, self.book_info(address)?)))
-            .collect::<Result<HashMap<_, _>, ResolveError>>()?;
+            .map(|(segment_ord, books)| {
+                let readers = BookInfoReaders::open(&self.searcher, segment_ord)?;
+                books
+                    .into_iter()
+                    .map(|(name, address)| Ok((name, readers.book_info(address)?)))
+                    .collect::<Result<Vec<_>, ResolveError>>()
+            })
+            .collect::<Result<Vec<_>, ResolveError>>()?
+            .into_iter()
+            .flatten()
+            .collect();
         let directory = Arc::new(BookDirectory { books });
         self.cache
             .lock()
@@ -994,33 +1070,7 @@ impl<'a> LiveResolver<'a> {
     /// What one of a book's documents says of the book: its facets, sorted, and whether it
     /// is a PDF.
     fn book_info(&self, address: DocAddress) -> Result<BookInfo, ResolveError> {
-        let reader = self.searcher.segment_reader(address.segment_ord);
-        let facet_reader = reader.facet_reader("topics").map_err(index_error)?;
-        let mut facet = Facet::default();
-        let mut facets = Vec::new();
-        for ord in facet_reader.facet_ords(address.doc_id) {
-            facet_reader
-                .facet_from_ord(ord, &mut facet)
-                .map_err(index_error)?;
-            facets.push(facet.to_string());
-        }
-        facets.sort();
-        facets.dedup();
-        let document: TantivyDocument =
-            crate::doc_store::load_document(&self.searcher, address).map_err(index_error)?;
-        let is_pdf_field = self
-            .searcher
-            .schema()
-            .get_field("isPdf")
-            .map_err(index_error)?;
-        let is_pdf = document
-            .get_first(is_pdf_field)
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        Ok(BookInfo {
-            facets: facets.into(),
-            is_pdf,
-        })
+        BookInfoReaders::open(&self.searcher, address.segment_ord)?.book_info(address)
     }
 
     /// A book's live lines, from its postings and its ids; `None` for a book the index does
