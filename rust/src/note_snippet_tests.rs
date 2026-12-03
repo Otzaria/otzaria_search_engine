@@ -431,19 +431,19 @@ fn note_provenance_semantic_ellipsis_keeps_explicit_crop_boundaries() {
     assert_eq!(html, "…<otzaria-note><mark>אב</mark></otzaria-note>…");
 }
 
+/// A line's edges are its body words: notes on two lines are not one phrase.
 #[test]
-fn note_provenance_cross_line_phrase_carries_notes_from_both_lines() {
+fn note_provenance_notes_on_neighbouring_lines_are_not_joined() {
     let (mut engine, _dir) = engine();
     let raw = "גוף <i class='footnote'>מילהראשונה</i>\n<i class='footnote'>מילהשנייה</i> סוף";
     add_book(&mut engine, BOOK, raw, TextStorage::InIndex);
-    let hits = exact(&engine, "מילהראשונה מילהשנייה");
-    assert_eq!(hits.len(), 1);
-    assert!(
-        hits[0].continues_to_next_line,
-        "fixture must use cross-line matching"
-    );
-    assert_eq!(hits[0].text.matches(NOTE).count(), 2, "{}", hits[0].text);
-    assert!(hits[0].text.contains("<otzaria-note><font color=red>מילהראשונה</font></otzaria-note><br><otzaria-note><font color=red>מילהשנייה</font></otzaria-note>"), "{}", hits[0].text);
+    assert!(exact(&engine, "מילהראשונה מילהשנייה").is_empty());
+    assert_eq!(continuing(&engine, "גוף סוף"), [(0, true)]);
+    for word in ["מילהראשונה", "מילהשנייה"] {
+        let hits = exact(&engine, word);
+        assert_eq!(hits.len(), 1, "{word}");
+        painted_in_a_note(&hits[0], word);
+    }
 }
 
 #[test]
@@ -856,4 +856,370 @@ fn note_provenance_semantic_lexical_fallback_does_not_escape_note_markup() {
         hit.snippet_html
     );
     assert!(!hit.snippet_html.contains("&lt;otzaria-note"));
+}
+
+// ── #114: a note body is searchable without splitting the body's phrases ──────────────
+
+/// The shape of book 8010, line 6262 in library v41: two markers whose bodies are in
+/// `line_note`, a period after the first marker and an ordinary number in the body.
+const GAP_LINE: &str = "הרי שסמך על מקצת הודאתו<sup class=\"footnote-marker\">3963</sup>. \
+     משמע שאין לו מגו<sup class=\"footnote-marker\">3964</sup> כדאיתא בדף 45 עמוד ב";
+const GAP_NOTES: [&str; 2] = ["עיין בתשובת חכם צבי", "וכן כתב זרזיף"];
+
+/// The line as the app and the native path index it, each body after its marker.
+fn gap_rehydrated() -> String {
+    GAP_LINE
+        .replacen(
+            "3963</sup>",
+            &format!("3963</sup><i class=\"footnote\">{}</i>", GAP_NOTES[0]),
+            1,
+        )
+        .replacen(
+            "3964</sup>",
+            &format!("3964</sup><i class=\"footnote\">{}</i>", GAP_NOTES[1]),
+            1,
+        )
+}
+
+fn gap_library(dir: &TempDir) -> rusqlite::Connection {
+    let path = dir.path().join("gap.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE book(id INTEGER PRIMARY KEY, title TEXT);
+        INSERT INTO book VALUES(8010, 'שלמי כהן');
+        CREATE TABLE line(id INTEGER PRIMARY KEY, bookId INTEGER, lineIndex INTEGER, content TEXT);
+        CREATE INDEX lines_by_book ON line(bookId, lineIndex);
+        CREATE TABLE line_note(lineId INTEGER, noteIndex INTEGER, charPos INTEGER, hasMarker INTEGER, body TEXT);
+        INSERT INTO line VALUES(9272373, 8010, 0, '<h1>שלמי כהן</h1>');",
+    )
+    .unwrap();
+    db.execute("INSERT INTO line VALUES(9272374, 8010, 1, ?1)", [GAP_LINE])
+        .unwrap();
+    for (index, body) in GAP_NOTES.iter().enumerate() {
+        db.execute(
+            "INSERT INTO line_note VALUES(9272374, ?1, -1, 1, ?2)",
+            rusqlite::params![index as i64, body],
+        )
+        .unwrap();
+    }
+    configure_line_source(path.to_string_lossy().into_owned()).unwrap();
+    db
+}
+
+fn gap_library_engine(economy: bool) -> (SearchEngine, TempDir) {
+    let (mut engine, dir) = engine();
+    engine.set_economy_indexing(economy).unwrap();
+    engine.open_index_writer().unwrap();
+    let indexed = engine
+        .add_library_books(
+            vec![LibraryBookInput {
+                source: LibraryBookSource::Library,
+                attached_slug: None,
+                book_id: 8010,
+                db_title: Some("שלמי כהן".into()),
+                title: "שלמי כהן".into(),
+                topics: "/notes".into(),
+                file_path: "id:8010".into(),
+                extra_facets: None,
+                source_hash: None,
+                text_storage: TextStorage::LibraryDb,
+            }],
+            &IndexingCancellationToken::new(),
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    assert_eq!(indexed[0].status, LibraryBookStatus::Indexed);
+    assert_eq!(indexed[0].docs, 2);
+    (engine, dir)
+}
+
+/// Each word at its own position, `slop` words allowed between neighbours.
+fn within(engine: &SearchEngine, words: &[&str], slop: u32) -> Vec<SearchResult> {
+    engine
+        .search(
+            words.iter().map(|word| word.to_string()).collect(),
+            vec![],
+            20,
+            0,
+            slop,
+            100,
+            ResultsOrder::Catalogue,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+}
+
+/// The app's word-distance search, which paints the complete occurrences it finds.
+fn distance(engine: &SearchEngine, query: &str, distance: u32) -> Vec<SearchResult> {
+    engine
+        .search_and_count_advanced(
+            query.into(),
+            String::new(),
+            vec![],
+            20,
+            0,
+            distance,
+            0,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            SearchScope::WordDistance,
+            SearchScope::SameParagraph,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .results
+}
+
+fn painted(hit: &SearchResult, word: &str) -> bool {
+    hit.text.contains(&format!("<font color=red>{word}</font>"))
+}
+
+/// `word` is painted inside one of the line's notes, of any number.
+fn painted_in_a_note(hit: &SearchResult, word: &str) {
+    assert_eq!(hit.text_status, TextStatus::Ok);
+    let paint = format!("<font color=red>{word}</font>");
+    let found = hit.text.split(NOTE).skip(1).any(|rest| {
+        rest.split_once(END_NOTE)
+            .is_some_and(|(note, _)| note.contains(&paint))
+    });
+    assert!(found, "{word} not painted in a note: {}", hit.text);
+}
+
+fn assert_note_gap_contract(engine: &SearchEngine, label: &str) {
+    // A selection that ends at the first marker.
+    for slop in [0, 1] {
+        let hits = within(engine, &["הרי", "שסמך", "על", "מקצת", "הודאתו"], slop);
+        assert_eq!(hits.len(), 1, "{label}: ends at the marker, slop {slop}");
+        assert_eq!(hits[0].segment, 1, "{label}");
+    }
+    // The body continues across the marker and its note.
+    for slop in [0, 1] {
+        let hits = within(engine, &["הודאתו", "משמע"], slop);
+        assert_eq!(hits.len(), 1, "{label}: across the note, slop {slop}");
+        assert_eq!(hits[0].segment, 1, "{label}");
+        let hits = distance(engine, "הודאתו משמע", slop);
+        assert_eq!(hits.len(), 1, "{label}: distance {slop}");
+        assert_eq!(hits[0].segment, 1, "{label}");
+        assert_eq!(hits[0].text_status, TextStatus::Ok, "{label}");
+        assert!(painted(&hits[0], "הודאתו"), "{label}: {}", hits[0].text);
+        assert!(painted(&hits[0], "משמע"), "{label}: {}", hits[0].text);
+        assert!(!painted(&hits[0], "עיין"), "{label}: {}", hits[0].text);
+    }
+    for query in ["הודאתו. משמע", "הודאתו . משמע", "מקצת הודאתו. משמע שאין"]
+    {
+        let hits = exact(engine, query);
+        assert_eq!(hits.len(), 1, "{label}: {query}");
+        assert_eq!(hits[0].segment, 1, "{label}: {query}");
+        assert!(painted(&hits[0], "משמע"), "{label}: {}", hits[0].text);
+    }
+    // The second marker sits between two body words as well.
+    assert_eq!(exact(engine, "מגו כדאיתא").len(), 1, "{label}");
+    // Words found only in a note still point at its line, inside the note.
+    for word in ["זרזיף", "בתשובת"] {
+        let hits = exact(engine, word);
+        assert_eq!(hits.len(), 1, "{label}: {word}");
+        assert_eq!(hits[0].segment, 1, "{label}: {word}");
+        painted_in_a_note(&hits[0], word);
+    }
+    // A phrase inside one note still matches, and is painted inside it.
+    let hits = exact(engine, "עיין בתשובת חכם");
+    assert_eq!(hits.len(), 1, "{label}");
+    painted_in_a_note(&hits[0], "בתשובת");
+    // A note is neither inside the body's phrases nor joined to another note.
+    for words in [
+        &["הודאתו", "עיין"][..],
+        &["צבי", "משמע"],
+        &["צבי", "וכן"],
+        &["מגו", "וכן"],
+    ] {
+        assert!(within(engine, words, 1).is_empty(), "{label}: {words:?}");
+        assert!(
+            distance(engine, &words.join(" "), 1).is_empty(),
+            "{label}: {words:?}"
+        );
+    }
+    // An unbounded window still spans the body and its notes.
+    assert_eq!(
+        within(engine, &["הודאתו", "זרזיף"], u32::MAX).len(),
+        1,
+        "{label}"
+    );
+    // Numbers stay searchable: one in the body, and the marker's own.
+    assert_eq!(
+        within(engine, &["בדף", "45", "עמוד"], 0).len(),
+        1,
+        "{label}"
+    );
+    let hits = distance(engine, "בדף 45 עמוד", 0);
+    assert_eq!(hits.len(), 1, "{label}");
+    assert!(painted(&hits[0], "45"), "{label}: {}", hits[0].text);
+    assert_eq!(exact(engine, "3963").len(), 1, "{label}");
+}
+
+#[test]
+fn note_gap_library_native_paths_keep_the_body_contiguous() {
+    let _guard = crate::external_text_tests::guard();
+    let db_dir = TempDir::new().unwrap();
+    let _db = gap_library(&db_dir);
+    for economy in [false, true] {
+        let (engine, _dir) = gap_library_engine(economy);
+        assert_note_gap_contract(&engine, if economy { "economy" } else { "native" });
+    }
+}
+
+#[test]
+fn note_gap_app_paths_keep_the_body_contiguous() {
+    let text = format!("<h1>שלמי כהן</h1>\n{}", gap_rehydrated());
+    let (mut placed, _placed_dir) = engine();
+    add_book(&mut placed, "id:8010", &text, TextStorage::InIndex);
+    assert_note_gap_contract(&placed, "per book");
+
+    let (mut batch, _batch_dir) = engine();
+    let inputs = text
+        .split('\n')
+        .enumerate()
+        .map(|(ordinal, line)| DocumentInput {
+            ordinal: ordinal as u32,
+            title: "שלמי כהן".into(),
+            reference: String::new(),
+            topics: "/notes".into(),
+            text: line.into(),
+            segment: ordinal as u64,
+            is_pdf: false,
+            file_path: "id:8010".into(),
+            content_hash: None,
+            text_hash: None,
+            source_hash: None,
+            text_vocalized: None,
+            section_ordinal: None,
+            extra_facets: None,
+            text_storage: None,
+        })
+        .collect();
+    batch.add_documents_batch(inputs).unwrap();
+    batch.commit().unwrap();
+    assert_note_gap_contract(&batch, "documents");
+}
+
+fn continuing(engine: &SearchEngine, query: &str) -> Vec<(u64, bool)> {
+    exact(engine, query)
+        .into_iter()
+        .map(|hit| (hit.segment, hit.continues_to_next_line))
+        .collect()
+}
+
+const TRAILING_NOTE: &str = "<h1>ספר</h1>\nפתיחה הרי הודאתו<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">עיין שם</i>\nמשמע שאין לו";
+
+/// A line's edges are its body words: a phrase continues past a trailing note.
+#[test]
+fn note_gap_body_phrase_continues_after_a_trailing_note() {
+    let (mut engine, _dir) = engine();
+    add_book(&mut engine, BOOK, TRAILING_NOTE, TextStorage::InIndex);
+    assert_eq!(continuing(&engine, "הודאתו משמע"), [(1, true)]);
+    let hits = exact(&engine, "הודאתו משמע");
+    assert!(painted(&hits[0], "הודאתו"), "{}", hits[0].text);
+    assert!(painted(&hits[0], "משמע"), "{}", hits[0].text);
+    assert!(!painted(&hits[0], "שם"), "{}", hits[0].text);
+    assert!(hits[0].text.contains(NOTE), "{}", hits[0].text);
+}
+
+#[test]
+fn note_gap_note_is_not_joined_to_the_next_line() {
+    let (mut engine, _dir) = engine();
+    add_book(&mut engine, BOOK, TRAILING_NOTE, TextStorage::InIndex);
+    assert!(continuing(&engine, "שם משמע").is_empty());
+}
+
+#[test]
+fn note_gap_body_phrase_continues_into_a_line_opening_with_a_note() {
+    let (mut engine, _dir) = engine();
+    add_book(
+        &mut engine,
+        BOOK,
+        "<h1>ספר</h1>\nפתיחה הרי הודאתו\n<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">עיין שם</i>משמע שאין לו",
+        TextStorage::InIndex,
+    );
+    let hits = exact(&engine, "הודאתו משמע");
+    assert_eq!(
+        continuing(&engine, "הודאתו משמע"),
+        [(1, true)],
+        "{}",
+        hits[0].text
+    );
+    assert!(continuing(&engine, "הודאתו עיין").is_empty());
+}
+
+#[test]
+fn note_gap_vocalized_phrase_reads_through_a_note() {
+    let (mut engine, _dir) = engine();
+    add_book(
+        &mut engine,
+        BOOK,
+        "<h1>ספר</h1>\nהֲרֵי הוֹדָאָתוֹ<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">עַיֵּן שָׁם</i>. מַשְׁמַע שֶׁאֵין",
+        TextStorage::InIndex,
+    );
+    let hits = engine
+        .search_exact(
+            "הוֹדָאָתוֹ מַשְׁמַע".into(),
+            vec![],
+            20,
+            0,
+            ResultsOrder::Relevance,
+            true,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(
+        hits[0].text.contains("<font color=red>"),
+        "{}",
+        hits[0].text
+    );
+}
+
+#[test]
+fn note_gap_bold_phrase_reads_through_a_note() {
+    let (mut engine, _dir) = engine();
+    add_book(
+        &mut engine,
+        BOOK,
+        "<h1>ספר</h1>\n<b>הרי הודאתו<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">עיין שם</i>. משמע שאין</b> לו",
+        TextStorage::InIndex,
+    );
+    let hits = engine
+        .search_exact(
+            "הודאתו משמע".into(),
+            vec![],
+            20,
+            0,
+            ResultsOrder::Relevance,
+            false,
+            false,
+            None,
+            None,
+            Some(true),
+            None,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(painted(&hits[0], "משמע"), "{}", hits[0].text);
 }

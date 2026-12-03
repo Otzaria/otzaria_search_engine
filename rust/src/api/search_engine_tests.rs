@@ -267,7 +267,7 @@ fn phrase_occurrences_agree_with_exhaustive_ordered_gap_oracle() {
                     expected.extend(chosen.iter().map(|&i| offsets[after + i]));
                     after += chosen.last().unwrap() + 1;
                 }
-                let actual = SearchEngine::phrase_occurrences(&searcher, &text, &phrase);
+                let actual = SearchEngine::phrase_occurrences(&searcher, &text, &phrase, &[]);
                 assert_eq!(actual.unwrap_or_default(), expected, "{text:?}, {gaps:?}");
             }
         }
@@ -290,7 +290,7 @@ fn phrase_occurrences_preserve_shared_positions_and_nonoverlap() {
         allow_term_fallback: true,
     };
     let text = "רמב\"ם רמב\"ם רמב\"ם";
-    let ranges = SearchEngine::phrase_occurrences(&searcher, text, &phrase).unwrap();
+    let ranges = SearchEngine::phrase_occurrences(&searcher, text, &phrase, &[]).unwrap();
     assert_eq!(
         ranges.len(),
         2,
@@ -305,9 +305,9 @@ fn phrase_occurrences_preserve_shared_positions_and_nonoverlap() {
         ],
         ..phrase
     };
-    assert!(SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא]", &phrase).is_none());
+    assert!(SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא]", &phrase, &[]).is_none());
     assert_eq!(
-        SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא] (הוצא) [היצא]", &phrase)
+        SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא] (הוצא) [היצא]", &phrase, &[])
             .unwrap()
             .len(),
         2

@@ -2373,7 +2373,7 @@ fn the_v5_to_v9_schemas_are_refused() {
         std::fs::write(
             &meta,
             raw.replace(
-                "\"schema_version\": 12",
+                &format!("\"schema_version\": {INDEX_SCHEMA_VERSION}"),
                 &format!("\"schema_version\": {old}"),
             ),
         )
@@ -2381,7 +2381,7 @@ fn the_v5_to_v9_schemas_are_refused() {
         let compat = check_index_compatibility(dir.path().to_string_lossy().into_owned());
         assert!(!compat.compatible, "{old}");
         assert_eq!(compat.status, "rebuild_required", "{old}");
-        assert_eq!(compat.required_schema_version, 12);
+        assert_eq!(compat.required_schema_version, INDEX_SCHEMA_VERSION);
     }
 }
 

@@ -46,6 +46,12 @@ pub(crate) struct Span {
     kind: Kind,
 }
 
+impl Span {
+    fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rendering {
@@ -183,6 +189,24 @@ impl NoteSpans {
             .unwrap_or_default()
     }
 
+    /// The notes and markers of `text`, its plain or vocalized rendering.
+    pub(crate) fn ranges(&self, text: &str, vocalized: bool) -> Vec<Range<usize>> {
+        let rendering = if vocalized {
+            match &self.vocalized {
+                Some(rendering) => rendering,
+                None => return Vec::new(),
+            }
+        } else {
+            &self.plain
+        };
+        rendering
+            .clone()
+            .checked(text)
+            .iter()
+            .map(Span::range)
+            .collect()
+    }
+
     pub(crate) fn display(self, text: String, vocalized: bool) -> DisplayText {
         let spans = if vocalized {
             self.vocalized.unwrap_or_default()
@@ -202,6 +226,10 @@ impl NoteSpans {
 pub(crate) struct LineNotes(Vec<(Range<usize>, Kind)>, Vec<(Range<usize>, Kind)>);
 
 impl LineNotes {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub(crate) fn normalize(&self, raw: &str, plain: &str, vocalized: Option<&str>) -> NoteSpans {
         let mut ranges = self.0.clone();
         ranges.sort_by_key(|(range, _)| range.start);
@@ -412,6 +440,10 @@ impl DisplayText {
     pub(crate) fn trimmed(&self) -> Self {
         let start = self.len() - self.trim_start().len();
         self.slice(start..self.trim_end().len().max(start))
+    }
+
+    pub(crate) fn note_ranges(&self) -> Vec<Range<usize>> {
+        self.spans.iter().map(Span::range).collect()
     }
 
     pub(crate) fn slice(&self, range: Range<usize>) -> Self {

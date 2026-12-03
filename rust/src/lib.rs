@@ -23,6 +23,7 @@ mod pdf_layout;
 #[cfg(test)]
 mod pdf_page_tests;
 // Display metadata only: note boundaries never enter a token, hash or semantic chunk.
+mod note_positions;
 mod note_spans;
 mod quote_expansion;
 #[cfg(test)]
