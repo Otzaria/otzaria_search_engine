@@ -58,6 +58,9 @@ mod indexing_parity_tests;
 mod magic;
 mod negative_query;
 mod page_cache;
+// The identity of a benchmark run; `rust/tests` include it too, through `#[path]`.
+#[cfg(test)]
+mod perf_manifest;
 // מילוני ההרחבה של החיפוש המתקדם (תרגום ארמי↔עברי, פענוח ראשי-תיבות) —
 // מחוץ ל-crate::api כדי ש-FRB לא ינסה לגזור להם bindings.
 mod lexical_cancellation;
