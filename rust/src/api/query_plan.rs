@@ -379,6 +379,28 @@ impl PlanCache {
         true
     }
 
+    /// Drops the plans of every other index snapshot; they can no longer be asked for.
+    pub(super) fn retain_snapshot(&self, snapshot: u64) {
+        let mut entries = self.entries.lock().unwrap();
+        let stale: Vec<PlanKey> = entries
+            .lru
+            .iter()
+            .filter(|(key, _)| key.snapshot != snapshot)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            if let Some((_, freed)) = entries.lru.pop(&key) {
+                entries.bytes -= freed;
+            }
+        }
+        drop(entries);
+        self.handed
+            .lock()
+            .unwrap()
+            .retain(|key, _| key.snapshot == snapshot);
+        self.work.clear_idle();
+    }
+
     pub(super) fn clear(&self) {
         let mut entries = self.entries.lock().unwrap();
         entries.lru.clear();

@@ -13140,14 +13140,21 @@ impl SearchEngine {
         let commit_elapsed = started.elapsed();
         let reload_started = Instant::now();
         self.index_reader.reload()?;
-        self.page_cache.clear();
-        self.plan_cache.clear();
+        self.retain_current_snapshot();
         self.highlight_cache.clear();
         info!(
             "commit: {commit_elapsed:?} (reader reload {:?})",
             reload_started.elapsed()
         );
         Ok(())
+    }
+
+    /// Drops cached searches and plans of index snapshots the reloaded reader no longer reads.
+    fn retain_current_snapshot(&self) {
+        let snapshot = page_cache::snapshot_of(&self.index_reader.searcher());
+        self.page_cache.retain_snapshot(snapshot);
+        self.grouped_cache.retain_snapshot(snapshot);
+        self.plan_cache.retain_snapshot(snapshot);
     }
 
     /// Discard all pending writes since the last commit.
@@ -13644,6 +13651,7 @@ impl SearchEngine {
 
         maintenance_result?;
         self.index_reader.reload()?;
+        self.retain_current_snapshot();
         self.collect_garbage_after_optimize();
         let after_count = self.index.searchable_segment_ids()?.len();
         info!(
@@ -19433,7 +19441,7 @@ impl SearchEngine {
         emit: &mut dyn FnMut(SearchStreamUpdate) -> bool,
     ) -> Result<()>
     where
-        F: FnOnce(&Searcher) -> Result<HighlightPlan>,
+        F: FnOnce(&Searcher) -> Result<HighlightPlan> + Send,
     {
         let mut sink = CallbackSink(emit);
         let searcher = self.index_reader.searcher();
@@ -19443,14 +19451,30 @@ impl SearchEngine {
         if let Some(grouping) = grouping {
             crate::request_limits::Page::new(limit, offset)?;
             let key = self.group_cache_key(&searcher, &*query, grouping, order);
-            let cached = key.as_ref().and_then(|key| {
-                Some((
-                    self.grouped_cache.get(key)?,
-                    self.page_cache.book_counts(&key.0)?,
-                ))
-            });
+            let cached = key.as_ref().and_then(|key| self.grouped_cache.get(key));
             let (page, book_counts) = match cached {
-                Some((page, counts)) => (page.slice(limit, offset), (*counts).clone()),
+                Some((page, counts)) => {
+                    let counts = counts.or_else(|| self.page_cache.book_counts(&key.as_ref()?.0));
+                    let counts = match counts {
+                        Some(counts) => counts,
+                        // Groups paged without counts: count alone, not the whole grouped pass.
+                        None => {
+                            let counts = Arc::new(searcher.search(&*query, &BookCountCollector)?);
+                            request.check()?;
+                            if let Some(key) = key {
+                                self.page_cache
+                                    .store_book_counts(key.0, Arc::clone(&counts));
+                                self.grouped_cache.put(
+                                    key,
+                                    Arc::clone(&page),
+                                    Some(Arc::clone(&counts)),
+                                );
+                            }
+                            counts
+                        }
+                    };
+                    (page.slice(limit, offset), counts)
+                }
                 None => {
                     let sort = self.group_sort(order)?;
                     let collectors = (GroupCollector::new(grouping, sort), BookCountCollector);
@@ -19461,10 +19485,15 @@ impl SearchEngine {
                         u32::MAX,
                         0,
                     ));
+                    let book_counts = Arc::new(book_counts);
                     if let Some(key) = key {
                         self.page_cache
-                            .store_book_counts(key.0, Arc::new(book_counts.clone()));
-                        self.grouped_cache.put(key, Arc::clone(&full));
+                            .store_book_counts(key.0, Arc::clone(&book_counts));
+                        self.grouped_cache.put(
+                            key,
+                            Arc::clone(&full),
+                            Some(Arc::clone(&book_counts)),
+                        );
                     }
                     (full.slice(limit, offset), book_counts)
                 }
@@ -19473,7 +19502,7 @@ impl SearchEngine {
             if sink
                 .add(SearchStreamUpdate {
                     total_count: Some(page.raw_total),
-                    book_counts: Some(book_counts),
+                    book_counts: Some(Arc::unwrap_or_clone(book_counts)),
                     results: Vec::new(),
                     truncated: truncated || page.truncated,
                     group_count: Some(page.group_count),
@@ -19523,71 +19552,123 @@ impl SearchEngine {
             return Ok(());
         }
 
-        let RankedPage {
-            addresses,
-            total: total_count,
-            book_counts,
-        } = self.ranked_page(
-            &searcher,
-            &*query,
+        enum Highlights<F, T> {
+            Later(F),
+            Preparing(T),
+        }
+        let (searcher, query) = (&searcher, &*query);
+        let lookup = self.cached_page(
+            searcher,
+            query,
             limit,
             offset,
             order,
             PageCounts::TotalAndBooks,
         )?;
-
-        // Counts first — the page addresses may be empty (offset past the
-        // end) while the totals are still meaningful.
-        request.check()?;
-        if sink
-            .add(SearchStreamUpdate {
-                total_count: Some(total_count),
+        std::thread::scope(|scope| {
+            let (page, highlights) = match lookup {
+                Ok(page) => (page, Highlights::Later(make_highlight)),
+                // A first page has hits once the pass has one: its highlights are prepared from
+                // then on, beside the rest of the pass; the counts still go first.
+                Err(miss) if offset == 0 => {
+                    let gate = Arc::new(crate::first_hit::HitGate::default());
+                    let preparing = crate::first_hit::Speculative::spawn(scope, &gate, move || {
+                        let _scope = request.enter();
+                        Self::prepare_highlights(searcher, query, make_highlight, text_field, hl)
+                    });
+                    let page = self.collect_page(searcher, query, miss, Some(&gate))?;
+                    (page, Highlights::Preparing(preparing))
+                }
+                Err(miss) => (
+                    self.collect_page(searcher, query, miss, None)?,
+                    Highlights::Later(make_highlight),
+                ),
+            };
+            let RankedPage {
+                addresses,
+                total: total_count,
                 book_counts,
-                results: Vec::new(),
-                truncated,
-                group_count: None,
-            })
-            .is_err()
-        {
-            return Ok(());
-        }
-        if addresses.is_empty() {
-            return Ok(());
-        }
+            } = page;
 
-        crate::lexical_cancellation::check_current()?;
-        let plan = Self::resolve_highlight(&searcher, make_highlight);
-        let hl_q: &dyn Query = plan.query.as_deref().unwrap_or(query.as_ref());
-        let phrase = plan.phrase.as_ref();
-        // One generator for the whole stream: creating it resolves term
-        // doc-frequencies, which is too expensive to repeat per chunk.
-        let snippet_generator = Self::make_snippet_generator(&searcher, hl_q, text_field, hl)?;
-        for chunk in result_chunks(&addresses, chunk_size) {
-            let results = Self::build_results_with_generator(
-                &self.schema,
-                &searcher,
-                &snippet_generator,
-                text_field,
-                chunk.to_vec(),
-                hl,
-                phrase,
-            )?;
-            // If the Dart side cancelled the stream, stop early.
+            // Counts first — the page addresses may be empty (offset past the
+            // end) while the totals are still meaningful.
             request.check()?;
             if sink
                 .add(SearchStreamUpdate {
-                    total_count: None,
-                    book_counts: None,
-                    results,
-                    truncated: false,
+                    total_count: Some(total_count),
+                    book_counts,
+                    results: Vec::new(),
+                    truncated,
                     group_count: None,
                 })
                 .is_err()
             {
-                break;
+                return Ok(());
             }
-        }
-        Ok(())
+            if addresses.is_empty() {
+                return Ok(());
+            }
+
+            // One generator for the whole stream: creating it resolves term
+            // doc-frequencies, which is too expensive to repeat per chunk.
+            let (plan, snippet_generator) = match highlights {
+                Highlights::Later(make_highlight) => {
+                    Self::prepare_highlights(searcher, query, make_highlight, text_field, hl)?
+                }
+                Highlights::Preparing(preparing) => {
+                    request.check()?;
+                    preparing
+                        .join()
+                        .context("a page with hits prepares its highlights")??
+                }
+            };
+            let phrase = plan.phrase.as_ref();
+            for chunk in result_chunks(&addresses, chunk_size) {
+                let results = Self::build_results_with_generator(
+                    &self.schema,
+                    searcher,
+                    &snippet_generator,
+                    text_field,
+                    chunk.to_vec(),
+                    hl,
+                    phrase,
+                )?;
+                // If the Dart side cancelled the stream, stop early.
+                request.check()?;
+                if sink
+                    .add(SearchStreamUpdate {
+                        total_count: None,
+                        book_counts: None,
+                        results,
+                        truncated: false,
+                        group_count: None,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The highlight plan of a stream and its snippet generator.
+    #[cfg(any(feature = "flutter-bridge", test))]
+    fn prepare_highlights<F>(
+        searcher: &Searcher,
+        query: &dyn Query,
+        make_highlight: F,
+        text_field: Field,
+        hl: &HighlightConfig,
+    ) -> Result<(HighlightPlan, SnippetGenerator)>
+    where
+        F: FnOnce(&Searcher) -> Result<HighlightPlan>,
+    {
+        crate::lexical_cancellation::check_current()?;
+        let plan = Self::resolve_highlight(searcher, make_highlight);
+        let hl_q: &dyn Query = plan.query.as_deref().unwrap_or(query);
+        let generator = Self::make_snippet_generator(searcher, hl_q, text_field, hl)?;
+        Ok((plan, generator))
     }
 
     /// Invokes a highlight-query builder against the search's `searcher`,
@@ -19614,6 +19695,23 @@ impl SearchEngine {
         order: &ResultsOrder,
         counts: PageCounts,
     ) -> Result<RankedPage> {
+        match self.cached_page(searcher, query, limit, offset, order, counts)? {
+            Ok(page) => Ok(page),
+            Err(miss) => self.collect_page(searcher, query, miss, None),
+        }
+    }
+
+    /// The page from the page cache (or, with `limit == 0`, its counts alone);
+    /// otherwise what [`Self::collect_page`] needs to rank it.
+    fn cached_page(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        limit: u32,
+        offset: u32,
+        order: &ResultsOrder,
+        counts: PageCounts,
+    ) -> Result<Result<RankedPage, PageMiss>> {
         let bounds = crate::request_limits::Page::new(limit, offset)?;
         let slot = match order {
             ResultsOrder::Catalogue => 0,
@@ -19625,7 +19723,7 @@ impl SearchEngine {
             .map(|key| key.with_epoch(self.page_cache.epoch()));
         // Tantivy cannot rank zero hits.
         if bounds.is_empty() {
-            return self.page_counts(searcher, query, key, counts);
+            return self.page_counts(searcher, query, key, counts).map(Ok);
         }
         if let Some(page) = key
             .as_ref()
@@ -19634,24 +19732,56 @@ impl SearchEngine {
             if (counts == PageCounts::None || page.total.is_some())
                 && (counts != PageCounts::TotalAndBooks || page.book_counts.is_some())
             {
-                return Ok(RankedPage {
+                return Ok(Ok(RankedPage {
                     addresses: page.addresses,
                     total: page.total.unwrap_or(0),
                     book_counts: page.book_counts.map(|counts| (*counts).clone()),
-                });
+                }));
             }
         }
-        let window = key.and(page_cache::ranked_window(offset, limit));
+        Ok(Err(PageMiss {
+            bounds,
+            slot,
+            sort,
+            key,
+            counts,
+        }))
+    }
+
+    /// Ranks the page `cached_page` missed, a few pages ahead into the page cache;
+    /// `first_hit` opens at the pass's first hit.
+    fn collect_page(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        miss: PageMiss,
+        first_hit: Option<&Arc<crate::first_hit::HitGate>>,
+    ) -> Result<RankedPage> {
+        let PageMiss {
+            bounds,
+            slot,
+            sort,
+            key,
+            counts,
+        } = miss;
+        let window = key.and_then(|key| {
+            self.page_cache
+                .window(&key, slot, bounds.offset as u32, bounds.limit as u32)
+        });
         let (from, take) = match window {
             Some(window) => (0, window),
             None => (bounds.offset, bounds.limit),
         };
         let top = TopDocs::with_limit(take).and_offset(from);
         let (mut addresses, total, book_counts) = match sort {
-            Some(sort) => {
-                collect_ranked(searcher, query, top.order_by((sort, Order::Asc)), counts)?
-            }
-            None => collect_ranked(searcher, query, top.order_by_score(), counts)?,
+            Some(sort) => collect_ranked(
+                searcher,
+                query,
+                top.order_by((sort, Order::Asc)),
+                counts,
+                first_hit,
+            )?,
+            None => collect_ranked(searcher, query, top.order_by_score(), counts, first_hit)?,
         };
         if let (Some(key), Some(window)) = (key, window) {
             if let Some(total) = total {
@@ -19757,7 +19887,7 @@ impl SearchEngine {
     ) -> Result<GroupedPage> {
         crate::request_limits::Page::new(limit, offset)?;
         let key = self.group_cache_key(searcher, query, grouping, order);
-        if let Some(page) = key.as_ref().and_then(|key| self.grouped_cache.get(key)) {
+        if let Some((page, _)) = key.as_ref().and_then(|key| self.grouped_cache.get(key)) {
             return Ok(page.slice(limit, offset));
         }
         let collector = GroupCollector::new(grouping, self.group_sort(order)?);
@@ -19765,7 +19895,7 @@ impl SearchEngine {
         crate::lexical_cancellation::check_current()?;
         let page = Arc::new(Self::finalize_grouped(collector.take_hits(), u32::MAX, 0));
         if let Some(key) = key {
-            self.grouped_cache.put(key, Arc::clone(&page));
+            self.grouped_cache.put(key, Arc::clone(&page), None);
         }
         Ok(page.slice(limit, offset))
     }
@@ -19801,7 +19931,7 @@ impl SearchEngine {
     fn finalize_grouped(hits: GroupedHits, limit: u32, offset: u32) -> GroupedPage {
         let group_count = hits.groups.len() as u32;
         let mut groups: Vec<GroupAcc> = hits.groups.into_values().collect();
-        groups.sort_by_key(|g| (g.best.0, g.best.1));
+        groups.sort_by_key(|g| (g.best.0, g.best.1, g.best.2));
         let reps: Vec<GroupedRep> = groups
             .into_iter()
             .skip(offset as usize)
@@ -22517,6 +22647,15 @@ enum PageCounts {
     TotalAndBooks,
 }
 
+/// A page the page cache could not serve.
+struct PageMiss {
+    bounds: crate::request_limits::Page,
+    slot: usize,
+    sort: Option<BookOrderSort>,
+    key: Option<PageKey>,
+    counts: PageCounts,
+}
+
 struct RankedPage {
     addresses: Vec<DocAddress>,
     /// 0 unless counted.
@@ -22526,13 +22665,15 @@ struct RankedPage {
     book_counts: Option<HashMap<String, u32>>,
 }
 
-/// `top` with the counts `counts` asks for, in one pass.
+/// `top` with the counts `counts` asks for, in one pass; `first_hit` (with full counts
+/// only) opens at the first hit.
 #[allow(clippy::type_complexity)]
 fn collect_ranked<C, K>(
     searcher: &Searcher,
     query: &dyn Query,
     top: C,
     counts: PageCounts,
+    first_hit: Option<&Arc<crate::first_hit::HitGate>>,
 ) -> Result<(Vec<DocAddress>, Option<u32>, Option<HashMap<String, u32>>)>
 where
     C: Collector<Fruit = Vec<(K, DocAddress)>>,
@@ -22545,7 +22686,15 @@ where
             (addresses(hits), Some(total as u32), None)
         }
         PageCounts::TotalAndBooks => {
-            let (hits, total, books) = searcher.search(query, &(top, Count, BookCountCollector))?;
+            let (hits, total, books) = match first_hit {
+                None => searcher.search(query, &(top, Count, BookCountCollector))?,
+                Some(gate) => {
+                    let signal = crate::first_hit::HitSignal(Arc::clone(gate));
+                    let (hits, total, books, ()) =
+                        searcher.search(query, &(top, Count, BookCountCollector, signal))?;
+                    (hits, total, books)
+                }
+            };
             (addresses(hits), Some(total as u32), Some(books))
         }
     })
@@ -23385,8 +23534,8 @@ enum GroupSort {
     ScoreDesc(Arc<OrderTables>),
 }
 
-/// `(sort_val, tie, address, id)`: `tie` is unique per document and breaks ties
-/// deterministically; `id` names the representative.
+/// `(sort_val, tie, address, id)`, compared in that order: `tie` breaks most ties and the
+/// address the rest (ids repeat across books); `id` names the representative.
 type GroupEntry = (u64, u64, DocAddress, u64);
 
 /// צבירת קבוצה אחת: מונה, הנציג הטוב ביותר, ועד [`MERGED_SIBLINGS_CAP`]
@@ -23408,14 +23557,14 @@ impl GroupAcc {
 
     fn push(&mut self, mut entry: GroupEntry) {
         self.count += 1;
-        if (entry.0, entry.1) < (self.best.0, self.best.1) {
+        if (entry.0, entry.1, entry.2) < (self.best.0, self.best.1, self.best.2) {
             std::mem::swap(&mut self.best, &mut entry);
         }
         Self::insert_capped(&mut self.siblings, entry);
     }
 
     fn insert_capped(siblings: &mut Vec<GroupEntry>, entry: GroupEntry) {
-        let pos = siblings.partition_point(|s| (s.0, s.1) <= (entry.0, entry.1));
+        let pos = siblings.partition_point(|s| (s.0, s.1, s.2) <= (entry.0, entry.1, entry.2));
         if pos < MERGED_SIBLINGS_CAP {
             siblings.insert(pos, entry);
             siblings.truncate(MERGED_SIBLINGS_CAP);
@@ -23430,8 +23579,8 @@ impl GroupAcc {
 /// את חבריה המוקדמים — שניהם תחת אותו דגל `truncated`.
 struct BoundedGroups {
     groups: HashMap<(u8, u64), GroupAcc>,
-    /// אינדקס המיון: `(sort_val, id)` של הנציג הטוב + מפתח הקבוצה.
-    by_best: std::collections::BTreeSet<(u64, u64, (u8, u64))>,
+    /// אינדקס המיון: `(sort_val, id, address)` של הנציג הטוב + מפתח הקבוצה.
+    by_best: std::collections::BTreeSet<(u64, u64, DocAddress, (u8, u64))>,
     truncated: bool,
 }
 
@@ -23447,9 +23596,9 @@ impl BoundedGroups {
     /// מסמך בודד (מסלול האיסוף פר-סגמנט).
     fn add_entry(&mut self, key: (u8, u64), entry: GroupEntry) {
         if let Some(acc) = self.groups.get_mut(&key) {
-            let old_best = (acc.best.0, acc.best.1, key);
+            let old_best = (acc.best.0, acc.best.1, acc.best.2, key);
             acc.push(entry);
-            let new_best = (acc.best.0, acc.best.1, key);
+            let new_best = (acc.best.0, acc.best.1, acc.best.2, key);
             if new_best != old_best {
                 self.by_best.remove(&old_best);
                 self.by_best.insert(new_best);
@@ -23460,7 +23609,7 @@ impl BoundedGroups {
     }
 
     fn insert_group(&mut self, key: (u8, u64), acc: GroupAcc) {
-        let best = (acc.best.0, acc.best.1, key);
+        let best = (acc.best.0, acc.best.1, acc.best.2, key);
         if self.groups.len() >= GROUP_COLLECTOR_MAX_GROUPS {
             self.truncated = true;
             let worst = *self
@@ -23471,7 +23620,7 @@ impl BoundedGroups {
                 return;
             }
             self.by_best.remove(&worst);
-            self.groups.remove(&worst.2);
+            self.groups.remove(&worst.3);
         }
         self.by_best.insert(best);
         self.groups.insert(key, acc);
@@ -23523,9 +23672,13 @@ impl<T> CallbackSink<'_, T> {
     }
 }
 
+/// Hits in a stream's first chunk: about a screenful, hydrated before the rest.
+#[cfg(any(feature = "flutter-bridge", test))]
+const FIRST_CHUNK: usize = 10;
+
 #[cfg(any(feature = "flutter-bridge", test))]
 fn result_chunks<T>(items: &[T], chunk_size: usize) -> impl Iterator<Item = &[T]> {
-    let first_size = chunk_size.max(1);
+    let first_size = chunk_size.clamp(1, FIRST_CHUNK);
     #[cfg(test)]
     let first_size = std::env::var("OTZARIA_PERF_FIRST_CHUNK")
         .ok()
@@ -23541,8 +23694,15 @@ const GROUP_CACHE_BYTES: usize = 8 << 20;
 
 type GroupCacheKey = (PageKey, u8, u8, u64);
 
+/// A grouped search's groups, with its per-book counts when a stream counted them.
+struct CachedGroups {
+    page: Arc<GroupedPage>,
+    book_counts: Option<Arc<HashMap<String, u32>>>,
+    bytes: usize,
+}
+
 struct GroupCache(
-    Mutex<LruCache<GroupCacheKey, Arc<GroupedPage>>>,
+    Mutex<LruCache<GroupCacheKey, CachedGroups>>,
     std::sync::atomic::AtomicU64,
 );
 
@@ -23557,29 +23717,67 @@ impl Default for GroupCache {
 }
 
 impl GroupCache {
-    fn get(&self, key: &GroupCacheKey) -> Option<Arc<GroupedPage>> {
-        self.0.lock().unwrap().get(key).cloned()
+    #[allow(clippy::type_complexity)]
+    fn get(
+        &self,
+        key: &GroupCacheKey,
+    ) -> Option<(Arc<GroupedPage>, Option<Arc<HashMap<String, u32>>>)> {
+        let mut cache = self.0.lock().unwrap();
+        let cached = cache.get(key)?;
+        Some((Arc::clone(&cached.page), cached.book_counts.clone()))
     }
 
-    fn put(&self, key: GroupCacheKey, page: Arc<GroupedPage>) {
-        let bytes = |page: &GroupedPage| {
-            page.reps.capacity() * std::mem::size_of::<GroupedRep>()
-                + page
-                    .reps
-                    .iter()
-                    .map(|rep| rep.siblings.capacity() * std::mem::size_of::<DocAddress>())
-                    .sum::<usize>()
-        };
-        if bytes(&page) > GROUP_CACHE_BYTES {
+    /// Counts that would not fit beside the groups are left out, never the groups.
+    fn put(
+        &self,
+        key: GroupCacheKey,
+        page: Arc<GroupedPage>,
+        mut book_counts: Option<Arc<HashMap<String, u32>>>,
+    ) {
+        let mut bytes = page.reps.capacity() * std::mem::size_of::<GroupedRep>()
+            + page
+                .reps
+                .iter()
+                .map(|rep| rep.siblings.capacity() * std::mem::size_of::<DocAddress>())
+                .sum::<usize>();
+        if bytes > GROUP_CACHE_BYTES {
             return;
+        }
+        let counts = book_counts
+            .as_deref()
+            .map_or(0, page_cache::book_counts_bytes);
+        if bytes + counts > GROUP_CACHE_BYTES {
+            book_counts = None;
+        } else {
+            bytes += counts;
         }
         let mut cache = self.0.lock().unwrap();
         if key.3 != self.1.load(Ordering::Acquire) {
             return;
         }
-        cache.put(key, page);
-        while cache.iter().map(|(_, page)| bytes(page)).sum::<usize>() > GROUP_CACHE_BYTES {
+        cache.put(
+            key,
+            CachedGroups {
+                page,
+                book_counts,
+                bytes,
+            },
+        );
+        while cache.iter().map(|(_, cached)| cached.bytes).sum::<usize>() > GROUP_CACHE_BYTES {
             cache.pop_lru();
+        }
+    }
+
+    /// Drops the groups of any index snapshot but `snapshot`.
+    fn retain_snapshot(&self, snapshot: u64) {
+        let mut cache = self.0.lock().unwrap();
+        let stale: Vec<GroupCacheKey> = cache
+            .iter()
+            .filter(|(key, _)| key.0.snapshot() != snapshot)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            cache.pop(&key);
         }
     }
 

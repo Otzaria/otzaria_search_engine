@@ -357,7 +357,7 @@ fn grouped_stream_hydrates_requested_batches_and_caches_all_groups_for_paginatio
             .skip(1)
             .map(|event| event.results.len())
             .collect::<Vec<_>>(),
-        vec![17]
+        vec![10, 7]
     );
     let streamed: Vec<_> = events.into_iter().flat_map(|event| event.results).collect();
     assert!(streamed
@@ -583,7 +583,7 @@ fn a_group_page_collected_before_memory_pressure_is_not_retained_after_it() {
         )
         .unwrap();
     engine.release_memory();
-    engine.grouped_cache.put(key, Arc::new(page));
+    engine.grouped_cache.put(key, Arc::new(page), None);
     assert_eq!(engine.grouped_cache.0.lock().unwrap().len(), 0);
 }
 
@@ -796,4 +796,646 @@ fn normal_fast_preparation_has_byte_and_line_safety_caps_and_document_spill() {
         "a\nb",
         engine.library_preparation_policy()
     ));
+}
+
+/// 60,000 hits over 40 books in three segments, with books that share an order and
+/// scores that tie.
+fn deep_fixture() -> (SearchEngine, TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    let fillers = ["", " א", " א ב", " א ב ג", " א ב ג ד"];
+    for ordinal in 0..60_000u32 {
+        let book = ordinal % 40;
+        let text = if ordinal % 3 == 0 {
+            format!("שלום שלום{}", fillers[ordinal as usize % 5])
+        } else {
+            format!("שלום{}", fillers[ordinal as usize % 5])
+        };
+        engine
+            .add_document(
+                ordinal,
+                "ספר",
+                "סימן",
+                "/root",
+                &text,
+                ordinal as u64,
+                false,
+                &format!("b{book}.txt"),
+                None,
+                None,
+            )
+            .unwrap();
+        if ordinal % 20_000 == 19_999 {
+            engine.commit().unwrap();
+        }
+    }
+    engine
+        .set_book_order(
+            (0..40)
+                .map(|book| BookOrderEntry {
+                    file_path: format!("b{book}.txt"),
+                    catalogue_order: book / 2,
+                    generation_order: 40 - book,
+                })
+                .collect(),
+        )
+        .unwrap();
+    (engine, dir)
+}
+
+fn shalom(engine: &SearchEngine) -> Box<dyn Query> {
+    let voc = SearchText::new(false, false);
+    engine
+        .build_exact_query("שלום", &[], &voc, &Arc::default())
+        .unwrap()
+        .0
+}
+
+/// The whole ranking of `order`, and one page of it, both without the page cache.
+fn uncached(
+    engine: &SearchEngine,
+    searcher: &Searcher,
+    query: &dyn Query,
+    order: &ResultsOrder,
+    limit: usize,
+    offset: usize,
+) -> Vec<DocAddress> {
+    let top = TopDocs::with_limit(limit).and_offset(offset);
+    match engine.order_sort(order).unwrap().1 {
+        Some(sort) => collect_ranked(
+            searcher,
+            query,
+            top.order_by((sort, Order::Asc)),
+            PageCounts::None,
+            None,
+        ),
+        None => collect_ranked(
+            searcher,
+            query,
+            top.order_by_score(),
+            PageCounts::None,
+            None,
+        ),
+    }
+    .unwrap()
+    .0
+}
+
+#[test]
+fn deep_pages_walked_through_the_cache_equal_the_uncached_ranking() {
+    let (mut engine, _dir) = deep_fixture();
+    let orders = [
+        ResultsOrder::Catalogue,
+        ResultsOrder::Generation,
+        ResultsOrder::Relevance,
+    ];
+    let searcher = engine.index_reader.searcher();
+    let query = shalom(&engine);
+    for order in &orders {
+        let full = uncached(&engine, &searcher, &*query, order, 60_000, 0);
+        assert_eq!(full.len(), 60_000);
+        // The export's walk: 200 a page, through and past the cached depth.
+        let mut walked = Vec::new();
+        for offset in (0..60_000).step_by(200) {
+            let page = engine
+                .ranked_page(&searcher, &*query, 200, offset, order, PageCounts::Total)
+                .unwrap();
+            assert_eq!(page.total, 60_000);
+            walked.extend(page.addresses);
+        }
+        assert_eq!(walked, full, "{order:?}");
+        // Single pages at 1/10/100 and deep ones, each from a cold cache too.
+        for (limit, offset) in [
+            (50, 0),
+            (50, 450),
+            (50, 4_950),
+            (100, 19_950),
+            (100, 49_950),
+            (200, 55_000),
+            (100, 59_950),
+            (100, 99_900),
+        ] {
+            let expected = uncached(&engine, &searcher, &*query, order, limit, offset as usize);
+            let cached = engine
+                .ranked_page(
+                    &searcher,
+                    &*query,
+                    limit as u32,
+                    offset,
+                    order,
+                    PageCounts::None,
+                )
+                .unwrap()
+                .addresses;
+            engine.page_cache.clear();
+            let cold = engine
+                .ranked_page(
+                    &searcher,
+                    &*query,
+                    limit as u32,
+                    offset,
+                    order,
+                    PageCounts::None,
+                )
+                .unwrap()
+                .addresses;
+            assert_eq!(cached, expected, "{order:?} {offset}");
+            assert_eq!(cold, expected, "{order:?} {offset}");
+        }
+    }
+    // A commit between pages: the next page ranks the new snapshot, and the old
+    // snapshot's rankings are dropped.
+    let order = &ResultsOrder::Catalogue;
+    engine
+        .ranked_page(&searcher, &*query, 200, 0, order, PageCounts::None)
+        .unwrap();
+    engine
+        .add_document(
+            60_000, "ספר", "סימן", "/root", "שלום", 0, false, "b0.txt", None, None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    assert_eq!(engine.page_cache.len(), 0);
+    let searcher = engine.index_reader.searcher();
+    let query = shalom(&engine);
+    let page = engine
+        .ranked_page(&searcher, &*query, 200, 200, order, PageCounts::Total)
+        .unwrap();
+    assert_eq!(page.total, 60_001);
+    assert_eq!(
+        page.addresses,
+        uncached(&engine, &searcher, &*query, order, 200, 200)
+    );
+}
+
+#[test]
+fn grouped_pages_concatenate_to_every_group_in_every_order() {
+    let (engine, _dir) = deep_fixture();
+    let searcher = engine.index_reader.searcher();
+    let query = shalom(&engine);
+    for order in [
+        ResultsOrder::Catalogue,
+        ResultsOrder::Generation,
+        ResultsOrder::Relevance,
+    ] {
+        for grouping in [ResultGrouping::SameSection, ResultGrouping::IdenticalText] {
+            let all = engine
+                .collect_grouped(&searcher, &*query, &grouping, 100_000, 0, &order)
+                .unwrap();
+            let mut paged = Vec::new();
+            for offset in (0..all.group_count + 200).step_by(200) {
+                let page = engine
+                    .collect_grouped(&searcher, &*query, &grouping, 200, offset, &order)
+                    .unwrap();
+                assert_eq!(
+                    (page.group_count, page.raw_total),
+                    (all.group_count, 60_000)
+                );
+                paged.extend(page.reps.into_iter().map(|rep| (rep.address, rep.count)));
+            }
+            let all: Vec<_> = all
+                .reps
+                .into_iter()
+                .map(|rep| (rep.address, rep.count))
+                .collect();
+            assert_eq!(paged, all, "{order:?} {grouping:?}");
+        }
+    }
+}
+
+fn grouped_events(engine: &SearchEngine, offset: u32) -> Vec<SearchStreamUpdate> {
+    let mut events = Vec::new();
+    engine
+        .exact_stream_into(
+            "שלום".into(),
+            10,
+            offset,
+            ResultsOrder::Catalogue,
+            Some(ResultGrouping::SameSection),
+            50,
+            None,
+            &mut |event| {
+                events.push(event);
+                true
+            },
+        )
+        .unwrap();
+    events
+}
+
+#[test]
+fn a_grouped_stream_page_reuses_the_cached_groups_when_the_page_cache_lost_their_counts() {
+    let _sources = crate::line_source::TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let (engine, _dir) = fixture();
+    let cached_page = |engine: &SearchEngine| {
+        let cache = engine.grouped_cache.0.lock().unwrap();
+        assert_eq!(cache.len(), 1);
+        Arc::clone(&cache.iter().next().unwrap().1.page)
+    };
+    let summary = |events: &[SearchStreamUpdate]| {
+        let counts = &events[0];
+        let ids: Vec<_> = events
+            .iter()
+            .flat_map(|e| e.results.iter().map(|r| r.id))
+            .collect();
+        (
+            counts.total_count,
+            counts.group_count,
+            counts.book_counts.clone(),
+            ids,
+        )
+    };
+    let first = summary(&grouped_events(&engine, 0));
+    let expected = summary(&grouped_events(&engine, 5));
+    let groups = cached_page(&engine);
+
+    // The page cache evicted the counts: the groups' own copy answers.
+    engine.page_cache.retain_snapshot(0);
+    assert_eq!(engine.page_cache.len(), 0);
+    assert_eq!(summary(&grouped_events(&engine, 5)), expected);
+    assert!(Arc::ptr_eq(&groups, &cached_page(&engine)));
+
+    // Groups cached by a paged call hold no counts: only the counts are collected.
+    engine.release_memory();
+    let searcher = engine.index_reader.searcher();
+    let query = engine
+        .build_exact_query("שלום", &[], &SearchText::new(false, false), &Arc::default())
+        .unwrap()
+        .0;
+    engine
+        .collect_grouped(
+            &searcher,
+            &*query,
+            &ResultGrouping::SameSection,
+            10,
+            0,
+            &ResultsOrder::Catalogue,
+        )
+        .unwrap();
+    let groups = cached_page(&engine);
+    assert_eq!(summary(&grouped_events(&engine, 5)), expected);
+    assert!(Arc::ptr_eq(&groups, &cached_page(&engine)));
+    assert_eq!(engine.page_cache.len(), 1);
+    assert_eq!(summary(&grouped_events(&engine, 0)), first);
+}
+
+#[test]
+fn counts_that_do_not_fit_beside_the_groups_are_left_out() {
+    let (engine, _dir) = fixture();
+    let searcher = engine.index_reader.searcher();
+    let key = engine
+        .group_cache_key(
+            &searcher,
+            &AllQuery,
+            &ResultGrouping::SameSection,
+            &ResultsOrder::Catalogue,
+        )
+        .unwrap();
+    let page = Arc::new(GroupedPage {
+        reps: Vec::new(),
+        group_count: 0,
+        raw_total: 0,
+        truncated: false,
+    });
+    let huge: HashMap<String, u32> = (0..200_000)
+        .map(|book| (format!("/a long path to one of many books/{book:0>40}"), 1))
+        .collect();
+    assert!(page_cache::book_counts_bytes(&huge) > GROUP_CACHE_BYTES);
+    engine
+        .grouped_cache
+        .put(key, Arc::clone(&page), Some(Arc::new(huge)));
+    let (kept, counts) = engine.grouped_cache.get(&key).unwrap();
+    assert!(Arc::ptr_eq(&kept, &page));
+    assert!(counts.is_none());
+}
+
+#[test]
+fn optimize_and_commit_drop_only_the_cached_searches_of_replaced_snapshots() {
+    let _sources = crate::line_source::TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    engine.set_bulk_indexing(true).unwrap();
+    for ordinal in 0..12 {
+        engine
+            .add_document(
+                ordinal,
+                "ספר",
+                "סימן",
+                "/root",
+                "שלום עולם",
+                0,
+                false,
+                "book.txt",
+                Some(ordinal),
+                None,
+            )
+            .unwrap();
+        engine.commit().unwrap();
+    }
+    assert!(engine.get_segment_count().unwrap() as usize > MAX_SEGMENTS_AFTER_OPTIMIZE);
+    grouped_events(&engine, 0);
+    exact(&engine, 0, None, None).unwrap();
+    let cached = engine.page_cache.len();
+    assert!(cached > 0);
+    // A commit that changed no segment keeps them.
+    let snapshot = |engine: &SearchEngine| page_cache::snapshot_of(&engine.index_reader.searcher());
+    let before = snapshot(&engine);
+    engine.commit().unwrap();
+    // It may still reorder the segments, which renumbers every address.
+    let kept = if snapshot(&engine) == before {
+        cached
+    } else {
+        0
+    };
+    assert_eq!(engine.page_cache.len(), kept);
+    assert_eq!(engine.grouped_cache.0.lock().unwrap().len(), kept.min(1));
+    grouped_events(&engine, 0);
+    exact(&engine, 0, None, None).unwrap();
+    engine.set_bulk_indexing(false).unwrap();
+    engine.optimize().unwrap();
+    assert!(engine.get_segment_count().unwrap() as usize <= MAX_SEGMENTS_AFTER_OPTIMIZE);
+    assert_eq!(engine.page_cache.len(), 0);
+    assert_eq!(engine.grouped_cache.0.lock().unwrap().len(), 0);
+    assert_eq!(exact(&engine, 0, None, None).unwrap().len(), 10);
+}
+
+#[test]
+fn a_cold_stream_prepares_highlights_beside_the_index_pass_in_the_request_scope() {
+    let (engine, _dir) = fixture();
+    let field = engine.schema.get_field("text").unwrap();
+    let run = |id: u32, cancel: bool| {
+        let request = engine.lexical_cancellations.begin(Some(id));
+        let caller = std::thread::current().id();
+        let mut prepared_on = None;
+        let mut events = Vec::new();
+        let result = request.scope(|| {
+            engine.run_search_stream_with_counts(
+                shalom(&engine),
+                |_| {
+                    prepared_on = Some(std::thread::current().id());
+                    if cancel {
+                        engine.cancel_lexical_search(id);
+                        // The worker sees the request's cancellation.
+                        assert!(crate::lexical_cancellation::check_current().is_err());
+                    }
+                    Ok(HighlightPlan::none())
+                },
+                field,
+                20,
+                0,
+                &ResultsOrder::Catalogue,
+                &HighlightConfig::default(),
+                50,
+                false,
+                None,
+                &request,
+                &mut |update| {
+                    events.push(update);
+                    true
+                },
+            )
+        });
+        (result, prepared_on.unwrap() != caller, events)
+    };
+    let (cold, beside, cold_events) = run(1, false);
+    cold.unwrap();
+    assert!(beside);
+    let (warm, beside, warm_events) = run(2, false);
+    warm.unwrap();
+    assert!(!beside, "a cached page has no index pass to overlap");
+    let shape = |events: &[SearchStreamUpdate]| {
+        events
+            .iter()
+            .map(|e| {
+                (
+                    e.total_count,
+                    e.book_counts.clone(),
+                    e.results
+                        .iter()
+                        .map(|r| (r.id, r.text.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&cold_events), shape(&warm_events));
+    assert_eq!(cold_events[0].total_count, Some(34));
+    assert!(cold_events[0].results.is_empty());
+    assert_eq!(
+        cold_events
+            .iter()
+            .map(|e| e.results.len())
+            .collect::<Vec<_>>(),
+        [0, 10, 10]
+    );
+
+    engine.page_cache.clear();
+    let (cancelled, _, events) = run(3, true);
+    assert!(LexicalSearchCancelled::is(&cancelled.unwrap_err()));
+    assert!(events.iter().all(|e| e.results.is_empty()));
+}
+
+/// Entries that tie on `(sort_val, id)`, as two books' lines with the same id do,
+/// yield the same group in every arrival order.
+#[test]
+fn tied_group_entries_resolve_by_address_in_any_arrival_order() {
+    let entry = |segment, doc, sort_val, id| (sort_val, id, DocAddress::new(segment, doc), id);
+    let entries = [
+        entry(1, 5, 7, 3),
+        entry(0, 9, 7, 3),
+        entry(2, 1, 7, 3),
+        entry(0, 2, 7, 4),
+        entry(1, 0, 6, 9),
+        entry(0, 4, 7, 3),
+    ];
+    let collect = |order: &[usize]| {
+        let mut groups = BoundedGroups::new();
+        for &i in order {
+            groups.add_entry((1, 42), entries[i]);
+            // Another group whose best ties with this one's.
+            groups.add_entry((1, entries[i].2.doc_id as u64 + 100), entry(3, 0, 6, 9));
+        }
+        let page = SearchEngine::finalize_grouped(
+            GroupedHits {
+                raw_total: 0,
+                groups: groups.groups,
+                truncated: false,
+            },
+            u32::MAX,
+            0,
+        );
+        page.reps
+            .into_iter()
+            .map(|rep| (rep.address, rep.count, rep.siblings))
+            .collect::<Vec<_>>()
+    };
+    let expected = collect(&[0, 1, 2, 3, 4, 5]);
+    assert_eq!(expected[0].0, DocAddress::new(1, 0));
+    let group = expected.iter().find(|rep| rep.1 == 6).unwrap();
+    assert_eq!(
+        group.2,
+        [(0, 4), (0, 9), (1, 5), (2, 1), (0, 2)]
+            .map(|(s, d)| DocAddress::new(s, d))
+            .to_vec()
+    );
+    for order in [[5, 4, 3, 2, 1, 0], [2, 0, 5, 1, 4, 3], [3, 5, 1, 4, 0, 2]] {
+        assert_eq!(collect(&order), expected);
+    }
+}
+
+#[test]
+fn identical_text_groups_of_tied_lines_are_the_same_on_every_run() {
+    let _sources = crate::line_source::TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    // The same ids and long texts in four unordered books, over several segments.
+    for book in 0..4 {
+        for id in 0..30u64 {
+            let text = format!(
+                "שלום אמר רבי עקיבא כל ישראל יש להם חלק {}",
+                ["א", "ב", "ג"][id as usize % 3]
+            );
+            engine
+                .add_document_at(
+                    id,
+                    "ספר",
+                    "סימן",
+                    "/root",
+                    &text,
+                    0,
+                    false,
+                    &format!("book{book}.txt"),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+        }
+        engine.commit().unwrap();
+    }
+    let query = shalom(&engine);
+    let run = |engine: &SearchEngine| {
+        engine.release_memory();
+        let searcher = engine.index_reader.searcher();
+        engine
+            .collect_grouped(
+                &searcher,
+                &*query,
+                &ResultGrouping::IdenticalText,
+                100,
+                0,
+                &ResultsOrder::Catalogue,
+            )
+            .unwrap()
+            .reps
+            .into_iter()
+            .map(|rep| (rep.address, rep.count, rep.siblings))
+            .collect::<Vec<_>>()
+    };
+    let first = run(&engine);
+    assert_eq!(first.len(), 3);
+    for _ in 0..20 {
+        assert_eq!(run(&engine), first);
+    }
+}
+
+#[test]
+fn empty_flat_stream_pages_neither_prepare_highlights_nor_wait_for_them() {
+    let (engine, _dir) = fixture();
+    let field = engine.schema.get_field("text").unwrap();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    for (limit, offset, no_hits) in [(0, 0, false), (10, 10_000, false), (10, 0, true)] {
+        engine.page_cache.clear();
+        let request = engine.lexical_cancellations.begin(None);
+        let query: Box<dyn Query> = if no_hits {
+            Box::new(EmptyQuery)
+        } else {
+            Box::new(AllQuery)
+        };
+        let mut updates = Vec::new();
+        let started = std::time::Instant::now();
+        engine
+            .run_search_stream_with_counts(
+                query,
+                |_| {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    Ok(HighlightPlan::none())
+                },
+                field,
+                limit,
+                offset,
+                &ResultsOrder::Catalogue,
+                &HighlightConfig::default(),
+                50,
+                false,
+                None,
+                &request,
+                &mut |update| {
+                    updates.push(update);
+                    true
+                },
+            )
+            .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_millis(400));
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].total_count, Some(if no_hits { 0 } else { 34 }));
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_failed_pass_returns_its_own_error_without_preparing_highlights() {
+    let (engine, _dir) = fixture();
+    let field = engine.schema.get_field("text").unwrap();
+    engine.cancel_lexical_search(21);
+    let request = engine.lexical_cancellations.begin(Some(21));
+    let mut events = 0;
+    let result = request.finish(engine.run_search_stream_with_counts(
+        Box::new(AllQuery),
+        |_| panic!("a failed pass must not prepare highlights"),
+        field,
+        10,
+        0,
+        &ResultsOrder::Catalogue,
+        &HighlightConfig::default(),
+        50,
+        false,
+        None,
+        &request,
+        &mut |_| {
+            events += 1;
+            true
+        },
+    ));
+    assert!(LexicalSearchCancelled::is(&result.unwrap_err()));
+    assert_eq!(events, 0);
+}
+
+#[test]
+fn a_closed_sink_does_not_surface_a_panicking_preparation() {
+    let (engine, _dir) = fixture();
+    let field = engine.schema.get_field("text").unwrap();
+    let request = engine.lexical_cancellations.begin(None);
+    let result = engine.run_search_stream_with_counts(
+        Box::new(AllQuery),
+        |_| panic!("prepared badly"),
+        field,
+        10,
+        0,
+        &ResultsOrder::Catalogue,
+        &HighlightConfig::default(),
+        50,
+        false,
+        None,
+        &request,
+        &mut |_| false,
+    );
+    assert!(result.is_ok());
 }

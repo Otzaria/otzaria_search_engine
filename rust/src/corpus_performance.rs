@@ -168,6 +168,7 @@ struct Case {
 fn stream_sample(engine: &SearchEngine, case: Case) -> serde_json::Value {
     let started = Instant::now();
     let mut first_ms = None;
+    let mut counts_ms = None;
     let mut first_size = 0;
     let mut results = Vec::new();
     let mut total = None;
@@ -198,6 +199,7 @@ fn stream_sample(engine: &SearchEngine, case: Case) -> serde_json::Value {
                 }
                 if update.total_count.is_some() {
                     total = update.total_count;
+                    counts_ms.get_or_insert(started.elapsed().as_secs_f64() * 1000.0);
                 }
                 if update.group_count.is_some() {
                     groups = update.group_count;
@@ -271,7 +273,7 @@ fn stream_sample(engine: &SearchEngine, case: Case) -> serde_json::Value {
     serde_json::json!({
         "kind": "stream", "query": case.query, "order": if case.relevance { "relevance" } else { "catalogue" },
         "grouping": case.group, "offset": case.offset, "limit": STREAM_LIMIT, "chunk_size": STREAM_CHUNK,
-        "first_ms": first_ms, "first_size": first_size, "total_ms": total_ms,
+        "counts_ms": counts_ms, "first_ms": first_ms, "first_size": first_size, "total_ms": total_ms,
         "total": total, "groups": groups, "hits": results.len(), "truncated": truncated,
         "digest": format!("{:016x}",digest.finish()),
         "identity_digest": format!("{:016x}",identity_digest.finish()),

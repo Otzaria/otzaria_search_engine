@@ -1071,3 +1071,14 @@ fn what_invalidates_plans_also_frees_them() {
     engine.commit().unwrap();
     assert_eq!(engine.plan_cache.len(), 0, "a commit");
 }
+
+#[test]
+fn retaining_a_snapshot_keeps_its_plans_and_frees_the_others() {
+    let (engine, _dir, _books) = section_library();
+    Advanced::section().count(&engine, None).unwrap();
+    let snapshot = crate::page_cache::snapshot_of(&engine.index_reader.searcher());
+    engine.plan_cache.retain_snapshot(snapshot);
+    assert_eq!(engine.plan_cache.len(), 1);
+    engine.plan_cache.retain_snapshot(snapshot.wrapping_add(1));
+    assert_eq!(engine.plan_cache.len(), 0);
+}
