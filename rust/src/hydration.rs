@@ -210,12 +210,12 @@ pub(crate) fn cancellable(analyzer: TextAnalyzer) -> TextAnalyzer {
     TextAnalyzer::from(Cancellable(analyzer))
 }
 
-/// The registered analyzer `name`, [`cancellable`]: its twin with [`StopOnCancel`] where
+/// The registered analyzer `name`, [`cancellable`]: its copy with [`StopOnCancel`] where
 /// one is registered (no extra allocation per stream), else wrapped.
 pub(crate) fn analyzer(searcher: &Searcher, name: &str) -> Option<TextAnalyzer> {
     let tokenizers = searcher.index().tokenizers();
-    match crate::api::search_engine::scan_twin(name).and_then(|twin| tokenizers.get(twin)) {
-        Some(twin) => Some(twin),
+    match crate::api::search_engine::scan_analyzer_name(name).and_then(|n| tokenizers.get(n)) {
+        Some(scan) => Some(scan),
         None => tokenizers.get(name).map(cancellable),
     }
 }

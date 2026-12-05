@@ -6311,17 +6311,17 @@ fn register_hebrew_tokenizers_with(index: &Index, index_twins: bool) {
             .filter(RemoveLongFilter::limit(MAX_TOKEN_BYTES))
             .filter(LowerCaser)
         };
-        if let Some(twin) = scan_twin(name) {
+        if let Some(scan_name) = scan_analyzer_name(name) {
             let scan = analyzer().filter(crate::hydration::StopOnCancel).build();
-            index.tokenizers().register(twin, scan);
+            index.tokenizers().register(scan_name, scan);
         }
         index.tokenizers().register(name, analyzer().build());
     }
 }
 
-/// The twin of a page-scan analyzer registered with `hydration::StopOnCancel`: same tokens,
-/// and streams that stop on cancel without a wrapper's allocations.
-pub(crate) fn scan_twin(name: &str) -> Option<&'static str> {
+/// The name of a page-scan analyzer's copy registered with `hydration::StopOnCancel`: same
+/// tokens, and streams that stop on cancel without a wrapper's allocations.
+pub(crate) fn scan_analyzer_name(name: &str) -> Option<&'static str> {
     match name {
         "hebrew" => Some("hebrew_scan"),
         DISPLAY_ANALYZER => Some("hebrew_display_scan"),
