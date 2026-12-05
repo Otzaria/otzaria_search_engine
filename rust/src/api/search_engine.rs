@@ -6303,16 +6303,30 @@ fn register_hebrew_tokenizers_with(index: &Index, index_twins: bool) {
         ("hebrew_query", false, false),
         ("hebrew_vocalized_query", false, true),
     ] {
-        index.tokenizers().register(
-            name,
+        let analyzer = || {
             TextAnalyzer::builder(HebrewTokenizer {
                 emit_quote_free,
                 keep_marks,
             })
             .filter(RemoveLongFilter::limit(MAX_TOKEN_BYTES))
             .filter(LowerCaser)
-            .build(),
-        );
+        };
+        if let Some(twin) = scan_twin(name) {
+            let scan = analyzer().filter(crate::hydration::StopOnCancel).build();
+            index.tokenizers().register(twin, scan);
+        }
+        index.tokenizers().register(name, analyzer().build());
+    }
+}
+
+/// The twin of a page-scan analyzer registered with `hydration::StopOnCancel`: same tokens,
+/// and streams that stop on cancel without a wrapper's allocations.
+pub(crate) fn scan_twin(name: &str) -> Option<&'static str> {
+    match name {
+        "hebrew" => Some("hebrew_scan"),
+        DISPLAY_ANALYZER => Some("hebrew_display_scan"),
+        VOCALIZED_DISPLAY_ANALYZER => Some("hebrew_vocalized_display_scan"),
+        _ => None,
     }
 }
 
@@ -21754,20 +21768,38 @@ impl SearchEngine {
             HitRendering::Plain
         };
         // One line can hold a whole book: load and render in batches of bounded text, in order.
-        let estimates = crate::hydration::estimated_bytes(
-            searcher,
-            schema.get_field("text")?,
-            &addresses,
-            if rendering == HitRendering::Plain {
-                1
-            } else {
-                2
-            },
-            phrase.is_some_and(|pf| pf.cross_line) && rendering != HitRendering::Vocalized,
-        );
+        let text = schema.get_field("text")?;
+        let copies = if rendering == HitRendering::Plain {
+            1
+        } else {
+            2
+        };
+        let next_lines =
+            phrase.is_some_and(|pf| pf.cross_line) && rendering != HitRendering::Vocalized;
+        let budget = crate::hydration::batch_bytes();
         let mut loader = DocumentLoader::new(searcher);
+        if !addresses.is_empty()
+            && crate::hydration::fits_one_batch(
+                searcher, text, &addresses, copies, next_lines, budget,
+            )
+        {
+            return Self::build_results_batch(
+                schema,
+                searcher,
+                snippet_generator,
+                text_field,
+                &addresses,
+                hl,
+                phrase,
+                rendering,
+                &mut loader,
+                &cancellation,
+            );
+        }
+        let estimates =
+            crate::hydration::estimated_bytes(searcher, text, &addresses, copies, next_lines);
         let mut results = Vec::with_capacity(addresses.len());
-        for batch in crate::hydration::batches(&estimates, crate::hydration::batch_bytes()) {
+        for batch in crate::hydration::batches(&estimates, budget) {
             results.extend(Self::build_results_batch(
                 schema,
                 searcher,
@@ -21808,15 +21840,15 @@ impl SearchEngine {
 
         let stored_fields = StoredTextFields::of(schema)?;
         let mut documents = Vec::with_capacity(addresses.len());
-        let mut stored = Vec::with_capacity(addresses.len());
+        let mut stored = Vec::new();
         for &doc_address in addresses {
             cancellation.check()?;
             match loader.load(doc_address) {
                 Ok(d) => {
-                    // The stored line moves into its hit text instead of staying copied twice.
+                    // A long stored line moves into its hit text instead of staying copied twice.
                     let (d, text) = stored_fields.take(d);
+                    known_text(&mut stored, documents.len(), text);
                     documents.push((doc_address, d));
-                    stored.push(text);
                 }
                 Err(e) => {
                     // A hit the collectors counted but the doc store cannot
@@ -22052,6 +22084,9 @@ impl SearchEngine {
         Ok(results)
     }
 
+    /// Line bytes from which `cross_line_next_lines` reads `lineLast` before scanning the line.
+    const CROSS_LINE_COLUMN_FIRST_BYTES: usize = 64 << 10;
+
     /// The next line's text for each hit whose phrase may continue onto it: a hit
     /// without an in-line occurrence, on a line whose phrases may continue onto the
     /// next one, when that line reads back as indexed. `None` for every other hit.
@@ -22078,45 +22113,50 @@ impl SearchEngine {
             if text.status != TextStatus::Ok {
                 continue;
             }
-            let reader = searcher.segment_reader(address.segment_ord);
-            let (last, paths, ids) = match columns.entry(address.segment_ord) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    let fast = reader.fast_fields();
-                    e.insert((
-                        fast.u64(cross_line::LINE_LAST_FIELD)?,
-                        fast.str("filePath")?,
-                        fast.u64("id")?,
-                    ))
-                }
-            };
-            // The column first: the in-line scan below reads the whole line.
-            let ends_open = last.first(address.doc_id).is_some_and(|v| v > 0);
             let Some(id) = document.get_first(id_field).and_then(|v| v.as_u64()) else {
                 continue;
             };
-            if !ends_open {
-                continue;
-            }
-            let bold = bold_only.then(|| bold_text::BoldSpans::from_document(schema, document));
-            let in_line = {
-                let _scan = crate::hydration::scan_scope(cancellation);
-                phrase.variants().any(|variant| {
-                    Self::phrase_occurrences_in_scope(
-                        searcher,
-                        &text.plain,
-                        variant,
-                        &crate::pdf_layout::LayoutMap::default(),
-                        bold.as_ref().map(|spans| spans.ranges(&text.plain, false)),
-                        &text.notes.ranges(&text.plain, false),
-                    )
-                    .is_some()
-                })
+            let in_line = || -> Result<bool> {
+                let bold = bold_only.then(|| bold_text::BoldSpans::from_document(schema, document));
+                let found = {
+                    let _scan = crate::hydration::scan_scope(cancellation);
+                    phrase.variants().any(|variant| {
+                        Self::phrase_occurrences_in_scope(
+                            searcher,
+                            &text.plain,
+                            variant,
+                            &crate::pdf_layout::LayoutMap::default(),
+                            bold.as_ref().map(|spans| spans.ranges(&text.plain, false)),
+                            &text.notes.ranges(&text.plain, false),
+                        )
+                        .is_some()
+                    })
+                };
+                cancellation.check()?;
+                Ok(found)
             };
-            cancellation.check()?;
-            if in_line {
+            // Columns open per segment only when needed; a long line reads `lineLast` before
+            // its in-line scan, an ordinary one after it (the scan usually settles it).
+            let long = text.plain.len() >= Self::CROSS_LINE_COLUMN_FIRST_BYTES;
+            if !long && in_line()? {
                 continue;
             }
+            let reader = searcher.segment_reader(address.segment_ord);
+            let (last, book) = columns.entry(address.segment_ord).or_insert((None, None));
+            let last = match last {
+                Some(last) => last,
+                None => last.insert(reader.fast_fields().u64(cross_line::LINE_LAST_FIELD)?),
+            };
+            if !last.first(address.doc_id).is_some_and(|v| v > 0) || long && in_line()? {
+                continue;
+            }
+            let (paths, ids) = match book {
+                Some(book) => book,
+                None => {
+                    let fast = reader.fast_fields();
+                    book.insert((fast.str("filePath")?, fast.u64("id")?))
+                }
+            };
             // By the book too: two books' lines can share an id (see `address_in_book`).
             let file_path = document
                 .get_first(file_path_field)
@@ -22156,10 +22196,10 @@ impl SearchEngine {
                 .first(next.doc_id)
                 .is_some_and(|v| v > 0);
             if starts_open {
-                // Held once, like the hit lines: the stored text moves into its hit text.
+                // Held once, like the hit lines: a long stored text moves into its hit text.
                 let (document, text) = stored_fields.take(loader.load(next)?);
+                known_text(&mut next_stored, next_documents.len(), text);
                 next_documents.push((next, document));
-                next_stored.push(text);
                 slots.push(slot);
             }
         }
@@ -22464,6 +22504,14 @@ enum HitRendering {
     PlainAndVocalized,
 }
 
+/// Records `text` as `known[slot]` for `resolve_hit_texts_into`; no allocation until one is.
+fn known_text(known: &mut Vec<Option<HitText>>, slot: usize, text: Option<HitText>) {
+    if let Some(text) = text {
+        known.resize_with(slot, || None);
+        known.push(Some(text));
+    }
+}
+
 /// The stored-text fields of a [`TextStorage::InIndex`] document.
 struct StoredTextFields {
     text: Field,
@@ -22476,14 +22524,20 @@ impl StoredTextFields {
         Ok(Self {
             text: schema.get_field(TEXT_STORED_FIELD)?,
             vocalized: schema.get_field(TEXT_VOCALIZED_STORED_FIELD)?,
-            notes: schema.get_field(note_spans::FIELD).ok(),
+            // Looked up without `get_field`'s error string where the schema has none.
+            notes: schema
+                .fields()
+                .find(|(_, entry)| entry.name() == note_spans::FIELD)
+                .map(|(field, _)| field),
         })
     }
 
     /// `document` without its stored texts, and the hit text
-    /// [`SearchEngine::resolve_hit_texts`] reads from them; `None` for a library line.
+    /// [`SearchEngine::resolve_hit_texts`] reads from them; `None` for a library or short line.
     fn take(&self, document: TantivyDocument) -> (TantivyDocument, Option<HitText>) {
-        if document.get_first(self.text).is_none() {
+        // A short line stays in its document and is copied as before: a split costs more.
+        let stored = document.get_first(self.text).and_then(|v| v.as_str());
+        if stored.is_none_or(|text| text.len() < crate::hydration::MOVE_TEXT_FROM) {
             return (document, None);
         }
         let vocalized = document

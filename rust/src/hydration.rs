@@ -4,8 +4,11 @@
 use std::cell::RefCell;
 use std::ops::Range;
 
+use tantivy::fieldnorm::FieldNormReader;
 use tantivy::schema::{Field, Value};
-use tantivy::tokenizer::{BoxTokenStream, TextAnalyzer, Token, TokenStream, Tokenizer};
+use tantivy::tokenizer::{
+    BoxTokenStream, TextAnalyzer, Token, TokenFilter, TokenStream, Tokenizer,
+};
 use tantivy::{DocAddress, Searcher, TantivyDocument};
 
 use crate::lexical_cancellation::LexicalFlag;
@@ -14,6 +17,8 @@ use crate::lexical_cancellation::LexicalFlag;
 const BATCH_BYTES: usize = 16 << 20;
 /// A token of indexed Hebrew text and the separator after it, in UTF-8 bytes.
 const BYTES_PER_TOKEN: usize = 12;
+/// Stored-text bytes from which a line moves out of its document instead of being copied.
+pub(crate) const MOVE_TEXT_FROM: usize = 64 << 10;
 /// Tokens a cancellable scan passes between two looks at its flag.
 const CHECK_EVERY: u32 = 1_024;
 
@@ -85,6 +90,42 @@ pub(crate) fn estimated_bytes(
                 .saturating_add(next)
         })
         .collect()
+}
+
+/// Whether the page fits one batch by an upper bound of [`estimated_bytes`] that counts every
+/// hit's next document, so `lineLast` is never opened (the common case).
+pub(crate) fn fits_one_batch(
+    searcher: &Searcher,
+    field: Field,
+    addresses: &[DocAddress],
+    copies: usize,
+    next_lines: bool,
+    budget: usize,
+) -> bool {
+    let mut norms: Option<(u32, u32, Option<FieldNormReader>)> = None;
+    let mut total = 0usize;
+    for address in addresses {
+        if !matches!(norms, Some((ordinal, ..)) if ordinal == address.segment_ord) {
+            let reader = searcher.segment_reader(address.segment_ord);
+            let fieldnorms = reader.get_fieldnorms_reader(field).ok();
+            norms = Some((address.segment_ord, reader.max_doc(), fieldnorms));
+        }
+        let Some((_, max_doc, Some(reader))) = norms.as_ref() else {
+            continue;
+        };
+        let tokens = |doc| reader.fieldnorm(doc) as usize * BYTES_PER_TOKEN;
+        let next = address
+            .doc_id
+            .checked_add(1)
+            .filter(|&doc| next_lines && doc < *max_doc)
+            .map_or(0, tokens);
+        total = total.saturating_add(tokens(address.doc_id).saturating_mul(copies));
+        total = total.saturating_add(next);
+        if total > budget {
+            return false;
+        }
+    }
+    true
 }
 
 /// Consecutive ranges of `estimates`, each within `budget` bytes or a single hit.
@@ -169,20 +210,60 @@ pub(crate) fn cancellable(analyzer: TextAnalyzer) -> TextAnalyzer {
     TextAnalyzer::from(Cancellable(analyzer))
 }
 
-/// The registered analyzer `name`, [`cancellable`].
+/// The registered analyzer `name`, [`cancellable`]: its twin with [`StopOnCancel`] where
+/// one is registered (no extra allocation per stream), else wrapped.
 pub(crate) fn analyzer(searcher: &Searcher, name: &str) -> Option<TextAnalyzer> {
-    searcher.index().tokenizers().get(name).map(cancellable)
+    let tokenizers = searcher.index().tokenizers();
+    match crate::api::search_engine::scan_twin(name).and_then(|twin| tokenizers.get(twin)) {
+        Some(twin) => Some(twin),
+        None => tokenizers.get(name).map(cancellable),
+    }
+}
+
+/// A filter that ends its token stream like [`cancellable`], with no allocation of its own.
+#[derive(Clone)]
+pub(crate) struct StopOnCancel;
+
+impl TokenFilter for StopOnCancel {
+    type Tokenizer<T: Tokenizer> = StopOnCancelTokenizer<T>;
+
+    fn transform<T: Tokenizer>(self, tokenizer: T) -> StopOnCancelTokenizer<T> {
+        StopOnCancelTokenizer(tokenizer)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct StopOnCancelTokenizer<T>(T);
+
+impl<T: Tokenizer> Tokenizer for StopOnCancelTokenizer<T> {
+    type TokenStream<'a> = CancellableStream<T::TokenStream<'a>>;
+
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> Self::TokenStream<'a> {
+        CancellableStream::new(self.0.token_stream(text))
+    }
 }
 
 #[derive(Clone)]
 struct Cancellable(TextAnalyzer);
 
 impl Tokenizer for Cancellable {
-    type TokenStream<'a> = CancellableStream<'a>;
+    type TokenStream<'a> = CancellableStream<BoxTokenStream<'a>>;
 
-    fn token_stream<'a>(&'a mut self, text: &'a str) -> CancellableStream<'a> {
-        CancellableStream {
-            inner: self.0.token_stream(text),
+    fn token_stream<'a>(&'a mut self, text: &'a str) -> Self::TokenStream<'a> {
+        CancellableStream::new(self.0.token_stream(text))
+    }
+}
+
+pub(crate) struct CancellableStream<S> {
+    inner: S,
+    flag: Option<LexicalFlag>,
+    seen: u32,
+}
+
+impl<S> CancellableStream<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
             flag: SCAN.with(|scan| scan.borrow().clone()),
             // Look at the first token too: a page is snippeted as many short streams.
             seen: CHECK_EVERY - 1,
@@ -190,13 +271,7 @@ impl Tokenizer for Cancellable {
     }
 }
 
-struct CancellableStream<'a> {
-    inner: BoxTokenStream<'a>,
-    flag: Option<LexicalFlag>,
-    seen: u32,
-}
-
-impl TokenStream for CancellableStream<'_> {
+impl<S: TokenStream> TokenStream for CancellableStream<S> {
     fn advance(&mut self) -> bool {
         if let Some(flag) = &self.flag {
             self.seen += 1;

@@ -204,6 +204,93 @@ fn batches_split_by_estimated_bytes_without_loading_text() {
     assert!(crate::hydration::batches(&estimates, MIB).len() >= 2);
 }
 
+#[test]
+fn a_page_within_the_budget_is_one_batch_by_an_upper_bound() {
+    let (engine, _dir) = huge_engine(MIB);
+    let searcher = engine.index_reader.searcher();
+    let text = engine.schema.get_field("text").unwrap();
+    let addresses: Vec<DocAddress> = searcher
+        .search(&AllQuery, &TopDocs::with_limit(10).order_by_score())
+        .unwrap()
+        .into_iter()
+        .map(|(_, address)| address)
+        .collect();
+    for (copies, next_lines) in [(1, false), (2, false), (1, true), (2, true)] {
+        let estimates =
+            crate::hydration::estimated_bytes(&searcher, text, &addresses, copies, next_lines);
+        let fits = |budget| {
+            crate::hydration::fits_one_batch(
+                &searcher, text, &addresses, copies, next_lines, budget,
+            )
+        };
+        for budget in [0, 1024, MIB, 3 * MIB, 16 * MIB, usize::MAX] {
+            if fits(budget) {
+                assert_eq!(crate::hydration::batches(&estimates, budget).len(), 1);
+            }
+        }
+        assert!(fits(16 * MIB));
+        assert!(!fits(MIB));
+    }
+}
+
+#[test]
+fn scan_analyzers_stop_on_cancel_with_the_plain_analyzers_allocations() {
+    let dir = TempDir::new().unwrap();
+    let engine = SearchEngine::new(dir.path().to_str().unwrap());
+    let searcher = engine.index_reader.searcher();
+    let line = format!("{}רמב\"ם", filler(64 * 1024));
+    let tokens = |mut analyzer: TextAnalyzer| {
+        let mut stream = analyzer.token_stream(&line);
+        let mut out = Vec::new();
+        while let Some(token) = stream.next() {
+            out.push((token.offset_from, token.offset_to, token.text.clone()));
+        }
+        out
+    };
+    let calls = |analyzer: &TextAnalyzer| {
+        let (_, usage) = crate::allocation_counter::measure(|| {
+            let mut analyzer = analyzer.clone();
+            let mut stream = analyzer.token_stream("שלום עולם");
+            while stream.advance() {}
+        });
+        usage.calls
+    };
+    for name in [DISPLAY_ANALYZER, VOCALIZED_DISPLAY_ANALYZER, "hebrew"] {
+        let plain = searcher.index().tokenizers().get(name).unwrap();
+        let raised = Arc::new(AtomicBool::new(false));
+        let _scope = crate::hydration::scan_scope(&LexicalFlag::shared(&raised));
+        let scan = crate::hydration::analyzer(&searcher, name).unwrap();
+        assert_eq!(tokens(scan.clone()), tokens(plain.clone()), "{name}");
+        // A twin registered with the filter, not a wrapper boxing every stream once more.
+        assert_eq!(calls(&scan), calls(&plain), "{name}");
+        raised.store(true, Ordering::Relaxed);
+        assert!(tokens(scan).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn only_long_stored_lines_move_out_of_their_documents() {
+    let dir = TempDir::new().unwrap();
+    let engine = SearchEngine::new(dir.path().to_str().unwrap());
+    let stored = engine.schema.get_field(TEXT_STORED_FIELD).unwrap();
+    let fields = StoredTextFields::of(&engine.schema).unwrap();
+    let document = |text: &str| {
+        let mut document = TantivyDocument::new();
+        document.add_text(stored, text);
+        document
+    };
+    // A short line is read from its document as before: splitting costs more than it saves.
+    let short = "שורה קצרה";
+    let (kept, taken) = fields.take(document(short));
+    assert!(taken.is_none());
+    assert_eq!(kept.get_first(stored).and_then(|v| v.as_str()), Some(short));
+    let long = filler(crate::hydration::MOVE_TEXT_FROM + 16);
+    assert!(long.len() >= crate::hydration::MOVE_TEXT_FROM);
+    let (slim, taken) = fields.take(document(&long));
+    assert_eq!(taken.unwrap().plain, long);
+    assert!(slim.get_first(stored).is_none());
+}
+
 fn needle_phrase() -> PhraseHighlight {
     PhraseHighlight {
         per_word_terms: vec![HashSet::from(["מחט".into()]), HashSet::from(["סוף".into()])],
