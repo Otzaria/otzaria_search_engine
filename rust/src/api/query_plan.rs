@@ -259,6 +259,7 @@ thread_local! {
 
 /// The bytes a plan being built holds. Captured by [`TermExpansionScope`] on the
 /// request thread, like its cancellation; a no-op outside a plan build.
+#[frb(ignore)]
 #[derive(Clone, Default)]
 pub(super) struct PlanMeter(Option<Arc<AtomicUsize>>);
 
@@ -301,6 +302,7 @@ struct Entries {
     bytes: usize,
 }
 
+#[frb(ignore)]
 pub(super) struct PlanCache {
     entries: Mutex<Entries>,
     work: crate::highlight_cache::WorkGate<PlanKey>,
