@@ -9,7 +9,8 @@ import 'search_engine.dart';
 
 /// Turns the request trace on or off (off by default). While on, each lexical call and
 /// semantic search records its stage timings, cache hits and misses, and how long it ran
-/// after a cancel, under its `cancel_request_id`.
+/// after a cancel. A lexical record carries its `cancel_request_id`; a semantic record has
+/// a null `request_id` and the same `api` for every search. `/…/` regex streams are not traced.
 void setEngineTracing({required bool enabled}) =>
     RustLib.instance.api.crateApiDiagnosticsSetEngineTracing(enabled: enabled);
 

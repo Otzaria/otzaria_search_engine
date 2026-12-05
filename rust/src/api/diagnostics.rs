@@ -7,7 +7,8 @@ use crate::api::search_engine::SearchEngine;
 
 /// Turns the request trace on or off (off by default). While on, each lexical call and
 /// semantic search records its stage timings, cache hits and misses, and how long it ran
-/// after a cancel, under its `cancel_request_id`.
+/// after a cancel. A lexical record carries its `cancel_request_id`; a semantic record has
+/// a null `request_id` and the same `api` for every search. `/…/` regex streams are not traced.
 #[frb(sync)]
 pub fn set_engine_tracing(enabled: bool) {
     crate::request_trace::set_enabled(enabled);
