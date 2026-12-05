@@ -1,8 +1,9 @@
 //! Per-thread heap accounting for allocation regressions, disabled outside a measured scope.
-//! Also a global peak of live bytes across enrolled threads (e.g. a measured Rayon pool).
+//! Also a global peak of live bytes across enrolled threads (e.g. a measured Rayon pool),
+//! or across every thread of the process.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 /// What one thread allocated inside [`measure`].
@@ -22,7 +23,10 @@ thread_local! {
     static PEAK_ENROLLED: Cell<bool> = const { Cell::new(false) };
 }
 
-static PEAK_ACTIVE: AtomicBool = AtomicBool::new(false);
+const PEAK_OFF: u8 = 0;
+const PEAK_ENROLLED_THREADS: u8 = 1;
+const PEAK_ALL_THREADS: u8 = 2;
+static PEAK_MODE: AtomicU8 = AtomicU8::new(PEAK_OFF);
 static LIVE: AtomicIsize = AtomicIsize::new(0);
 static PEAK: AtomicIsize = AtomicIsize::new(0);
 static PEAK_SESSION: Mutex<()> = Mutex::new(());
@@ -48,7 +52,12 @@ fn record(bytes: Option<usize>, delta: isize) {
 }
 
 fn record_live(delta: isize) {
-    if !PEAK_ACTIVE.load(Ordering::Relaxed) || !PEAK_ENROLLED.try_with(Cell::get).unwrap_or(false) {
+    let counted = match PEAK_MODE.load(Ordering::Relaxed) {
+        PEAK_OFF => false,
+        PEAK_ALL_THREADS => true,
+        _ => PEAK_ENROLLED.try_with(Cell::get).unwrap_or(false),
+    };
+    if !counted {
         return;
     }
     let live = LIVE.fetch_add(delta, Ordering::Relaxed) + delta;
@@ -109,10 +118,20 @@ pub(crate) fn enroll_thread_for_peak() {
 /// enrolled threads (the calling one included) since it started.
 /// Measurements are serialized process-wide.
 pub(crate) fn peak_live_bytes<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    peak_session(PEAK_ENROLLED_THREADS, run)
+}
+
+/// [`peak_live_bytes`] over every thread of the process, e.g. pools the test does not own.
+/// Other tests' allocations count too, so measure with nothing else running.
+pub(crate) fn peak_live_bytes_all_threads<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    peak_session(PEAK_ALL_THREADS, run)
+}
+
+fn peak_session<T>(mode: u8, run: impl FnOnce() -> T) -> (T, usize) {
     struct Reset(bool);
     impl Drop for Reset {
         fn drop(&mut self) {
-            PEAK_ACTIVE.store(false, Ordering::SeqCst);
+            PEAK_MODE.store(PEAK_OFF, Ordering::SeqCst);
             PEAK_ENROLLED.with(|enrolled| enrolled.set(self.0));
         }
     }
@@ -122,9 +141,9 @@ pub(crate) fn peak_live_bytes<T>(run: impl FnOnce() -> T) -> (T, usize) {
     let _reset = Reset(PEAK_ENROLLED.with(|enrolled| enrolled.replace(true)));
     LIVE.store(0, Ordering::SeqCst);
     PEAK.store(0, Ordering::SeqCst);
-    PEAK_ACTIVE.store(true, Ordering::SeqCst);
+    PEAK_MODE.store(mode, Ordering::SeqCst);
     let result = run();
-    PEAK_ACTIVE.store(false, Ordering::SeqCst);
+    PEAK_MODE.store(PEAK_OFF, Ordering::SeqCst);
     let peak = PEAK.load(Ordering::SeqCst).max(0) as usize;
     (result, peak)
 }

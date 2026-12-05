@@ -20,6 +20,8 @@ mod doc_store;
 mod frb_generated;
 mod highlight_cache;
 mod highlight_matcher;
+// Byte-budgeted, cancellable hydration of result pages.
+mod hydration;
 mod id_lookup;
 mod pdf_layout;
 #[cfg(test)]

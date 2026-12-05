@@ -849,3 +849,64 @@ fn a_page_of_one_long_line_shows_every_matched_word() {
     assert_painted(&results[0], &["משה", "ישועת"]);
     assert!(results[0].text.contains(" … "), "{}", results[0].text);
 }
+
+#[test]
+fn whole_book_range_finds_every_pdf_page_past_empty_pages_without_facets() {
+    let dir = TempDir::new().unwrap();
+    let mut e = SearchEngine::new(dir.path().to_str().unwrap());
+    add_pdf(
+        &mut e,
+        &[&["מחט א"], &[], &["מחט ב", "שורה"], &[""], &["מחט ג"]],
+    );
+    e.commit().unwrap();
+    e.add_text_book_placed(
+        "ספר".into(),
+        "/t".into(),
+        "/b/0.txt".into(),
+        1,
+        5,
+        "מחט ד\nמחט ה".into(),
+        None,
+        TextStorage::InIndex,
+        None,
+    )
+    .unwrap();
+    e.commit().unwrap();
+    let search = |facets: Vec<String>, ranges: Option<Vec<BookLineRange>>| {
+        e.search_exact(
+            "מחט".into(),
+            facets,
+            100,
+            0,
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            None,
+            None,
+            None,
+            ranges,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.file_path, r.segment, r.is_pdf, r.text))
+        .collect::<Vec<_>>()
+    };
+    let whole = Some(vec![BookLineRange {
+        file_path: "/b/book.pdf".into(),
+        start: 0,
+        end: None,
+    }]);
+    let expected: Vec<_> = search(vec!["/t".into()], None)
+        .into_iter()
+        .filter(|hit| hit.0 == "/b/book.pdf")
+        .collect();
+    assert_eq!(
+        expected
+            .iter()
+            .map(|hit| (hit.1, hit.2))
+            .collect::<Vec<_>>(),
+        [(0, true), (2, true), (4, true)]
+    );
+    assert_eq!(search(vec![], whole.clone()), expected);
+    assert_eq!(search(vec!["/t".into()], whole), expected);
+}

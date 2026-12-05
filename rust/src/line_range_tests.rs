@@ -727,3 +727,252 @@ fn semantic_fallback_restarts_when_line_ranges_change() {
     assert!(!next.session_restarted);
     assert_eq!(next.results[0].segment, 3);
 }
+
+type Hit = (String, String, u64, String, bool);
+
+fn hits(results: Vec<SearchResult>) -> Vec<Hit> {
+    results
+        .into_iter()
+        .map(|r| {
+            (
+                r.file_path,
+                r.title,
+                r.segment,
+                r.text,
+                r.continues_to_next_line,
+            )
+        })
+        .collect()
+}
+
+/// Each book in its own segment: (title, topics, file path, catalogue order, text).
+fn segmented_engine(books: &[(&str, &str, &str, u32, String)]) -> (SearchEngine, TempDir) {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    for (title, topics, path, order, text) in books {
+        engine
+            .add_text_book_placed(
+                (*title).into(),
+                (*topics).into(),
+                (*path).into(),
+                *order,
+                5,
+                text.clone(),
+                None,
+                TextStorage::InIndex,
+                None,
+            )
+            .unwrap();
+        engine.commit().unwrap();
+    }
+    (engine, dir)
+}
+
+/// Every lexical mode's hits for one scope, keyed by mode name.
+fn scoped_hits(
+    engine: &SearchEngine,
+    facets: &[&str],
+    ranges: &[BookLineRange],
+    order: ResultsOrder,
+) -> Vec<(&'static str, Vec<Hit>)> {
+    let facets: Vec<String> = facets.iter().map(|f| (*f).into()).collect();
+    let ranges = (!ranges.is_empty()).then(|| ranges.to_vec());
+    let exact = |query: &str| {
+        hits(
+            engine
+                .search_exact(
+                    query.into(),
+                    facets.clone(),
+                    1000,
+                    0,
+                    order,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                    ranges.clone(),
+                )
+                .unwrap(),
+        )
+    };
+    let advanced = |query: &str, scope: SearchScope| {
+        hits(
+            engine
+                .search_advanced(
+                    query.into(),
+                    "".into(),
+                    facets.clone(),
+                    1000,
+                    0,
+                    0,
+                    0,
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    order,
+                    false,
+                    false,
+                    scope,
+                    SearchScope::SameSection,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    ranges.clone(),
+                )
+                .unwrap(),
+        )
+    };
+    let fuzzy = hits(
+        engine
+            .search_fuzzy(
+                "מחת".into(),
+                facets.clone(),
+                1000,
+                0,
+                1,
+                order,
+                false,
+                false,
+                None,
+                None,
+                None,
+                ranges.clone(),
+            )
+            .unwrap(),
+    );
+    let mut regex = Vec::new();
+    engine
+        .user_regex_stream_into(
+            "/מחט \\d/",
+            &facets,
+            1000,
+            0,
+            &order,
+            7,
+            &Arc::default(),
+            &mut |update| {
+                regex.extend(update.results);
+                true
+            },
+            false,
+            &crate::line_ranges::LineRanges::new(ranges.as_deref().unwrap_or_default()).unwrap(),
+        )
+        .unwrap();
+    vec![
+        ("exact word", exact("מחט")),
+        ("exact phrase", exact("מחט מחט")),
+        ("cross-line", exact("שמע ישראל")),
+        (
+            "advanced distance",
+            advanced("מחט מחט", SearchScope::WordDistance),
+        ),
+        (
+            "advanced section",
+            advanced("מחט שורה", SearchScope::SameSection),
+        ),
+        ("fuzzy", fuzzy),
+        ("regex", hits(regex)),
+    ]
+}
+
+fn library_text(book: &str) -> String {
+    (0..12)
+        .map(|i| {
+            let repeats = "מחט ".repeat(i % 3 + 1);
+            match i {
+                4 => format!("{repeats}{i} שורה {book} שמע"),
+                5 => format!("ישראל {repeats}{i} שורה {book}"),
+                _ => format!("{repeats}{i} שורה {book}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn whole_book_range_scopes_one_book_under_a_parent_facet_across_segments() {
+    // The commentary sorts first and shares the facet; `uid:1` has the same title.
+    let (engine, _dir) = segmented_engine(&[
+        ("פירוש", "/א/ספר/פירוש", "id:2", 0, library_text("פירוש")),
+        ("ספר", "/א/ספר", "id:1", 1, library_text("ספר")),
+        ("ספר", "/א/ספר", "uid:1", 2, library_text("אחר")),
+        ("שונה", "/ב", "id:3", 3, library_text("שונה")),
+    ]);
+    let whole = [range("id:1", 0, None)];
+    for order in [ResultsOrder::Catalogue, ResultsOrder::Relevance] {
+        let unscoped = scoped_hits(&engine, &["/א/ספר"], &[], order);
+        let with_facet = scoped_hits(&engine, &["/א/ספר"], &whole, order);
+        let range_only = scoped_hits(&engine, &[], &whole, order);
+        for (((mode, unscoped), (_, with_facet)), (_, range_only)) in
+            unscoped.into_iter().zip(with_facet).zip(range_only)
+        {
+            let expected: Vec<Hit> = unscoped.into_iter().filter(|hit| hit.0 == "id:1").collect();
+            assert!(!expected.is_empty(), "{mode}");
+            assert_eq!(with_facet, expected, "{mode} {order:?}");
+            assert_eq!(range_only, expected, "{mode} {order:?}");
+            if matches!(order, ResultsOrder::Catalogue) {
+                let segments: Vec<u64> = expected.iter().map(|hit| hit.2).collect();
+                assert!(segments.is_sorted(), "{mode}: {segments:?}");
+            }
+        }
+    }
+    let count = |facets: Vec<String>| {
+        engine
+            .count_exact(
+                "מחט".into(),
+                facets,
+                false,
+                false,
+                None,
+                None,
+                Some(whole.to_vec()),
+            )
+            .unwrap()
+    };
+    assert_eq!(count(vec![]), 12);
+    assert_eq!(count(vec!["/א/ספר".into()]), 12);
+}
+
+#[test]
+fn range_without_facets_matches_range_with_facets_at_line_and_cross_line_borders() {
+    let (engine, _dir) = segmented_engine(&[
+        ("פירוש", "/א/ספר/פירוש", "id:2", 0, library_text("פירוש")),
+        ("ספר", "/א/ספר", "id:1", 1, library_text("ספר")),
+        ("ספר", "/א/ספר", "uid:1", 2, library_text("אחר")),
+    ]);
+    // Line 4 continues onto line 5: an end of 5 drops the crossing hit, 6 keeps it.
+    for ranges in [
+        vec![range("id:1", 2, Some(5))],
+        vec![range("id:1", 2, Some(6))],
+        vec![range("id:1", 4, Some(5)), range("uid:1", 0, Some(3))],
+        vec![range("id:1", 11, None), range("id:2", 0, Some(1))],
+    ] {
+        for order in [ResultsOrder::Catalogue, ResultsOrder::Relevance] {
+            let with_facet = scoped_hits(&engine, &["/א"], &ranges, order);
+            let range_only = scoped_hits(&engine, &[], &ranges, order);
+            assert_eq!(with_facet, range_only, "{ranges:?} {order:?}");
+        }
+    }
+    let crossing = |end| {
+        let found = scoped_hits(
+            &engine,
+            &[],
+            &[range("id:1", 4, Some(end))],
+            ResultsOrder::Catalogue,
+        );
+        found[2]
+            .1
+            .iter()
+            .map(|hit| (hit.2, hit.4))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(crossing(5), []);
+    assert_eq!(crossing(6), [(4, true)]);
+}
