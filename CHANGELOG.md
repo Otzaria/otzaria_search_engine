@@ -10,6 +10,50 @@
   a model-session replacement or a vector-generation change. No model is downloaded
   and no stored library vectors are rebuilt. This is the text-encoding step of
   Otzaria/otzaria#5595; vector extraction, pair scoring and plugin feedback are separate.
+- `nativeBuildInfo()` (sync) returns JSON identifying the native library: crate
+  version, features, profile, target, the tantivy and sidecar revisions, the
+  index schema version and the crate hash the build hook built it for.
+- `prepareSearchLexicons` parses the translation and acronyms dictionaries, from
+  a path or from bytes, without holding the engine, so searches keep running;
+  `installSearchLexicons` then swaps them in and reports which ones loaded. The
+  existing dictionary setters keep their behaviour on top of the two steps.
+- `searchSemanticWithLexicalCount` with `lexicalCount: false` lets a
+  `SemanticOnly` search skip its corpus-wide lexical count; the response then
+  sets `lexicalCountSkipped`.
+- `endSemanticSession` releases the session of a result list that will not be
+  paged again.
+
+### Changed
+
+- Search requests have uniform bounds: a page above 100,000 hits or reaching
+  past hit 1,000,000 fails with an `invalid search argument` error instead of
+  reserving memory for it. An external `maxExpansions` cannot lift the 50,000
+  term collection cap, and string-API queries hold at most 4,096 words.
+- Advanced searches keep the built query plan, so the next page, counts and
+  facet counts of the same request skip the rebuild. The SameSection pre-pass
+  scans the rarest word first in bounded memory.
+- The page cache has a 32 MiB budget and caches rankings up to 50,000 hits,
+  so paging through an export no longer re-ranks every page past 20,000.
+- The combined stream prepares highlighting during the index pass, and its
+  first chunk holds at most 10 hits.
+- Term expansion and result hydration run in bounded memory. Cancellation now
+  also stops snippet scans, the SameSection pre-pass, cross-line joins,
+  highlight patterns and the lexical half of semantic searches.
+- Line ranges skip segments without the requested books.
+- Indexing reads available memory on macOS and iOS for the writer heap, its
+  threads, its merge threads and preparation; merge sizes there stay unbounded
+  as before.
+  Preparation admission counts a book's transient copies, and a book that does
+  not fit is prepared in streaming windows with identical documents. Small
+  books of one batch reuse SQLite connections.
+
+### Fixed
+
+- `limit = 0` on a cold page cache no longer panics in Tantivy on the ungrouped
+  search, stream and stream-with-counts paths; it returns counts only. On
+  32-bit targets a large `offset + limit` no longer wraps into a slice panic.
+- Grouped results break remaining ties by document address, so the group
+  representative and sibling order no longer vary between runs.
 
 ## 7.5.3 – 2026-11-26
 
