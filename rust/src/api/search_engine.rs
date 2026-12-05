@@ -19491,7 +19491,7 @@ impl SearchEngine {
     fn finalize_grouped(hits: GroupedHits, limit: u32, offset: u32) -> GroupedPage {
         let group_count = hits.groups.len() as u32;
         let mut groups: Vec<GroupAcc> = hits.groups.into_values().collect();
-        groups.sort_by_key(|g| (g.best.0, g.best.1));
+        groups.sort_by_key(|g| (g.best.0, g.best.1, g.best.2));
         let reps: Vec<GroupedRep> = groups
             .into_iter()
             .skip(offset as usize)
@@ -22936,8 +22936,8 @@ enum GroupSort {
     ScoreDesc(Arc<OrderTables>),
 }
 
-/// `(sort_val, tie, address, id)`: `tie` is unique per document and breaks ties
-/// deterministically; `id` names the representative.
+/// `(sort_val, tie, address, id)`, compared in that order: `tie` breaks most ties and the
+/// address the rest (ids repeat across books); `id` names the representative.
 type GroupEntry = (u64, u64, DocAddress, u64);
 
 /// צבירת קבוצה אחת: מונה, הנציג הטוב ביותר, ועד [`MERGED_SIBLINGS_CAP`]
@@ -22959,14 +22959,14 @@ impl GroupAcc {
 
     fn push(&mut self, mut entry: GroupEntry) {
         self.count += 1;
-        if (entry.0, entry.1) < (self.best.0, self.best.1) {
+        if (entry.0, entry.1, entry.2) < (self.best.0, self.best.1, self.best.2) {
             std::mem::swap(&mut self.best, &mut entry);
         }
         Self::insert_capped(&mut self.siblings, entry);
     }
 
     fn insert_capped(siblings: &mut Vec<GroupEntry>, entry: GroupEntry) {
-        let pos = siblings.partition_point(|s| (s.0, s.1) <= (entry.0, entry.1));
+        let pos = siblings.partition_point(|s| (s.0, s.1, s.2) <= (entry.0, entry.1, entry.2));
         if pos < MERGED_SIBLINGS_CAP {
             siblings.insert(pos, entry);
             siblings.truncate(MERGED_SIBLINGS_CAP);
@@ -22981,8 +22981,8 @@ impl GroupAcc {
 /// את חבריה המוקדמים — שניהם תחת אותו דגל `truncated`.
 struct BoundedGroups {
     groups: HashMap<(u8, u64), GroupAcc>,
-    /// אינדקס המיון: `(sort_val, id)` של הנציג הטוב + מפתח הקבוצה.
-    by_best: std::collections::BTreeSet<(u64, u64, (u8, u64))>,
+    /// אינדקס המיון: `(sort_val, id, address)` של הנציג הטוב + מפתח הקבוצה.
+    by_best: std::collections::BTreeSet<(u64, u64, DocAddress, (u8, u64))>,
     truncated: bool,
 }
 
@@ -22998,9 +22998,9 @@ impl BoundedGroups {
     /// מסמך בודד (מסלול האיסוף פר-סגמנט).
     fn add_entry(&mut self, key: (u8, u64), entry: GroupEntry) {
         if let Some(acc) = self.groups.get_mut(&key) {
-            let old_best = (acc.best.0, acc.best.1, key);
+            let old_best = (acc.best.0, acc.best.1, acc.best.2, key);
             acc.push(entry);
-            let new_best = (acc.best.0, acc.best.1, key);
+            let new_best = (acc.best.0, acc.best.1, acc.best.2, key);
             if new_best != old_best {
                 self.by_best.remove(&old_best);
                 self.by_best.insert(new_best);
@@ -23011,7 +23011,7 @@ impl BoundedGroups {
     }
 
     fn insert_group(&mut self, key: (u8, u64), acc: GroupAcc) {
-        let best = (acc.best.0, acc.best.1, key);
+        let best = (acc.best.0, acc.best.1, acc.best.2, key);
         if self.groups.len() >= GROUP_COLLECTOR_MAX_GROUPS {
             self.truncated = true;
             let worst = *self
@@ -23022,7 +23022,7 @@ impl BoundedGroups {
                 return;
             }
             self.by_best.remove(&worst);
-            self.groups.remove(&worst.2);
+            self.groups.remove(&worst.3);
         }
         self.by_best.insert(best);
         self.groups.insert(key, acc);

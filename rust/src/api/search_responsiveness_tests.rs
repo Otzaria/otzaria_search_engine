@@ -1231,3 +1231,109 @@ fn a_cold_stream_prepares_highlights_beside_the_index_pass_in_the_request_scope(
     assert!(LexicalSearchCancelled::is(&cancelled.unwrap_err()));
     assert!(events.iter().all(|e| e.results.is_empty()));
 }
+
+/// Entries that tie on `(sort_val, id)`, as two books' lines with the same id do,
+/// yield the same group in every arrival order.
+#[test]
+fn tied_group_entries_resolve_by_address_in_any_arrival_order() {
+    let entry = |segment, doc, sort_val, id| (sort_val, id, DocAddress::new(segment, doc), id);
+    let entries = [
+        entry(1, 5, 7, 3),
+        entry(0, 9, 7, 3),
+        entry(2, 1, 7, 3),
+        entry(0, 2, 7, 4),
+        entry(1, 0, 6, 9),
+        entry(0, 4, 7, 3),
+    ];
+    let collect = |order: &[usize]| {
+        let mut groups = BoundedGroups::new();
+        for &i in order {
+            groups.add_entry((1, 42), entries[i]);
+            // Another group whose best ties with this one's.
+            groups.add_entry((1, entries[i].2.doc_id as u64 + 100), entry(3, 0, 6, 9));
+        }
+        let page = SearchEngine::finalize_grouped(
+            GroupedHits {
+                raw_total: 0,
+                groups: groups.groups,
+                truncated: false,
+            },
+            u32::MAX,
+            0,
+        );
+        page.reps
+            .into_iter()
+            .map(|rep| (rep.address, rep.count, rep.siblings))
+            .collect::<Vec<_>>()
+    };
+    let expected = collect(&[0, 1, 2, 3, 4, 5]);
+    assert_eq!(expected[0].0, DocAddress::new(1, 0));
+    let group = expected.iter().find(|rep| rep.1 == 6).unwrap();
+    assert_eq!(
+        group.2,
+        [(0, 4), (0, 9), (1, 5), (2, 1), (0, 2)]
+            .map(|(s, d)| DocAddress::new(s, d))
+            .to_vec()
+    );
+    for order in [[5, 4, 3, 2, 1, 0], [2, 0, 5, 1, 4, 3], [3, 5, 1, 4, 0, 2]] {
+        assert_eq!(collect(&order), expected);
+    }
+}
+
+#[test]
+fn identical_text_groups_of_tied_lines_are_the_same_on_every_run() {
+    let _sources = crate::line_source::TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    // The same ids and long texts in four unordered books, over several segments.
+    for book in 0..4 {
+        for id in 0..30u64 {
+            let text = format!(
+                "שלום אמר רבי עקיבא כל ישראל יש להם חלק {}",
+                ["א", "ב", "ג"][id as usize % 3]
+            );
+            engine
+                .add_document_at(
+                    id,
+                    "ספר",
+                    "סימן",
+                    "/root",
+                    &text,
+                    0,
+                    false,
+                    &format!("book{book}.txt"),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+        }
+        engine.commit().unwrap();
+    }
+    let query = shalom(&engine);
+    let run = |engine: &SearchEngine| {
+        engine.release_memory();
+        let searcher = engine.index_reader.searcher();
+        engine
+            .collect_grouped(
+                &searcher,
+                &*query,
+                &ResultGrouping::IdenticalText,
+                100,
+                0,
+                &ResultsOrder::Catalogue,
+            )
+            .unwrap()
+            .reps
+            .into_iter()
+            .map(|rep| (rep.address, rep.count, rep.siblings))
+            .collect::<Vec<_>>()
+    };
+    let first = run(&engine);
+    assert_eq!(first.len(), 3);
+    for _ in 0..20 {
+        assert_eq!(run(&engine), first);
+    }
+}
