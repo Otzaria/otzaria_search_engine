@@ -490,6 +490,15 @@ pub(crate) mod testing {
         run()
     }
 
+    /// Traces requests this thread begins too, during a `with_tracing` run.
+    #[cfg_attr(
+        not(all(feature = "semantic-mock", not(feature = "semantic-onnx"))),
+        allow(dead_code)
+    )]
+    pub(crate) fn opt_in_this_thread() {
+        OPTED_IN.with(|opted| opted.set(true));
+    }
+
     pub(crate) fn traces() -> Vec<Value> {
         match take()["traces"].take() {
             Value::Array(traces) => traces,

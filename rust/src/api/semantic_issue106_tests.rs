@@ -456,7 +456,15 @@ fn a_traced_semantic_search_records_its_own_timings() {
     let _serial = serialized();
     let (engine, _index, _semantic) = sabbath();
     crate::request_trace::testing::with_tracing(true, || {
+        // The lexical half runs on its own thread: trace what it begins too.
+        let opted = Arc::new(AtomicBool::new(false));
+        let probe = Arc::clone(&opted);
+        hooks::on_lexical_phase(move || {
+            crate::request_trace::testing::opt_in_this_thread();
+            probe.store(true, Ordering::SeqCst);
+        });
         let response = served(&engine, SemanticRetrievalMode::Hybrid, None, 0);
+        assert!(opted.load(Ordering::SeqCst));
         let timings = response.timings.unwrap();
         let token = SemanticCancellationToken::new();
         token.cancel();
