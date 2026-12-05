@@ -17111,6 +17111,9 @@ impl SearchEngine {
                 )
             })
             .collect();
+        if clauses.is_empty() && !ranges.is_empty() {
+            return Ok(ranges.apply_to_all(self.schema.get_field("filePath")?));
+        }
         Ok(ranges.apply(match clauses.len() {
             // אין facets — פילטר ריק לא אמור להיקרא, אבל אם כן: הכל עובר.
             0 => Box::new(AllQuery),
