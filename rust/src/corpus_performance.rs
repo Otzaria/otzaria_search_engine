@@ -460,6 +460,80 @@ fn advanced_sample(engine: &SearchEngine, case: AdvancedCase, cold: bool) -> ser
     record
 }
 
+/// Re-adds every `step`-th book (shifted per round) in each of `rounds` commits, then
+/// optimizes; segment health and query-cold samples after each step. Results must not change.
+fn fragment(
+    engine: &mut SearchEngine,
+    books: &[LibraryBookInput],
+    index: &Path,
+    rounds: usize,
+    step: usize,
+    samples: usize,
+    record: &mut dyn FnMut(serde_json::Value),
+) {
+    let mut expected = None;
+    let mut measure = |engine: &SearchEngine,
+                       round: serde_json::Value,
+                       record: &mut dyn FnMut(serde_json::Value)| {
+        let mut health = segment_health(&engine.index_reader.searcher(), index);
+        health["kind"] = "segment_health".into();
+        health["round"] = round.clone();
+        record(health);
+        let mut fingerprints = Vec::new();
+        for case in cases().into_iter().filter(|case| case.group == 0) {
+            for n in 0..samples {
+                engine.release_memory();
+                let mut sample = stream_sample(engine, case);
+                sample["round"] = round.clone();
+                sample["cold"] = true.into();
+                if n == 0 {
+                    fingerprints.push(serde_json::json!([
+                        sample["total"],
+                        sample["identity_digest"],
+                        sample["text_digest"]
+                    ]));
+                }
+                record(sample);
+            }
+        }
+        match &expected {
+            Some(expected) => assert_eq!(expected, &fingerprints, "round {round}"),
+            None => expected = Some(fingerprints),
+        }
+    };
+    measure(engine, "clean".into(), record);
+    engine.open_index_writer().unwrap();
+    for round in 1..=rounds {
+        let chosen: Vec<_> = books
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| (i + round) % step == 0)
+            .map(|(_, book)| book.clone())
+            .collect();
+        let started = Instant::now();
+        engine
+            .delete_documents_by_file_paths(
+                chosen.iter().map(|book| book.file_path.clone()).collect(),
+            )
+            .unwrap();
+        let results = engine
+            .add_library_books(chosen, &IndexingCancellationToken::new())
+            .unwrap();
+        assert!(results.iter().all(|result| result.error.is_none()));
+        let added_ms = started.elapsed().as_secs_f64() * 1000.0;
+        engine.commit().unwrap();
+        record(serde_json::json!({"kind": "fragment_round", "round": round,
+            "books": results.len(), "add_ms": added_ms,
+            "total_ms": started.elapsed().as_secs_f64() * 1000.0}));
+        measure(engine, round.into(), record);
+    }
+    let started = Instant::now();
+    engine.optimize().unwrap();
+    record(serde_json::json!({"kind": "optimize",
+        "total_ms": started.elapsed().as_secs_f64() * 1000.0}));
+    measure(engine, "optimized".into(), record);
+}
+
 fn strategy_sample(
     engine: &SearchEngine,
     case: Case,
@@ -681,8 +755,7 @@ fn measure_corpus() {
             }
         }
         // Updates OTZARIA_PERF_FRAGMENT_PERCENT (10) of the books of a "build" index in each
-        // of OTZARIA_PERF_FRAGMENT_ROUNDS (3) commits, then optimizes; query-cold samples
-        // and segment health after each step. Results must not change.
+        // of OTZARIA_PERF_FRAGMENT_ROUNDS (3) commits, then optimizes.
         "fragment" => {
             let mut engine = config.engine();
             let books = config.books(false);
@@ -692,68 +765,16 @@ fn measure_corpus() {
                     .and_then(|n| n.parse().ok())
                     .unwrap_or(default)
             };
-            let rounds = number("OTZARIA_PERF_FRAGMENT_ROUNDS", 3);
-            let step = (100 / number("OTZARIA_PERF_FRAGMENT_PERCENT", 10).clamp(1, 100)).max(1);
-            let mut expected: Option<Vec<serde_json::Value>> = None;
-            let mut measure = |engine: &SearchEngine, round: serde_json::Value| {
-                let searcher = engine.index_reader.searcher();
-                let mut health = segment_health(&searcher, &config.index);
-                health["kind"] = "segment_health".into();
-                health["round"] = round.clone();
-                config.record(health);
-                let mut fingerprints = Vec::new();
-                for case in cases().into_iter().filter(|case| case.group == 0) {
-                    for n in 0..config.samples {
-                        engine.release_memory();
-                        let mut sample = stream_sample(engine, case);
-                        sample["round"] = round.clone();
-                        sample["cold"] = true.into();
-                        if n == 0 {
-                            fingerprints.push(serde_json::json!([
-                                sample["total"],
-                                sample["identity_digest"],
-                                sample["text_digest"]
-                            ]));
-                        }
-                        config.record(sample);
-                    }
-                }
-                match &expected {
-                    Some(expected) => assert_eq!(expected, &fingerprints, "round {round}"),
-                    None => expected = Some(fingerprints),
-                }
-            };
-            measure(&engine, "clean".into());
-            engine.open_index_writer().unwrap();
-            for round in 1..=rounds {
-                let chosen: Vec<_> = books
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| (i + round) % step == 0)
-                    .map(|(_, book)| book.clone())
-                    .collect();
-                let started = Instant::now();
-                engine
-                    .delete_documents_by_file_paths(
-                        chosen.iter().map(|book| book.file_path.clone()).collect(),
-                    )
-                    .unwrap();
-                let results = engine
-                    .add_library_books(chosen, &IndexingCancellationToken::new())
-                    .unwrap();
-                assert!(results.iter().all(|result| result.error.is_none()));
-                let added_ms = started.elapsed().as_secs_f64() * 1000.0;
-                engine.commit().unwrap();
-                config.record(serde_json::json!({"kind": "fragment_round", "round": round,
-                    "books": results.len(), "add_ms": added_ms,
-                    "total_ms": started.elapsed().as_secs_f64() * 1000.0}));
-                measure(&engine, round.into());
-            }
-            let started = Instant::now();
-            engine.optimize().unwrap();
-            config.record(serde_json::json!({"kind": "optimize",
-                "total_ms": started.elapsed().as_secs_f64() * 1000.0}));
-            measure(&engine, "optimized".into());
+            let percent = number("OTZARIA_PERF_FRAGMENT_PERCENT", 10).clamp(1, 100);
+            fragment(
+                &mut engine,
+                &books,
+                &config.index,
+                number("OTZARIA_PERF_FRAGMENT_ROUNDS", 3),
+                (100 / percent).max(1),
+                config.samples,
+                &mut |record| config.record(record),
+            );
         }
         mode => panic!("unknown benchmark mode {mode}"),
     }
@@ -832,5 +853,45 @@ fn measure_preparation_modes() {
                 serde_json::json!({"fixture":name,"economy":economy,"run":run,"books":book_count,"docs":book_count*lines,"add_ms":add_ms,"total_ms":total_ms,"spilled_bytes":metrics.spilled_bytes,"peak_buffered_bytes":metrics.peak_buffered_bytes,"search_digest":search["digest"]})
             );
         }
+    }
+}
+
+#[test]
+fn fragment_and_advanced_modes_run_on_a_small_library() {
+    let _guard = crate::external_text_tests::guard();
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("source.db");
+    let books = crate::library_indexing_tests::preparation_budget_fixture(&database, 4, 300);
+    let index = root.path().join("index");
+    std::fs::create_dir(&index).unwrap();
+    configure_line_source(database.to_str().unwrap().into()).unwrap();
+    let mut engine = SearchEngine::new(index.to_str().unwrap());
+    engine.open_index_writer().unwrap();
+    engine
+        .add_library_books(books.clone(), &IndexingCancellationToken::new())
+        .unwrap();
+    engine.commit().unwrap();
+    let mut records = Vec::new();
+    fragment(&mut engine, &books, &index, 2, 2, 1, &mut |r| {
+        records.push(r)
+    });
+    let health: Vec<_> = records
+        .iter()
+        .filter(|r| r["kind"] == "segment_health")
+        .collect();
+    assert_eq!(health.len(), 4);
+    assert_eq!(health[0]["deleted"], 0);
+    assert!(health[1]["deleted"].as_u64().unwrap() > 0);
+    assert_eq!(health[3]["deleted"], 0, "optimize reclaims the deletes");
+    assert!(health.iter().all(|h| h["live"] == 1200));
+    let partial = AdvancedCase {
+        query: "מקור",
+        ..advanced_cases()[4]
+    };
+    let sample = advanced_sample(&engine, partial, true);
+    // 4 books of 300 lines, 4 of them a heading or a short line.
+    assert_eq!(sample["total"], 1184, "{sample}");
+    for case in advanced_cases() {
+        assert!(advanced_sample(&engine, case, false)["total"].is_u64());
     }
 }

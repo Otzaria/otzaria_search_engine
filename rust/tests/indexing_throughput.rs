@@ -470,6 +470,9 @@ fn measure_search_matrix() {
     std::fs::create_dir(&index).unwrap();
     configure_line_source(database.to_str().unwrap().into()).unwrap();
     let mut engine = SearchEngine::new(index.to_str().unwrap());
+    // One writer thread: the same document order in every process and revision, so
+    // equal-score ties break the same way and digests compare.
+    engine.set_economy_indexing(true).unwrap();
     engine.open_index_writer().unwrap();
     engine
         .add_library_books(inputs, &IndexingCancellationToken::new())

@@ -216,7 +216,7 @@ jobs:
           for repeat in 1 2 3; do
             cargo test --manifest-path rust/Cargo.toml --locked --release --test indexing_throughput \
               -- measure_search_matrix --ignored --exact --nocapture --test-threads=1 \
-              | grep '^OTZARIA_SEARCH_SAMPLE ' >> "$RUNNER_TEMP/search-matrix.txt"
+              | grep -o 'OTZARIA_SEARCH_SAMPLE .*' >> "$RUNNER_TEMP/search-matrix.txt"
           done
       - name: Apply the budgets
         run: >

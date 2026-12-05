@@ -847,6 +847,9 @@ fn synthetic() -> &'static (tempfile::TempDir, PathBuf) {
         std::fs::create_dir(&index).unwrap();
         configure_line_source(database.display().to_string()).unwrap();
         let mut engine = SearchEngine::new(index.to_str().unwrap());
+        // One writer thread: the same documents in the same order in every process, so
+        // equal-score ties break the same way across builds.
+        engine.set_economy_indexing(true).unwrap();
         engine.open_index_writer().unwrap();
         let results = engine
             .add_library_books(inputs, &IndexingCancellationToken::new())
