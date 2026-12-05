@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 thread_local! {
     static ALLOCATED: Cell<Option<usize>> = const { Cell::new(None) };
+    static CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 struct CountingAllocator;
@@ -14,6 +15,7 @@ fn record(bytes: usize) {
     let _ = ALLOCATED.try_with(|count| {
         if let Some(total) = count.get() {
             count.set(Some(total.saturating_add(bytes)));
+            let _ = CALLS.try_with(|calls| calls.set(calls.get() + 1));
         }
     });
 }
@@ -51,4 +53,11 @@ pub(crate) fn allocated<T>(run: impl FnOnce() -> T) -> (T, usize) {
     let result = run();
     let bytes = ALLOCATED.with(|count| count.get().unwrap());
     (result, bytes)
+}
+
+/// [`allocated`] with the number of allocations and reallocations as well.
+pub(crate) fn allocations<T>(run: impl FnOnce() -> T) -> (T, usize, usize) {
+    CALLS.with(|calls| calls.set(0));
+    let (result, bytes) = allocated(run);
+    (result, bytes, CALLS.with(Cell::get))
 }
