@@ -188,7 +188,11 @@ fn batches_split_by_estimated_bytes_without_loading_text() {
         .into_iter()
         .map(|(_, address)| address)
         .collect();
-    let estimates = crate::hydration::estimated_bytes(&searcher, text, &addresses, 1);
+    let estimates = crate::hydration::estimated_bytes(&searcher, text, &addresses, 1, false);
+    // The opening line ends open onto the huge one, which cross-line snippets would load.
+    let with_next = crate::hydration::estimated_bytes(&searcher, text, &addresses, 1, true);
+    let extra = with_next.iter().sum::<usize>() - estimates.iter().sum::<usize>();
+    assert!(extra > MIB / 2, "{extra}");
     let mut sorted = estimates.clone();
     sorted.sort_unstable();
     // Three short lines and pages, two of about a MiB.

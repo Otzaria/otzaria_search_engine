@@ -40,30 +40,49 @@ pub(crate) fn with_batch_bytes<T>(bytes: usize, run: impl FnOnce() -> T) -> T {
 }
 
 /// Each hit's display bytes, estimated from `field`'s token count (its fieldnorm) without
-/// loading the text; `copies` renderings of it are derived. 0 where a segment keeps no norms.
+/// loading the text; `copies` renderings of it are derived. With `next_lines`, a hit whose
+/// phrase may continue (`lineLast`) also counts the document after it, the likely next line
+/// cross-line snippets load. 0 where a segment keeps no norms.
 pub(crate) fn estimated_bytes(
     searcher: &Searcher,
     field: Field,
     addresses: &[DocAddress],
     copies: usize,
+    next_lines: bool,
 ) -> Vec<usize> {
-    let mut norms = Vec::new();
+    let mut segments = Vec::new();
     addresses
         .iter()
         .map(|address| {
             let ordinal = address.segment_ord as usize;
-            if norms.len() <= ordinal {
-                norms.resize_with(ordinal + 1, || None);
+            if segments.len() <= ordinal {
+                segments.resize_with(ordinal + 1, || None);
             }
-            let reader = norms[ordinal].get_or_insert_with(|| {
-                searcher
-                    .segment_reader(address.segment_ord)
-                    .get_fieldnorms_reader(field)
-                    .ok()
+            let (norms, last) = segments[ordinal].get_or_insert_with(|| {
+                let reader = searcher.segment_reader(address.segment_ord);
+                let last = next_lines
+                    .then(|| {
+                        reader
+                            .fast_fields()
+                            .u64(crate::cross_line::LINE_LAST_FIELD)
+                            .ok()
+                    })
+                    .flatten();
+                (reader.get_fieldnorms_reader(field).ok(), last)
             });
-            reader.as_ref().map_or(0, |reader| {
-                (reader.fieldnorm(address.doc_id) as usize).saturating_mul(BYTES_PER_TOKEN * copies)
-            })
+            let Some(norms) = norms.as_ref() else {
+                return 0;
+            };
+            let tokens = |doc| norms.fieldnorm(doc) as usize * BYTES_PER_TOKEN;
+            let next = last
+                .as_ref()
+                .filter(|last| last.first(address.doc_id).is_some_and(|v| v > 0))
+                .and_then(|_| address.doc_id.checked_add(1))
+                .filter(|&doc| doc < searcher.segment_reader(address.segment_ord).max_doc())
+                .map_or(0, tokens);
+            tokens(address.doc_id)
+                .saturating_mul(copies)
+                .saturating_add(next)
         })
         .collect()
 }

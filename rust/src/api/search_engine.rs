@@ -21106,6 +21106,7 @@ impl SearchEngine {
             } else {
                 2
             },
+            phrase.is_some_and(|pf| pf.cross_line) && rendering != HitRendering::Vocalized,
         );
         let mut loader = DocumentLoader::new(searcher);
         let mut results = Vec::with_capacity(addresses.len());
@@ -21414,6 +21415,8 @@ impl SearchEngine {
         let mut loader = DocumentLoader::new(searcher);
         let mut slots = Vec::new();
         let mut columns = HashMap::new();
+        let stored_fields = StoredTextFields::of(schema)?;
+        let mut next_stored = Vec::new();
         for (slot, ((address, document), text)) in documents.iter().zip(texts).enumerate() {
             if text.status != TextStatus::Ok {
                 continue;
@@ -21496,15 +21499,23 @@ impl SearchEngine {
                 .first(next.doc_id)
                 .is_some_and(|v| v > 0);
             if starts_open {
-                next_documents.push((next, loader.load(next)?));
+                // Held once, like the hit lines: the stored text moves into its hit text.
+                let (document, text) = stored_fields.take(loader.load(next)?);
+                next_documents.push((next, document));
+                next_stored.push(text);
                 slots.push(slot);
             }
         }
         if next_documents.is_empty() {
             return Ok(out);
         }
-        let next_texts =
-            Self::resolve_hit_texts(schema, searcher, &next_documents, HitRendering::Plain)?;
+        let next_texts = Self::resolve_hit_texts_into(
+            schema,
+            searcher,
+            &next_documents,
+            HitRendering::Plain,
+            next_stored,
+        )?;
         for ((slot, text), (_, document)) in slots.into_iter().zip(next_texts).zip(next_documents) {
             if text.status == TextStatus::Ok {
                 out[slot] = Some(NextLine {
