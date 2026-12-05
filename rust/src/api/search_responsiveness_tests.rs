@@ -357,7 +357,7 @@ fn grouped_stream_hydrates_requested_batches_and_caches_all_groups_for_paginatio
             .skip(1)
             .map(|event| event.results.len())
             .collect::<Vec<_>>(),
-        vec![17]
+        vec![10, 7]
     );
     let streamed: Vec<_> = events.into_iter().flat_map(|event| event.results).collect();
     assert!(streamed
@@ -1144,4 +1144,80 @@ fn optimize_and_commit_drop_only_the_cached_searches_of_replaced_snapshots() {
     assert_eq!(engine.page_cache.len(), 0);
     assert_eq!(engine.grouped_cache.0.lock().unwrap().len(), 0);
     assert_eq!(exact(&engine, 0, None, None).unwrap().len(), 10);
+}
+
+#[test]
+fn a_cold_stream_prepares_highlights_beside_the_index_pass_in_the_request_scope() {
+    let (engine, _dir) = fixture();
+    let field = engine.schema.get_field("text").unwrap();
+    let run = |id: u32, cancel: bool| {
+        let request = engine.lexical_cancellations.begin(Some(id));
+        let caller = std::thread::current().id();
+        let mut prepared_on = None;
+        let mut events = Vec::new();
+        let result = request.scope(|| {
+            engine.run_search_stream_with_counts(
+                shalom(&engine),
+                |_| {
+                    prepared_on = Some(std::thread::current().id());
+                    if cancel {
+                        engine.cancel_lexical_search(id);
+                        // The worker sees the request's cancellation.
+                        assert!(crate::lexical_cancellation::check_current().is_err());
+                    }
+                    Ok(HighlightPlan::none())
+                },
+                field,
+                20,
+                0,
+                &ResultsOrder::Catalogue,
+                &HighlightConfig::default(),
+                50,
+                false,
+                None,
+                &request,
+                &mut |update| {
+                    events.push(update);
+                    true
+                },
+            )
+        });
+        (result, prepared_on.unwrap() != caller, events)
+    };
+    let (cold, beside, cold_events) = run(1, false);
+    cold.unwrap();
+    assert!(beside);
+    let (warm, beside, warm_events) = run(2, false);
+    warm.unwrap();
+    assert!(!beside, "a cached page has no index pass to overlap");
+    let shape = |events: &[SearchStreamUpdate]| {
+        events
+            .iter()
+            .map(|e| {
+                (
+                    e.total_count,
+                    e.book_counts.clone(),
+                    e.results
+                        .iter()
+                        .map(|r| (r.id, r.text.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&cold_events), shape(&warm_events));
+    assert_eq!(cold_events[0].total_count, Some(34));
+    assert!(cold_events[0].results.is_empty());
+    assert_eq!(
+        cold_events
+            .iter()
+            .map(|e| e.results.len())
+            .collect::<Vec<_>>(),
+        [0, 10, 10]
+    );
+
+    engine.page_cache.clear();
+    let (cancelled, _, events) = run(3, true);
+    assert!(LexicalSearchCancelled::is(&cancelled.unwrap_err()));
+    assert!(events.iter().all(|e| e.results.is_empty()));
 }

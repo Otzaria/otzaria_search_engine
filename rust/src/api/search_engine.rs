@@ -19013,7 +19013,7 @@ impl SearchEngine {
         emit: &mut dyn FnMut(SearchStreamUpdate) -> bool,
     ) -> Result<()>
     where
-        F: FnOnce(&Searcher) -> Result<HighlightPlan>,
+        F: FnOnce(&Searcher) -> Result<HighlightPlan> + Send,
     {
         let mut sink = CallbackSink(emit);
         let searcher = self.index_reader.searcher();
@@ -19124,71 +19124,117 @@ impl SearchEngine {
             return Ok(());
         }
 
-        let RankedPage {
-            addresses,
-            total: total_count,
-            book_counts,
-        } = self.ranked_page(
-            &searcher,
-            &*query,
+        enum Highlights<F, T> {
+            Later(F),
+            Preparing(T),
+        }
+        let (searcher, query) = (&searcher, &*query);
+        let lookup = self.cached_page(
+            searcher,
+            query,
             limit,
             offset,
             order,
             PageCounts::TotalAndBooks,
         )?;
-
-        // Counts first — the page addresses may be empty (offset past the
-        // end) while the totals are still meaningful.
-        request.check()?;
-        if sink
-            .add(SearchStreamUpdate {
-                total_count: Some(total_count),
+        std::thread::scope(|scope| {
+            let (page, highlights) = match lookup {
+                Ok(page) => (page, Highlights::Later(make_highlight)),
+                // Prepares the highlights while the index pass runs; the counts still go first.
+                Err(miss) => {
+                    let preparing = scope.spawn(move || {
+                        let _scope = request.enter();
+                        Self::prepare_highlights(searcher, query, make_highlight, text_field, hl)
+                    });
+                    let page = self.collect_page(searcher, query, miss)?;
+                    (page, Highlights::Preparing(preparing))
+                }
+            };
+            let RankedPage {
+                addresses,
+                total: total_count,
                 book_counts,
-                results: Vec::new(),
-                truncated,
-                group_count: None,
-            })
-            .is_err()
-        {
-            return Ok(());
-        }
-        if addresses.is_empty() {
-            return Ok(());
-        }
+            } = page;
 
-        crate::lexical_cancellation::check_current()?;
-        let plan = Self::resolve_highlight(&searcher, make_highlight);
-        let hl_q: &dyn Query = plan.query.as_deref().unwrap_or(query.as_ref());
-        let phrase = plan.phrase.as_ref();
-        // One generator for the whole stream: creating it resolves term
-        // doc-frequencies, which is too expensive to repeat per chunk.
-        let snippet_generator = Self::make_snippet_generator(&searcher, hl_q, text_field, hl)?;
-        for chunk in result_chunks(&addresses, chunk_size) {
-            let results = Self::build_results_with_generator(
-                &self.schema,
-                &searcher,
-                &snippet_generator,
-                text_field,
-                chunk.to_vec(),
-                hl,
-                phrase,
-            )?;
-            // If the Dart side cancelled the stream, stop early.
+            // Counts first — the page addresses may be empty (offset past the
+            // end) while the totals are still meaningful.
             request.check()?;
             if sink
                 .add(SearchStreamUpdate {
-                    total_count: None,
-                    book_counts: None,
-                    results,
-                    truncated: false,
+                    total_count: Some(total_count),
+                    book_counts,
+                    results: Vec::new(),
+                    truncated,
                     group_count: None,
                 })
                 .is_err()
             {
-                break;
+                return Ok(());
             }
-        }
-        Ok(())
+            if addresses.is_empty() {
+                return Ok(());
+            }
+
+            // One generator for the whole stream: creating it resolves term
+            // doc-frequencies, which is too expensive to repeat per chunk.
+            let (plan, snippet_generator) = match highlights {
+                Highlights::Later(make_highlight) => {
+                    Self::prepare_highlights(searcher, query, make_highlight, text_field, hl)?
+                }
+                Highlights::Preparing(preparing) => {
+                    request.check()?;
+                    preparing
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?
+                }
+            };
+            let phrase = plan.phrase.as_ref();
+            for chunk in result_chunks(&addresses, chunk_size) {
+                let results = Self::build_results_with_generator(
+                    &self.schema,
+                    searcher,
+                    &snippet_generator,
+                    text_field,
+                    chunk.to_vec(),
+                    hl,
+                    phrase,
+                )?;
+                // If the Dart side cancelled the stream, stop early.
+                request.check()?;
+                if sink
+                    .add(SearchStreamUpdate {
+                        total_count: None,
+                        book_counts: None,
+                        results,
+                        truncated: false,
+                        group_count: None,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The highlight plan of a stream and its snippet generator.
+    #[cfg(any(feature = "flutter-bridge", test))]
+    fn prepare_highlights<F>(
+        searcher: &Searcher,
+        query: &dyn Query,
+        make_highlight: F,
+        text_field: Field,
+        hl: &HighlightConfig,
+    ) -> Result<(HighlightPlan, SnippetGenerator)>
+    where
+        F: FnOnce(&Searcher) -> Result<HighlightPlan>,
+    {
+        crate::lexical_cancellation::check_current()?;
+        let plan = Self::resolve_highlight(searcher, make_highlight);
+        let hl_q: &dyn Query = plan.query.as_deref().unwrap_or(query);
+        let generator = Self::make_snippet_generator(searcher, hl_q, text_field, hl)?;
+        Ok((plan, generator))
     }
 
     /// Invokes a highlight-query builder against the search's `searcher`,
@@ -23028,9 +23074,13 @@ impl<T> CallbackSink<'_, T> {
     }
 }
 
+/// Hits in a stream's first chunk: about a screenful, hydrated before the rest.
+#[cfg(any(feature = "flutter-bridge", test))]
+const FIRST_CHUNK: usize = 10;
+
 #[cfg(any(feature = "flutter-bridge", test))]
 fn result_chunks<T>(items: &[T], chunk_size: usize) -> impl Iterator<Item = &[T]> {
-    let first_size = chunk_size.max(1);
+    let first_size = chunk_size.clamp(1, FIRST_CHUNK);
     #[cfg(test)]
     let first_size = std::env::var("OTZARIA_PERF_FIRST_CHUNK")
         .ok()
