@@ -1813,3 +1813,124 @@ fn memory_falling_mid_batch_streams_later_books_with_the_same_results() {
     assert_eq!(documents, expected_documents);
     assert!(pressured >= 3, "{pressured} books streamed under pressure");
 }
+
+/// A library of `books` books of `lines` short rows each.
+fn small_books_fixture(path: &Path, books: usize, lines: usize) -> Vec<LibraryBookInput> {
+    let mut connection = rusqlite::Connection::open(path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE line(id INTEGER PRIMARY KEY,bookId INTEGER,lineIndex INTEGER,content TEXT);
+             CREATE INDEX idx_line_book_index ON line(bookId,lineIndex);",
+        )
+        .unwrap();
+    let transaction = connection.transaction().unwrap();
+    {
+        let mut insert = transaction
+            .prepare("INSERT INTO line VALUES(?1,?2,?3,?4)")
+            .unwrap();
+        for book in 0..books {
+            for ordinal in 0..lines {
+                insert
+                    .execute(rusqlite::params![
+                        book * lines + ordinal + 1,
+                        book + 1,
+                        ordinal,
+                        format!("שורה {ordinal} של ספר {book} בראשית ברא")
+                    ])
+                    .unwrap();
+            }
+        }
+    }
+    transaction.commit().unwrap();
+    (0..books)
+        .map(|book| LibraryBookInput {
+            db_title: None,
+            ..library_input((book + 1) as i64, "קטן")
+        })
+        .collect()
+}
+
+/// `(opens, reuses, docs, micros)` of indexing `inputs` in one batch.
+fn index_counting_connections(
+    engine: &mut SearchEngine,
+    inputs: Vec<LibraryBookInput>,
+    retain: bool,
+) -> (u64, u64, u64, u128) {
+    use std::sync::atomic::Ordering;
+    crate::library_indexing::RETAIN_CONNECTIONS.store(retain, Ordering::Relaxed);
+    let before = crate::indexing_diagnostics::snapshot();
+    let started = std::time::Instant::now();
+    let results = engine
+        .add_library_books(inputs, &IndexingCancellationToken::new())
+        .unwrap();
+    let micros = started.elapsed().as_micros();
+    crate::library_indexing::RETAIN_CONNECTIONS.store(true, Ordering::Relaxed);
+    let after = crate::indexing_diagnostics::snapshot();
+    assert!(results
+        .iter()
+        .all(|r| r.status == LibraryBookStatus::Indexed));
+    engine.commit().unwrap();
+    (
+        after.source_opens - before.source_opens,
+        after.source_reuses - before.source_reuses,
+        results.iter().map(|r| u64::from(r.docs)).sum(),
+        micros,
+    )
+}
+
+#[test]
+fn small_books_of_a_batch_reuse_a_bounded_set_of_connections_closed_with_it() {
+    let _guard = crate::external_text_tests::guard();
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = dir.path().join("small.db");
+    let inputs = small_books_fixture(&db, 200, 3);
+    configure_line_source(db.display().to_string()).unwrap();
+    let mut engine = new_engine(&dir.path().join("index"));
+    engine.open_index_writer().unwrap();
+    let workers = engine.admit_indexing_preparation().unwrap().book_workers as u64;
+    let (opens, reuses, docs, _) = index_counting_connections(&mut engine, inputs.clone(), true);
+    assert_eq!(docs, 600);
+    assert!(opens <= workers, "{opens} opens for {workers} workers");
+    assert_eq!(opens + reuses, 200);
+    let library = crate::line_source::Source::Library;
+    assert_eq!(crate::line_source::scan_pool_len_for_tests(library), 0);
+    // Without pooling every book opens its own connection: the counter is real.
+    let mut engine = new_engine(&dir.path().join("unpooled"));
+    engine.open_index_writer().unwrap();
+    let (opens, reuses, ..) = index_counting_connections(&mut engine, inputs, false);
+    assert_eq!((opens, reuses), (200, 0));
+}
+
+/// Opt-in: connection setup for thousands of small books against the same volume in
+/// large books, with and without pooling.
+#[test]
+#[ignore = "measurement; OTZARIA_MEASURE_SMALL_BOOKS sizes it"]
+fn measure_connection_reuse_for_small_and_large_books() {
+    let _guard = crate::external_text_tests::guard();
+    let small: usize = std::env::var("OTZARIA_MEASURE_SMALL_BOOKS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(4_000);
+    let dir = tempfile::TempDir::new().unwrap();
+    for (name, books, lines) in [("small", small, 5), ("large", small / 400, 2_000)] {
+        let db = dir.path().join(format!("{name}.db"));
+        let inputs = small_books_fixture(&db, books, lines);
+        configure_line_source(db.display().to_string()).unwrap();
+        for retain in [false, true] {
+            crate::indexing_diagnostics::reset();
+            let mut engine = new_engine(&dir.path().join(format!("{name}-{retain}")));
+            engine.open_index_writer().unwrap();
+            let (opens, reuses, docs, micros) =
+                index_counting_connections(&mut engine, inputs.clone(), retain);
+            let metrics = crate::indexing_diagnostics::snapshot();
+            println!(
+                "OTZARIA_CONNECTIONS books={books} lines={lines} pooled={retain} opens={opens} \
+                 reuses={reuses} open_micros={} source_read_micros={} docs={docs} \
+                 docs_per_sec={:.0} batch_micros={micros}",
+                metrics.source_open_micros,
+                metrics.source_read_micros,
+                docs as f64 * 1e6 / micros as f64,
+            );
+        }
+    }
+}

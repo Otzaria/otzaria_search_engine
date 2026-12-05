@@ -14,6 +14,9 @@ static ACTIVE_PREPARATIONS: AtomicU64 = AtomicU64::new(0);
 static PEAK_PREPARATIONS: AtomicU64 = AtomicU64::new(0);
 static RESERVED: AtomicU64 = AtomicU64::new(0);
 static PEAK_RESERVED: AtomicU64 = AtomicU64::new(0);
+static SOURCE_OPENS: AtomicU64 = AtomicU64::new(0);
+static SOURCE_OPEN: AtomicU64 = AtomicU64::new(0);
+static SOURCE_REUSES: AtomicU64 = AtomicU64::new(0);
 static STREAMED_BOOKS: AtomicU64 = AtomicU64::new(0);
 static PRESSURE_BOOKS: AtomicU64 = AtomicU64::new(0);
 static PREPARATION_ROOM: AtomicU64 = AtomicU64::new(0);
@@ -43,6 +46,11 @@ pub struct IndexingDiagnostics {
     /// bound, not the bytes actually allocated.
     pub reserved_bytes: u64,
     pub peak_reserved_bytes: u64,
+    /// Scan connections opened for whole-book reads, and the time their setup took.
+    pub source_opens: u64,
+    pub source_open_micros: u64,
+    /// Scan connections reused from a batch's pool instead of opened.
+    pub source_reuses: u64,
     /// Books that fit the whole-book path but streamed because their copies did not fit.
     pub streamed_books: u64,
     /// Books admitted with the streaming policy because available memory fell mid-batch.
@@ -64,6 +72,9 @@ pub fn snapshot() -> IndexingDiagnostics {
         peak_active_preparations: PEAK_PREPARATIONS.load(Ordering::Relaxed),
         reserved_bytes: RESERVED.load(Ordering::Relaxed),
         peak_reserved_bytes: PEAK_RESERVED.load(Ordering::Relaxed),
+        source_opens: SOURCE_OPENS.load(Ordering::Relaxed),
+        source_open_micros: SOURCE_OPEN.load(Ordering::Relaxed),
+        source_reuses: SOURCE_REUSES.load(Ordering::Relaxed),
         streamed_books: STREAMED_BOOKS.load(Ordering::Relaxed),
         pressure_books: PRESSURE_BOOKS.load(Ordering::Relaxed),
         preparation_room_bytes: PREPARATION_ROOM.load(Ordering::Relaxed),
@@ -78,6 +89,9 @@ pub fn reset() {
         &LOCK_HOLD,
         &SOURCE_READ,
         &PREPARE,
+        &SOURCE_OPENS,
+        &SOURCE_OPEN,
+        &SOURCE_REUSES,
         &STREAMED_BOOKS,
         &PRESSURE_BOOKS,
     ] {
@@ -157,6 +171,13 @@ pub(crate) fn source_read(duration: Duration) {
 }
 pub(crate) fn prepare(duration: Duration) {
     PREPARE.fetch_add(duration.as_micros() as u64, Ordering::Relaxed);
+}
+pub(crate) fn source_open(duration: Duration) {
+    SOURCE_OPENS.fetch_add(1, Ordering::Relaxed);
+    SOURCE_OPEN.fetch_add(duration.as_micros() as u64, Ordering::Relaxed);
+}
+pub(crate) fn source_reuse() {
+    SOURCE_REUSES.fetch_add(1, Ordering::Relaxed);
 }
 pub(crate) fn streamed_book() {
     STREAMED_BOOKS.fetch_add(1, Ordering::Relaxed);

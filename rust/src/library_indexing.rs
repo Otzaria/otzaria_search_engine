@@ -20,7 +20,7 @@ use crate::line_source::{self, Source, SourceUnavailable};
 use crate::memory_budget::SystemMemory;
 use anyhow::Result;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -35,6 +35,10 @@ pub(crate) static PANIC_ON_BOOK: std::sync::atomic::AtomicI64 =
 #[cfg(test)]
 pub(crate) static PANIC_AFTER_READ: std::sync::atomic::AtomicI64 =
     std::sync::atomic::AtomicI64::new(i64::MIN);
+
+/// Off: every book of a batch opens its own scan connection, as before pooling.
+#[cfg(test)]
+pub(crate) static RETAIN_CONNECTIONS: AtomicBool = AtomicBool::new(true);
 
 type MemorySampler = Arc<dyn Fn() -> Option<SystemMemory> + Send + Sync>;
 
@@ -460,6 +464,14 @@ impl Drop for Budget {
     }
 }
 
+fn retain_connections() -> bool {
+    #[cfg(test)]
+    let retain = RETAIN_CONNECTIONS.load(Ordering::Relaxed);
+    #[cfg(not(test))]
+    let retain = true;
+    retain
+}
+
 fn memory_sampler() -> (MemorySampler, Duration) {
     #[cfg(test)]
     if let Some(sampler) = MEMORY_SAMPLER.with(|sampler| sampler.borrow().clone()) {
@@ -497,6 +509,15 @@ pub(crate) fn add_library_books(
     let next_book = AtomicUsize::new(0);
     let (sample, resample_every) = memory_sampler();
     let budget = Budget::new(policy, sample, resample_every);
+    // Small books reuse their sources' connections; the guards close them with the batch.
+    let _retained: Vec<_> = books
+        .iter()
+        .filter_map(|book| line_source_of(book.source, book.attached_slug.as_deref()).ok())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|_| retain_connections())
+        .map(|source| line_source::retain_scan_connections(source, policy.book_workers))
+        .collect();
     let mut results: Vec<Option<LibraryBookResult>> = vec![None; books.len()];
     let (tx, rx) = mpsc::sync_channel::<(usize, Outcome, Charge)>(policy.book_workers);
     let mut docs_total = 0u64;
