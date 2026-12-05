@@ -376,7 +376,8 @@ fn preparation_is_byte_identical_to_the_recorded_golden() {
 fn recipe_4_preparation_is_byte_identical_to_the_recorded_golden() {
     let actual = engine_digests(Some(crate::semantic_keys::next_production_chunking()));
     // Known gap kept as it is: the fast path reads the book's notes even where streaming does
-    // not (`SearchEngine::semantic_notes`), so their LibraryDb keys differ.
+    // not (`SearchEngine::semantic_notes`), so their LibraryDb keys differ. Memory pressure can
+    // move a book from fast to streaming, so close this before production runs recipe 4.
     assert_digests(
         &actual,
         &[
