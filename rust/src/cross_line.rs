@@ -54,7 +54,8 @@ use crate::term_automaton::{self, TermDfa};
 /// layout-marker ranges; see `pdf_layout`. These use the existing u64 schema.
 pub(crate) const LINE_FIRST_FIELD: &str = "lineFirst";
 /// Position of a line's last content word, plus one; absent (or 0) when no
-/// phrase may continue from the line onto the next.
+/// phrase may continue from the line onto the next. Only the first value is
+/// the anchor; `note_positions` appends tagged note-domain starts after it.
 pub(crate) const LINE_LAST_FIELD: &str = "lineLast";
 /// `<term` for the terms of a line's first content word, `>term` for its last.
 pub(crate) const LINE_EDGE_FIELD: &str = "lineEdge";
@@ -1255,9 +1256,29 @@ impl CrossLineQuery {
             let slack = if words.is_empty() {
                 Some(0)
             } else {
+                // Cross-line phrases join body text only. A large allowance must
+                // never reach the notes placed after that body's positions.
+                let note_start = if allowance >= crate::note_positions::NOTE_GAP
+                    || part
+                        .gaps
+                        .iter()
+                        .any(|&gap| gap >= crate::note_positions::NOTE_GAP)
+                {
+                    crate::note_positions::read_boundaries(
+                        segment.last.values_for_doc(doc),
+                        false,
+                        &mut scratch.note_boundaries,
+                    );
+                    scratch.note_boundaries.first().copied()
+                } else {
+                    None
+                };
                 let mut present = true;
                 for (word, positions) in words.iter_mut().zip(scratch.positions.iter_mut()) {
                     word.positions_in(doc, positions);
+                    if let Some(start) = note_start {
+                        positions.truncate(positions.partition_point(|&position| position < start));
+                    }
                     if positions.is_empty() {
                         present = false;
                         break;
@@ -1450,6 +1471,7 @@ struct PartMatch {
 #[derive(Default)]
 struct Scratch {
     positions: Vec<Vec<u32>>,
+    note_boundaries: Vec<u32>,
     sweep: ChainSweep,
     layout: LayoutMap,
     layout_sweep: LayoutSweep,

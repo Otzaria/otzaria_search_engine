@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod allocation_counter;
 pub mod api;
 // Source emphasis, with the original token positions retained for scoped searches.
 mod bold_text;
@@ -23,6 +25,7 @@ mod pdf_layout;
 #[cfg(test)]
 mod pdf_page_tests;
 // Display metadata only: note boundaries never enter a token, hash or semantic chunk.
+mod note_positions;
 mod note_spans;
 mod quote_expansion;
 #[cfg(test)]

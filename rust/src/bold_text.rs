@@ -136,6 +136,24 @@ pub(crate) struct Prepared {
     spans: String,
 }
 
+impl Prepared {
+    /// Gives the bold words the positions their line's text has around its notes.
+    pub(crate) fn reposition(&mut self, notes: &crate::note_positions::Prepared) {
+        if notes.plain_tokens().is_none() && notes.vocalized_tokens().is_none() {
+            return;
+        }
+        // Use the same split tokens as the full field: a note glued to a body
+        // word may have been one token when the bold text was analyzed whole.
+        let spans = BoldSpans::decode(Some(&self.spans));
+        if let Some(plain) = notes.plain_tokens() {
+            self.plain = spans.positioned_tokens(plain, false);
+        }
+        if let Some(vocalized) = notes.vocalized_tokens() {
+            self.vocalized = spans.positioned_tokens(vocalized, true);
+        }
+    }
+}
+
 impl Indexer {
     pub(crate) fn new(
         schema: &Schema,
@@ -330,6 +348,24 @@ impl BoldSpans {
             byte = range.end;
         }
         allowed
+    }
+
+    fn positioned_tokens(
+        &self,
+        positioned: &PreTokenizedString,
+        vocalized: bool,
+    ) -> Option<PreTokenizedString> {
+        let ranges = self.ranges(&positioned.text, vocalized);
+        let tokens: Vec<_> = positioned
+            .tokens
+            .iter()
+            .filter(|token| contains(ranges, token.offset_from, token.offset_to))
+            .cloned()
+            .collect();
+        (!tokens.is_empty()).then(|| PreTokenizedString {
+            text: positioned.text.clone(),
+            tokens,
+        })
     }
 
     pub(crate) fn tokenize(
