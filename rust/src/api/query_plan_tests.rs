@@ -260,3 +260,575 @@ fn section_pre_pass_scans_the_rarest_word_first() {
     // Never more than the rare word's sections, held twice while filtering by them.
     assert!(peak <= 2 * rare_sections, "{peak} > 2 × {rare_sections}");
 }
+
+/// Every parameter of the advanced API, owned, so a test can change one at a time.
+#[derive(Clone)]
+struct Advanced {
+    query: String,
+    negative_query: String,
+    facets: Vec<String>,
+    distance: u32,
+    negative_distance: u32,
+    custom_spacing: HashMap<String, String>,
+    negative_custom_spacing: HashMap<String, String>,
+    alternative_words: HashMap<u32, Vec<String>>,
+    negative_alternative_words: HashMap<u32, Vec<String>>,
+    search_options: HashMap<String, HashMap<String, bool>>,
+    negative_search_options: HashMap<String, HashMap<String, bool>>,
+    match_nikud: bool,
+    match_taamim: bool,
+    scope: u8,
+    negative_scope: u8,
+    word_match_mode: Option<u8>,
+    word_match_count: Option<u32>,
+    any_order: Option<bool>,
+    bold_only: Option<bool>,
+    line_ranges: Option<Vec<(String, u32, u32)>>,
+}
+
+fn scope(tag: u8) -> SearchScope {
+    match tag {
+        0 => SearchScope::WordDistance,
+        1 => SearchScope::SameParagraph,
+        _ => SearchScope::SameSection,
+    }
+}
+
+fn mode(tag: Option<u8>) -> Option<WordMatchMode> {
+    tag.map(|tag| match tag {
+        0 => WordMatchMode::All,
+        1 => WordMatchMode::MostWords,
+        2 => WordMatchMode::AtLeast,
+        _ => WordMatchMode::AnyWord,
+    })
+}
+
+impl Advanced {
+    fn section() -> Self {
+        Self {
+            query: format!("{RARE} {} {}", COMMON[0], COMMON[1]),
+            negative_query: String::new(),
+            facets: Vec::new(),
+            distance: 0,
+            negative_distance: 0,
+            custom_spacing: HashMap::new(),
+            negative_custom_spacing: HashMap::new(),
+            alternative_words: HashMap::new(),
+            negative_alternative_words: HashMap::new(),
+            search_options: HashMap::new(),
+            negative_search_options: HashMap::new(),
+            match_nikud: false,
+            match_taamim: false,
+            scope: 2,
+            negative_scope: 2,
+            word_match_mode: Some(2),
+            word_match_count: Some(2),
+            any_order: None,
+            bold_only: None,
+            line_ranges: None,
+        }
+    }
+
+    fn ranges(&self) -> Option<Vec<BookLineRange>> {
+        self.line_ranges.as_ref().map(|ranges| {
+            ranges
+                .iter()
+                .map(|(path, start, end)| BookLineRange {
+                    file_path: path.clone(),
+                    start: *start,
+                    end: Some(*end),
+                })
+                .collect()
+        })
+    }
+
+    fn page(&self, engine: &SearchEngine, offset: u32, order: ResultsOrder) -> SearchPageResult {
+        let p = self.clone();
+        engine
+            .search_and_count_advanced(
+                p.query,
+                p.negative_query,
+                p.facets,
+                5,
+                offset,
+                p.distance,
+                p.negative_distance,
+                p.custom_spacing,
+                p.negative_custom_spacing,
+                p.alternative_words,
+                p.negative_alternative_words,
+                p.search_options,
+                p.negative_search_options,
+                order,
+                p.match_nikud,
+                p.match_taamim,
+                scope(p.scope),
+                scope(p.negative_scope),
+                None,
+                mode(p.word_match_mode),
+                p.word_match_count,
+                p.any_order,
+                None,
+                p.bold_only,
+                self.ranges(),
+            )
+            .unwrap()
+    }
+
+    fn count(&self, engine: &SearchEngine, cancel: Option<u32>) -> Result<CountResult> {
+        let p = self.clone();
+        engine.count_advanced_with_status(
+            p.query,
+            p.negative_query,
+            p.facets,
+            p.distance,
+            p.negative_distance,
+            p.custom_spacing,
+            p.negative_custom_spacing,
+            p.alternative_words,
+            p.negative_alternative_words,
+            p.search_options,
+            p.negative_search_options,
+            p.match_nikud,
+            p.match_taamim,
+            scope(p.scope),
+            scope(p.negative_scope),
+            mode(p.word_match_mode),
+            p.word_match_count,
+            p.any_order,
+            cancel,
+            p.bold_only,
+            self.ranges(),
+        )
+    }
+
+    fn by_book(&self, engine: &SearchEngine, cancel: Option<u32>) -> Result<BookCountResult> {
+        let p = self.clone();
+        engine.count_by_book_advanced_with_status(
+            p.query,
+            p.negative_query,
+            p.facets,
+            p.distance,
+            p.negative_distance,
+            p.custom_spacing,
+            p.negative_custom_spacing,
+            p.alternative_words,
+            p.negative_alternative_words,
+            p.search_options,
+            p.negative_search_options,
+            p.match_nikud,
+            p.match_taamim,
+            scope(p.scope),
+            scope(p.negative_scope),
+            mode(p.word_match_mode),
+            p.word_match_count,
+            p.any_order,
+            cancel,
+            p.bold_only,
+            self.ranges(),
+        )
+    }
+
+    fn facet_counts(&self, engine: &SearchEngine) -> FacetCountsResult {
+        let p = self.clone();
+        engine
+            .get_facet_counts_advanced_with_status(
+                p.query,
+                p.negative_query,
+                p.facets,
+                "/".into(),
+                p.distance,
+                p.negative_distance,
+                p.custom_spacing,
+                p.negative_custom_spacing,
+                p.alternative_words,
+                p.negative_alternative_words,
+                p.search_options,
+                p.negative_search_options,
+                p.match_nikud,
+                p.match_taamim,
+                scope(p.scope),
+                scope(p.negative_scope),
+                mode(p.word_match_mode),
+                p.word_match_count,
+                p.any_order,
+                p.bold_only,
+                self.ranges(),
+            )
+            .unwrap()
+    }
+}
+
+/// Plans built, phrase censuses and section scans on this thread since the last call.
+fn work() -> (usize, usize, usize) {
+    let (builds, census) = query_plan::stats::take();
+    (builds, census, crate::section_scope::stats::take().0)
+}
+
+#[test]
+fn the_next_page_and_every_count_reuse_one_plan() {
+    let (engine, _dir, _books) = section_library();
+    let request = Advanced::section();
+    work();
+    let first = request.page(&engine, 0, ResultsOrder::Catalogue);
+    assert_eq!(work(), (1, 0, 3), "one plan, one scan per word");
+    let second = request.page(&engine, 5, ResultsOrder::Catalogue);
+    let count = request.count(&engine, None).unwrap();
+    let by_book = request.by_book(&engine, None).unwrap();
+    let facets = request.facet_counts(&engine);
+    assert_eq!(work(), (0, 0, 0), "page 2 and the counts never rebuild");
+    assert_eq!(count.count, first.total_count);
+    assert_eq!(by_book.counts.values().sum::<u32>(), first.total_count);
+    assert!(!facets.counts.is_empty());
+
+    // The same answers as a plan built from scratch.
+    engine.release_memory();
+    assert_eq!(engine.plan_cache.len(), 0);
+    let fresh = request.page(&engine, 5, ResultsOrder::Catalogue);
+    assert_eq!(work().0, 1);
+    let ids = |page: &SearchPageResult| page.results.iter().map(|r| r.id).collect::<Vec<_>>();
+    assert_eq!(ids(&fresh), ids(&second));
+    assert_eq!(fresh.total_count, second.total_count);
+    assert_eq!(request.count(&engine, None).unwrap().count, count.count);
+    assert_eq!(
+        request.by_book(&engine, None).unwrap().counts,
+        by_book.counts
+    );
+    assert_eq!(
+        request.facet_counts(&engine).counts.len(),
+        facets.counts.len()
+    );
+
+    // A relevance order scores in tiers: a plan of its own, reused in turn.
+    work();
+    request.page(&engine, 0, ResultsOrder::Relevance);
+    request.page(&engine, 5, ResultsOrder::Relevance);
+    assert_eq!(work().0, 1);
+}
+
+#[test]
+fn a_phrase_census_runs_once_per_plan() {
+    let (engine, _dir, _books) = section_library();
+    let mut request = Advanced::section();
+    request.query = format!("{FILLER} {}", COMMON[0]);
+    request.scope = 0;
+    request.word_match_mode = None;
+    request.word_match_count = None;
+    work();
+    let first = request.page(&engine, 0, ResultsOrder::Catalogue);
+    let (builds, census, _) = work();
+    assert_eq!(builds, 1);
+    assert!(census >= 1);
+    assert!(first.total_count > 5);
+    request.page(&engine, 5, ResultsOrder::Catalogue);
+    request.count(&engine, None).unwrap();
+    request.by_book(&engine, None).unwrap();
+    assert_eq!(work(), (0, 0, 0));
+}
+
+#[test]
+fn every_parameter_and_index_change_builds_a_new_plan() {
+    let (mut engine, _dir, _books) = section_library();
+    let base = Advanced::section();
+    let options = |word: &str, option: &str, on: bool| {
+        HashMap::from([(word.to_string(), HashMap::from([(option.to_string(), on)]))])
+    };
+    type Change = (&'static str, Box<dyn Fn(&mut Advanced)>);
+    let changes: Vec<Change> = vec![
+        (
+            "query",
+            Box::new(|r| r.query.push_str(&format!(" {MEDIUM}"))),
+        ),
+        (
+            "negative_query",
+            Box::new(|r| r.negative_query = MEDIUM.into()),
+        ),
+        ("facets", Box::new(|r| r.facets = vec!["/root".into()])),
+        ("distance", Box::new(|r| r.distance = 3)),
+        ("negative_distance", Box::new(|r| r.negative_distance = 3)),
+        (
+            "custom_spacing",
+            Box::new(|r| {
+                r.custom_spacing.insert("0".into(), "2".into());
+            }),
+        ),
+        (
+            "negative_custom_spacing",
+            Box::new(|r| {
+                r.negative_custom_spacing.insert("0".into(), "2".into());
+            }),
+        ),
+        (
+            "alternative_words",
+            Box::new(|r| {
+                r.alternative_words.insert(0, vec![MEDIUM.into()]);
+            }),
+        ),
+        (
+            "negative_alternative_words",
+            Box::new(|r| {
+                r.negative_alternative_words.insert(0, vec![MEDIUM.into()]);
+            }),
+        ),
+        (
+            "search_options",
+            Box::new(move |r| {
+                r.search_options = options(&format!("{RARE}_0"), "קידומות", true);
+            }),
+        ),
+        (
+            "search_options false",
+            Box::new(move |r| {
+                r.search_options = options(&format!("{RARE}_0"), "קידומות", false);
+            }),
+        ),
+        (
+            "negative_search_options",
+            Box::new(move |r| {
+                r.negative_search_options = options(&format!("{MEDIUM}_0"), "קידומות", true);
+            }),
+        ),
+        ("match_nikud", Box::new(|r| r.match_nikud = true)),
+        ("match_taamim", Box::new(|r| r.match_taamim = true)),
+        ("scope", Box::new(|r| r.scope = 1)),
+        ("negative_scope", Box::new(|r| r.negative_scope = 1)),
+        ("word_match_mode", Box::new(|r| r.word_match_mode = Some(1))),
+        (
+            "word_match_count",
+            Box::new(|r| r.word_match_count = Some(3)),
+        ),
+        ("any_order", Box::new(|r| r.any_order = Some(true))),
+        ("bold_only", Box::new(|r| r.bold_only = Some(true))),
+        (
+            "line_ranges",
+            Box::new(|r| {
+                r.line_ranges = Some(vec![("/books/1.txt".into(), 0, 30)]);
+            }),
+        ),
+    ];
+    base.count(&engine, None).unwrap();
+    for (name, change) in &changes {
+        let mut changed = base.clone();
+        change(&mut changed);
+        work();
+        base.count(&engine, None).unwrap();
+        assert_eq!(work().0, 0, "{name}: the base plan stays cached");
+        changed.count(&engine, None).unwrap();
+        assert_eq!(work().0, 1, "{name} must build its own plan");
+        changed.count(&engine, None).unwrap();
+        assert_eq!(work().0, 0, "{name}: its plan is then reused");
+    }
+
+    let rebuilds = |engine: &SearchEngine, what: &str| {
+        work();
+        let count = base.count(engine, None).unwrap().count;
+        assert_eq!(work().0, 1, "{what} must invalidate the plan");
+        count
+    };
+    let before = base.count(&engine, None).unwrap().count;
+    // A dictionary change.
+    engine.set_acronyms_dictionary_path("/nonexistent/acronyms.json".into());
+    assert_eq!(rebuilds(&engine, "a dictionary"), before);
+    // A book order change.
+    engine
+        .set_book_order(vec![BookOrderEntry {
+            file_path: "/books/0.txt".into(),
+            catalogue_order: 40,
+            generation_order: 0,
+        }])
+        .unwrap();
+    rebuilds(&engine, "the book order");
+    engine.release_memory();
+    rebuilds(&engine, "release_memory");
+    // The index itself: a new book holding all three words in one section.
+    engine
+        .add_text_book_placed(
+            "ספר חדש".into(),
+            "/root".into(),
+            "/books/new.txt".into(),
+            30,
+            0,
+            format!(
+                "<h1>ספר</h1>\n<h2>פרק</h2>\n{RARE}\n{} {}",
+                COMMON[0], COMMON[1]
+            ),
+            None,
+            TextStorage::InIndex,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    let after = rebuilds(&engine, "a commit");
+    assert_eq!(after, before + 2);
+}
+
+fn cancelled(err: &anyhow::Error) -> bool {
+    crate::lexical_cancellation::LexicalSearchCancelled::is(err)
+}
+
+#[test]
+fn a_cancelled_build_stores_nothing_and_reports_the_cancellation() {
+    let (engine, _dir, _books) = section_library();
+    let request = Advanced::section();
+    for by_book in [false, true] {
+        let handle = engine.lexical_cancellation_handle();
+        super::lexical_checkpoint_tests::on_section_prepass(move || handle.cancel(5));
+        let err = if by_book {
+            request.by_book(&engine, Some(5)).err()
+        } else {
+            request.count(&engine, Some(5)).map(|_| ()).err()
+        };
+        assert!(cancelled(&err.unwrap()));
+        assert_eq!(engine.plan_cache.len(), 0);
+    }
+    work();
+    assert!(request.count(&engine, Some(6)).unwrap().count > 0);
+    assert_eq!(work().0, 1);
+    assert_eq!(engine.plan_cache.len(), 1);
+}
+
+#[test]
+fn a_waiter_builds_its_own_plan_when_the_owner_is_cancelled() {
+    let (engine, _dir, _books) = section_library();
+    let request = Advanced::section();
+    let expected = {
+        let count = request.count(&engine, None).unwrap().count;
+        engine.release_memory();
+        count
+    };
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let owner = s.spawn(|| {
+            super::lexical_checkpoint_tests::on_section_prepass(move || {
+                entered_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            });
+            request.count(&engine, Some(1))
+        });
+        entered_rx.recv().unwrap();
+        let waiter = s.spawn(|| request.count(&engine, Some(2)));
+        // The waiter queues on the owner's build.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        engine.cancel_lexical_search(1);
+        go_tx.send(()).unwrap();
+        assert!(cancelled(&owner.join().unwrap().err().unwrap()));
+        assert_eq!(waiter.join().unwrap().unwrap().count, expected);
+    });
+    assert_eq!(engine.plan_cache.len(), 1);
+}
+
+#[test]
+fn a_count_cancelled_at_any_moment_reports_the_cancellation() {
+    let (engine, _dir, _books) = section_library();
+    let mut request = Advanced::section();
+    // A SameSection negative adds a second wrapped section scan.
+    request.negative_query = format!("{MEDIUM} {FILLER}");
+    let mut outcomes = [0usize; 2];
+    for round in 0..60u32 {
+        engine.release_memory();
+        let id = 100 + round;
+        let handle = engine.lexical_cancellation_handle();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                std::thread::sleep(std::time::Duration::from_micros(u64::from(round) * 150));
+                handle.cancel(id);
+            });
+            let result = if round % 2 == 0 {
+                request.count(&engine, Some(id)).map(|_| ())
+            } else {
+                request.by_book(&engine, Some(id)).map(|_| ())
+            };
+            match result {
+                Ok(()) => outcomes[0] += 1,
+                Err(err) => {
+                    assert!(cancelled(&err), "round {round}: {err:#}");
+                    outcomes[1] += 1;
+                }
+            }
+        });
+    }
+    assert!(outcomes[1] > 0, "{outcomes:?}");
+}
+
+/// A phrase whose two positions match ten terms each, in one segment, lines of
+/// different lengths so BM25 orders them.
+fn fanout_engine() -> (SearchEngine, TempDir) {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    for (i, letter) in ["א", "ב", "ג", "ד", "ה", "ו", "ז", "ח", "ט", "י"]
+        .iter()
+        .enumerate()
+    {
+        let filler = vec![FILLER; i].join(" ");
+        engine
+            .add_document_at(
+                i as u64 + 1,
+                "title",
+                "ref",
+                "/root",
+                &format!("עמוד{letter} שער{letter} {filler}"),
+                0,
+                false,
+                "/books/a.txt",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    engine.commit().unwrap();
+    engine.merge_into_one_segment();
+    (engine, dir)
+}
+
+fn fanout_ids(engine: &SearchEngine, max_expansions: u32, order: ResultsOrder) -> Vec<u64> {
+    engine
+        .search(
+            vec!["עמוד.*".into(), "שער.*".into()],
+            vec!["/root".into()],
+            100,
+            0,
+            0,
+            max_expansions,
+            order,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect()
+}
+
+#[test]
+fn a_phrase_exactly_at_the_expansion_ceiling_keeps_the_exact_path() {
+    let (engine, _dir) = fanout_engine();
+    assert_eq!(engine.index_reader.searcher().segment_readers().len(), 1);
+    let text_field = engine.schema.get_field("text").unwrap();
+    let phrase = RegexPhraseQuery::new(text_field, vec!["עמוד.*".into(), "שער.*".into()]);
+    let regexes = phrase.regexes().unwrap();
+    // 10 + 10 terms: 20 is within the ceiling, 19 is one over it.
+    assert!(!engine
+        .phrase_exceeds_max_expansions(regexes, text_field, 20)
+        .unwrap());
+    assert!(engine
+        .phrase_exceeds_max_expansions(regexes, text_field, 19)
+        .unwrap());
+    let all: Vec<u64> = (1..=10).collect();
+    let sorted = |mut ids: Vec<u64>| {
+        ids.sort_unstable();
+        ids
+    };
+    // At the ceiling: the exact BM25 path, ranked as under a roomy ceiling.
+    let exact = fanout_ids(&engine, 1_000, ResultsOrder::Relevance);
+    assert_eq!(sorted(exact.clone()), all);
+    assert_eq!(fanout_ids(&engine, 20, ResultsOrder::Relevance), exact);
+    // One over it: the degrade path, with the same hits.
+    assert_eq!(
+        sorted(fanout_ids(&engine, 19, ResultsOrder::Relevance)),
+        all
+    );
+    assert_eq!(fanout_ids(&engine, 19, ResultsOrder::Catalogue), all);
+}
