@@ -43,6 +43,9 @@ use tantivy_fst::Automaton;
 use crate::api::library_indexing::{
     IndexingCancellationToken, LibraryBookInput, LibraryBookResult,
 };
+use crate::api::search_lexicons::{
+    prepare_search_lexicons, PreparedSearchLexicons, SearchLexiconInput, SearchLexiconsStatus,
+};
 use crate::bold_text;
 use crate::book_order::{
     self, numbers_in_segments, order_file_stamp, BookNumbers, BookOrderColumn, BookOrderSort,
@@ -6841,25 +6844,9 @@ impl SearchEngine {
     /// `false` אם חסר/פגום — ואז האפשרות לא מרחיבה דבר (אין שגיאה כלפי
     /// האפליקציה, שיכולה לקרוא לזה ללא תנאי באתחול).
     pub fn set_translation_dictionary_path(&mut self, path: String) -> bool {
-        self.dictionary_epoch = book_order::next_epoch();
-        self.highlight_cache.clear();
-        self.page_cache.clear();
-        self.grouped_cache.clear();
-        match TranslationLexicon::load(Path::new(&path)) {
-            Ok(lexicon) => {
-                debug!(
-                    "translation dictionary loaded from {path} ({} headwords)",
-                    lexicon.len()
-                );
-                self.translation_dict = Some(lexicon);
-                true
-            }
-            Err(err) => {
-                warn!("translation dictionary unavailable at {path}: {err:#}");
-                self.translation_dict = None;
-                false
-            }
-        }
+        let input = SearchLexiconInput { path, bytes: None };
+        let prepared = prepare_search_lexicons(Some(input), None);
+        self.install_search_lexicons(&prepared).translation == Some(true)
     }
 
     /// האם מילון תרגום ארמי-עברי טעון כרגע.
@@ -6872,30 +6859,43 @@ impl SearchEngine {
     /// `false` אם חסר/פגום — ואז האפשרות לא מרחיבה דבר (אין שגיאה כלפי
     /// האפליקציה, שיכולה לקרוא לזה ללא תנאי באתחול).
     pub fn set_acronyms_dictionary_path(&mut self, path: String) -> bool {
-        self.dictionary_epoch = book_order::next_epoch();
-        self.highlight_cache.clear();
-        self.page_cache.clear();
-        self.grouped_cache.clear();
-        match AcronymLexicon::load(Path::new(&path)) {
-            Ok(lexicon) => {
-                debug!(
-                    "acronyms dictionary loaded from {path} ({} acronyms)",
-                    lexicon.len()
-                );
-                self.acronym_dict = Some(lexicon);
-                true
-            }
-            Err(err) => {
-                warn!("acronyms dictionary unavailable at {path}: {err:#}");
-                self.acronym_dict = None;
-                false
-            }
-        }
+        let input = SearchLexiconInput { path, bytes: None };
+        let prepared = prepare_search_lexicons(None, Some(input));
+        self.install_search_lexicons(&prepared).acronyms == Some(true)
     }
 
     /// האם מילון ראשי-תיבות טעון כרגע.
     pub fn has_acronyms_dictionary(&self) -> bool {
         self.acronym_dict.is_some()
+    }
+
+    /// Swaps in the dictionaries [`prepare_search_lexicons`] parsed, so the engine is locked
+    /// for the swap only. Each one given replaces the installed one, or clears it if it failed
+    /// to load. Installing the same `prepared` again changes nothing.
+    pub fn install_search_lexicons(
+        &mut self,
+        prepared: &PreparedSearchLexicons,
+    ) -> SearchLexiconsStatus {
+        let mut status = SearchLexiconsStatus::default();
+        let Some(lexicons) = prepared.take() else {
+            return status;
+        };
+        if lexicons.translation.is_none() && lexicons.acronyms.is_none() {
+            return status;
+        }
+        self.dictionary_epoch = book_order::next_epoch();
+        self.highlight_cache.clear();
+        self.page_cache.clear();
+        self.grouped_cache.clear();
+        if let Some(translation) = lexicons.translation {
+            status.translation = Some(translation.is_some());
+            self.translation_dict = translation;
+        }
+        if let Some(acronyms) = lexicons.acronyms {
+            status.acronyms = Some(acronyms.is_some());
+            self.acronym_dict = acronyms;
+        }
+        status
     }
 
     // ── Semantic sidecar API ────────────────────────────────────────────────

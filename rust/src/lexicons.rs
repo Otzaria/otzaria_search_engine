@@ -53,10 +53,15 @@ impl TranslationLexicon {
     /// טוען את קובץ ה-JSON. שגיאת קריאה/פורמט מוחזרת כ-`Err`; קובץ תקין
     /// בלי אף זוג שמיש נחשב תקין (מילון ריק).
     pub fn load(path: &Path) -> Result<Self> {
-        let raw = fs::read_to_string(path)
+        let raw = fs::read(path)
             .with_context(|| format!("reading translation dictionary at {}", path.display()))?;
+        Self::from_slice(&raw)
+    }
+
+    /// כמו [`Self::load`], מתוכן הקובץ.
+    pub fn from_slice(raw: &[u8]) -> Result<Self> {
         let json: Value =
-            serde_json::from_str(&raw).context("translation dictionary is not valid JSON")?;
+            serde_json::from_slice(raw).context("translation dictionary is not valid JSON")?;
         // המפתחות העליונים הם שמות מילונים ("מילון פשיטא", "מילון שיח
         // ישראל"...) — כולם ממוזגים. חשוב: לא "הערך הראשון" — מפת
         // serde_json ממוינת אלפביתית (אין preserve_order), כך שלקיחת
@@ -193,10 +198,15 @@ impl AcronymLexicon {
     /// טוען את קובץ ה-JSON. שגיאת קריאה/פורמט מוחזרת כ-`Err`; קובץ תקין
     /// בלי אף זוג שמיש נחשב תקין (מילון ריק).
     pub fn load(path: &Path) -> Result<Self> {
-        let raw = fs::read_to_string(path)
+        let raw = fs::read(path)
             .with_context(|| format!("reading acronyms dictionary at {}", path.display()))?;
+        Self::from_slice(&raw)
+    }
+
+    /// כמו [`Self::load`], מתוכן הקובץ.
+    pub fn from_slice(raw: &[u8]) -> Result<Self> {
         let json: Value =
-            serde_json::from_str(&raw).context("acronyms dictionary is not valid JSON")?;
+            serde_json::from_slice(raw).context("acronyms dictionary is not valid JSON")?;
         let obj = json
             .as_object()
             .context("acronyms dictionary: expected a top-level {acronym: [expansions]} object")?;
@@ -358,6 +368,25 @@ mod tests {
         assert_eq!(lex.expansions("שם", 16), vec!["התם"]);
         // ביאור רב-מילי ("אמורא בדור הרביעי") עדיין מדולג.
         assert!(lex.expansions("אביי", 16).is_empty());
+    }
+
+    #[test]
+    fn from_slice_matches_load() {
+        let file = {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(SAMPLE.as_bytes()).unwrap();
+            file
+        };
+        let (loaded, parsed) = (
+            TranslationLexicon::load(file.path()).unwrap(),
+            TranslationLexicon::from_slice(SAMPLE.as_bytes()).unwrap(),
+        );
+        assert_eq!(loaded.forward, parsed.forward);
+        assert_eq!(loaded.reverse, parsed.reverse);
+        let acronyms = AcronymLexicon::from_slice(ACR_SAMPLE.as_bytes()).unwrap();
+        assert_eq!(acronyms.forward, acronyms_from(ACR_SAMPLE).forward);
+        assert_eq!(acronyms.reverse, acronyms_from(ACR_SAMPLE).reverse);
+        assert!(TranslationLexicon::from_slice(b"\xff").is_err());
     }
 
     #[test]
