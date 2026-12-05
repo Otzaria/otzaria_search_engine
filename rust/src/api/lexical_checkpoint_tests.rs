@@ -20,6 +20,11 @@ pub(super) fn before_section_prepass() {
     }
 }
 
+/// Installs the one-shot hook [`before_section_prepass`] runs on this thread.
+pub(super) fn on_section_prepass(hook: impl FnOnce() + 'static) {
+    BEFORE_SECTION_PREPASS.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
 fn cancelled(err: &anyhow::Error) -> bool {
     LexicalSearchCancelled::is(err)
 }

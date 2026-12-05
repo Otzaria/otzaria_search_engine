@@ -197,6 +197,11 @@ use std::sync::{PoisonError, RwLock};
 #[cfg(test)]
 #[path = "lexical_checkpoint_tests.rs"]
 mod lexical_checkpoint_tests;
+#[path = "query_plan.rs"]
+mod query_plan;
+#[cfg(test)]
+#[path = "query_plan_tests.rs"]
+mod query_plan_tests;
 #[cfg(test)]
 #[path = "request_limits_tests.rs"]
 mod request_limits_tests;
@@ -4727,25 +4732,6 @@ const GROUP_COLLECTOR_MAX_GROUPS: usize = 50_000;
 /// המפה חסומה ל-500k רשומות `(u64, usize)`.
 const SECTION_COUNT_BUDGET: usize = 500_000;
 
-/// צובר את `sections` לתוך מפת הספירה תחת התקציב; מחזיר האם נחתך.
-fn accumulate_section_counts(
-    counts: &mut HashMap<u64, usize>,
-    sections: HashSet<u64>,
-    budget: usize,
-) -> bool {
-    let mut truncated = false;
-    for section in sections {
-        if let Some(count) = counts.get_mut(&section) {
-            *count += 1;
-        } else if counts.len() < budget {
-            counts.insert(section, 1);
-        } else {
-            truncated = true;
-        }
-    }
-    truncated
-}
-
 /// מינימום אותיות עבריות לחתימת דה-דופליקציה: שורה קצרה מזה מקבלת 0
 /// ("אין חתימה") ולעולם לא תתאחד עם שורות אחרות במצב `IdenticalText` —
 /// כותרות ושורות בנות מילה-שתיים זהות בכל מקום ואיחודן היה מטעה.
@@ -5666,6 +5652,7 @@ struct TermExpansionScope {
     documents: once_cell::sync::OnceCell<Vec<term_automaton::SegmentTermScope>>,
     include_next_line: bool,
     cancellation: crate::lexical_cancellation::LexicalFlag,
+    meter: query_plan::PlanMeter,
 }
 
 impl TermExpansionScope {
@@ -5683,6 +5670,7 @@ impl TermExpansionScope {
             // Capture before entering parallel word tasks: thread-local request
             // state is not inherited by another Rayon worker.
             cancellation: crate::lexical_cancellation::LexicalFlag::current(),
+            meter: query_plan::PlanMeter::current(),
         }
     }
 
@@ -5700,6 +5688,7 @@ impl TermExpansionScope {
             documents: once_cell::sync::OnceCell::new(),
             include_next_line: true,
             cancellation: self.cancellation.clone(),
+            meter: self.meter.clone(),
         }
     }
 
@@ -5888,6 +5877,17 @@ const TERM_CACHE_ENTRIES: usize = 32;
 struct CachedTermSet {
     terms: Arc<Vec<Term>>,
     truncated: bool,
+    /// Summed global `doc_freq` of `terms`: how selective the word is.
+    postings: u64,
+}
+
+impl CachedTermSet {
+    fn term_bytes(&self) -> usize {
+        self.terms
+            .iter()
+            .map(|term| std::mem::size_of::<Term>() + term.value().as_str().map_or(0, str::len))
+            .sum()
+    }
 }
 
 /// Ceiling on the summed `doc_freq` (over all segments) of the terms a
@@ -6203,6 +6203,8 @@ pub struct SearchEngine {
     semantic_highlights: crate::semantic_highlight::HighlightCache,
     /// Ranked hits and counts of recent searches: see [`crate::page_cache`].
     page_cache: PageCache,
+    /// Built advanced queries: see [`query_plan`].
+    plan_cache: query_plan::PlanCache,
     paging_identities: Arc<SemanticPagingCache>,
     /// Highlight term sets and display patterns: see [`crate::highlight_cache`].
     highlight_cache: HighlightCache,
@@ -6408,6 +6410,7 @@ impl SearchEngine {
             #[cfg(feature = "semantic-integration")]
             semantic_highlights: Default::default(),
             page_cache: PageCache::default(),
+            plan_cache: query_plan::PlanCache::default(),
             paging_identities: Arc::new(Mutex::new(LruCache::unbounded())),
             highlight_cache: HighlightCache::default(),
             grouped_cache: GroupCache::default(),
@@ -6529,6 +6532,7 @@ impl SearchEngine {
             #[cfg(feature = "semantic-integration")]
             semantic_highlights: Default::default(),
             page_cache: PageCache::default(),
+            plan_cache: query_plan::PlanCache::default(),
             paging_identities: Arc::new(Mutex::new(LruCache::unbounded())),
             highlight_cache: HighlightCache::default(),
             grouped_cache: GroupCache::default(),
@@ -6959,6 +6963,7 @@ impl SearchEngine {
         self.dictionary_epoch = book_order::next_epoch();
         self.highlight_cache.clear();
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.grouped_cache.clear();
         #[cfg(feature = "semantic-integration")]
         let _sessions = crate::semantic_session::InvalidateOnDrop(&self.semantic_sessions);
@@ -7033,6 +7038,7 @@ impl SearchEngine {
         self.dictionary_epoch = book_order::next_epoch();
         self.highlight_cache.clear();
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.grouped_cache.clear();
         let (mut old_translation, mut old_acronyms) = (None, None);
         if let Some(translation) = lexicons.translation {
@@ -13135,6 +13141,7 @@ impl SearchEngine {
         let reload_started = Instant::now();
         self.index_reader.reload()?;
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.highlight_cache.clear();
         info!(
             "commit: {commit_elapsed:?} (reader reload {:?})",
@@ -13200,6 +13207,7 @@ impl SearchEngine {
             *state = BookOrderState::of(mapping, order_file_stamp(&self.index_path));
             drop(state);
             self.page_cache.clear();
+            self.plan_cache.clear();
         }
         Ok(revision)
     }
@@ -13247,6 +13255,7 @@ impl SearchEngine {
         *state = read;
         drop(state);
         self.page_cache.clear();
+        self.plan_cache.clear();
     }
 
     /// The number of `file_path`, handed out on the book's first write. Only while this
@@ -13354,6 +13363,7 @@ impl SearchEngine {
     pub fn release_memory(&self) {
         self.memory_epoch.fetch_add(1, Ordering::AcqRel);
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.grouped_cache.clear();
         self.highlight_cache.clear();
         self.term_cache.lock().unwrap().clear();
@@ -14974,46 +14984,40 @@ impl SearchEngine {
             // בחירת השדה וה-analyzer של ההדגשה, בעוד הדרישה פר-תו נגזרת פר-מילה
             // בתוך בניית השאילתה.
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
-            let (q, regex_terms, proximity, truncated, acronym_alts) = self
-                .build_advanced_query_ranked(
-                    &query,
-                    distance,
-                    &custom_spacing,
-                    any_order.unwrap_or(false),
-                    &alternative_words,
-                    &search_options,
-                    facets,
-                    &voc,
-                    &scope,
-                    &match_mode,
-                    true,
-                    matches!(order, ResultsOrder::Relevance),
-                    &ranges,
-                )?;
-            let (q, _) = self.apply_advanced_negative_query(
-                q,
-                truncated,
-                &negative_query,
+            let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                query: &query,
+                negative_query: &negative_query,
+                facets: &facets,
+                distance,
                 negative_distance,
-                &negative_custom_spacing,
-                &negative_alternative_words,
-                &negative_search_options,
-                &voc,
-                &negative_scope,
-                any_order.unwrap_or(false),
-                &ranges,
-            )?;
+                custom_spacing: &custom_spacing,
+                negative_custom_spacing: &negative_custom_spacing,
+                alternative_words: &alternative_words,
+                negative_alternative_words: &negative_alternative_words,
+                search_options: &search_options,
+                negative_search_options: &negative_search_options,
+                voc,
+                scope: &scope,
+                negative_scope: &negative_scope,
+                match_mode: &match_mode,
+                any_order: any_order.unwrap_or(false),
+                rank: matches!(order, ResultsOrder::Relevance),
+                ranges: &ranges,
+            })?;
+            let (regex_terms, proximity, acronym_alts) =
+                (&plan.regex_terms, &plan.proximity, &plan.acronym_alts);
+            let q = plan.query();
             self.run_search(
                 q,
                 |s| {
                     self.advanced_highlight_plan_for_scope(
                         s,
-                        &regex_terms,
-                        &proximity,
+                        regex_terms,
+                        proximity,
                         &voc_mode,
                         &scope,
                         &match_mode,
-                        &acronym_alts,
+                        acronym_alts,
                     )
                 },
                 self.search_text_field(&voc_mode)?,
@@ -15062,46 +15066,40 @@ impl SearchEngine {
             self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
-            let (q, regex_terms, proximity, truncated, acronym_alts) = self
-                .build_advanced_query_ranked(
-                    &query,
-                    distance,
-                    &custom_spacing,
-                    any_order.unwrap_or(false),
-                    &alternative_words,
-                    &search_options,
-                    facets,
-                    &voc,
-                    &scope,
-                    &match_mode,
-                    true,
-                    matches!(order, ResultsOrder::Relevance),
-                    &ranges,
-                )?;
-            let (q, truncated) = self.apply_advanced_negative_query(
-                q,
-                truncated,
-                &negative_query,
+            let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                query: &query,
+                negative_query: &negative_query,
+                facets: &facets,
+                distance,
                 negative_distance,
-                &negative_custom_spacing,
-                &negative_alternative_words,
-                &negative_search_options,
-                &voc,
-                &negative_scope,
-                any_order.unwrap_or(false),
-                &ranges,
-            )?;
+                custom_spacing: &custom_spacing,
+                negative_custom_spacing: &negative_custom_spacing,
+                alternative_words: &alternative_words,
+                negative_alternative_words: &negative_alternative_words,
+                search_options: &search_options,
+                negative_search_options: &negative_search_options,
+                voc,
+                scope: &scope,
+                negative_scope: &negative_scope,
+                match_mode: &match_mode,
+                any_order: any_order.unwrap_or(false),
+                rank: matches!(order, ResultsOrder::Relevance),
+                ranges: &ranges,
+            })?;
+            let (regex_terms, proximity, acronym_alts) =
+                (&plan.regex_terms, &plan.proximity, &plan.acronym_alts);
+            let (q, truncated) = (plan.query(), plan.truncated);
             self.run_search_and_count(
                 q,
                 |s| {
                     self.advanced_highlight_plan_for_scope(
                         s,
-                        &regex_terms,
-                        &proximity,
+                        regex_terms,
+                        proximity,
                         &voc_mode,
                         &scope,
                         &match_mode,
-                        &acronym_alts,
+                        acronym_alts,
                     )
                 },
                 self.search_text_field(&voc_mode)?,
@@ -15159,46 +15157,40 @@ impl SearchEngine {
             self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
-            let (q, regex_terms, proximity, truncated, acronym_alts) = self
-                .build_advanced_query_ranked(
-                    &query,
-                    distance,
-                    &custom_spacing,
-                    any_order.unwrap_or(false),
-                    &alternative_words,
-                    &search_options,
-                    facets,
-                    &voc,
-                    &scope,
-                    &match_mode,
-                    true,
-                    matches!(order, ResultsOrder::Relevance),
-                    &ranges,
-                )?;
-            let (q, _) = self.apply_advanced_negative_query(
-                q,
-                truncated,
-                &negative_query,
+            let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                query: &query,
+                negative_query: &negative_query,
+                facets: &facets,
+                distance,
                 negative_distance,
-                &negative_custom_spacing,
-                &negative_alternative_words,
-                &negative_search_options,
-                &voc,
-                &negative_scope,
-                any_order.unwrap_or(false),
-                &ranges,
-            )?;
+                custom_spacing: &custom_spacing,
+                negative_custom_spacing: &negative_custom_spacing,
+                alternative_words: &alternative_words,
+                negative_alternative_words: &negative_alternative_words,
+                search_options: &search_options,
+                negative_search_options: &negative_search_options,
+                voc,
+                scope: &scope,
+                negative_scope: &negative_scope,
+                match_mode: &match_mode,
+                any_order: any_order.unwrap_or(false),
+                rank: matches!(order, ResultsOrder::Relevance),
+                ranges: &ranges,
+            })?;
+            let (regex_terms, proximity, acronym_alts) =
+                (&plan.regex_terms, &plan.proximity, &plan.acronym_alts);
+            let q = plan.query();
             self.run_search_stream(
                 q,
                 |s| {
                     self.advanced_highlight_plan_for_scope(
                         s,
-                        &regex_terms,
-                        &proximity,
+                        regex_terms,
+                        proximity,
                         &voc_mode,
                         &scope,
                         &match_mode,
-                        &acronym_alts,
+                        acronym_alts,
                     )
                 },
                 self.search_text_field(&voc_mode)?,
@@ -15260,46 +15252,40 @@ impl SearchEngine {
             self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
-            let (q, regex_terms, proximity, truncated, acronym_alts) = self
-                .build_advanced_query_ranked(
-                    &query,
-                    distance,
-                    &custom_spacing,
-                    any_order.unwrap_or(false),
-                    &alternative_words,
-                    &search_options,
-                    facets,
-                    &voc,
-                    &scope,
-                    &match_mode,
-                    true,
-                    matches!(order, ResultsOrder::Relevance),
-                    &ranges,
-                )?;
-            let (q, truncated) = self.apply_advanced_negative_query(
-                q,
-                truncated,
-                &negative_query,
+            let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                query: &query,
+                negative_query: &negative_query,
+                facets: &facets,
+                distance,
                 negative_distance,
-                &negative_custom_spacing,
-                &negative_alternative_words,
-                &negative_search_options,
-                &voc,
-                &negative_scope,
-                any_order.unwrap_or(false),
-                &ranges,
-            )?;
+                custom_spacing: &custom_spacing,
+                negative_custom_spacing: &negative_custom_spacing,
+                alternative_words: &alternative_words,
+                negative_alternative_words: &negative_alternative_words,
+                search_options: &search_options,
+                negative_search_options: &negative_search_options,
+                voc,
+                scope: &scope,
+                negative_scope: &negative_scope,
+                match_mode: &match_mode,
+                any_order: any_order.unwrap_or(false),
+                rank: matches!(order, ResultsOrder::Relevance),
+                ranges: &ranges,
+            })?;
+            let (regex_terms, proximity, acronym_alts) =
+                (&plan.regex_terms, &plan.proximity, &plan.acronym_alts);
+            let (q, truncated) = (plan.query(), plan.truncated);
             self.run_search_stream_with_counts(
                 q,
                 |s| {
                     self.advanced_highlight_plan_for_scope(
                         s,
-                        &regex_terms,
-                        &proximity,
+                        regex_terms,
+                        proximity,
                         &voc_mode,
                         &scope,
                         &match_mode,
-                        &acronym_alts,
+                        acronym_alts,
                     )
                 },
                 self.search_text_field(&voc_mode)?,
@@ -15405,33 +15391,27 @@ impl SearchEngine {
 
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, _, _, truncated, _) = self.build_advanced_query(
-            &query,
+        let plan = request.finish(self.advanced_plan(query_plan::AdvancedRequest {
+            query: &query,
+            negative_query: &negative_query,
+            facets: &facets,
             distance,
-            &custom_spacing,
-            any_order.unwrap_or(false),
-            &alternative_words,
-            &search_options,
-            facets,
-            &voc,
-            &scope,
-            &WordMatch::from_api(word_match_mode, word_match_count),
-            true,
-            &ranges,
-        )?;
-        let (q, truncated) = self.apply_advanced_negative_query(
-            q,
-            truncated,
-            &negative_query,
             negative_distance,
-            &negative_custom_spacing,
-            &negative_alternative_words,
-            &negative_search_options,
-            &voc,
-            &negative_scope,
-            any_order.unwrap_or(false),
-            &ranges,
-        )?;
+            custom_spacing: &custom_spacing,
+            negative_custom_spacing: &negative_custom_spacing,
+            alternative_words: &alternative_words,
+            negative_alternative_words: &negative_alternative_words,
+            search_options: &search_options,
+            negative_search_options: &negative_search_options,
+            voc,
+            scope: &scope,
+            negative_scope: &negative_scope,
+            match_mode: &WordMatch::from_api(word_match_mode, word_match_count),
+            any_order: any_order.unwrap_or(false),
+            rank: false,
+            ranges: &ranges,
+        }))?;
+        let (q, truncated) = (plan.query(), plan.truncated);
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
             truncated,
@@ -15526,33 +15506,27 @@ impl SearchEngine {
 
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, _, _, truncated, _) = self.build_advanced_query(
-            &query,
+        let plan = request.finish(self.advanced_plan(query_plan::AdvancedRequest {
+            query: &query,
+            negative_query: &negative_query,
+            facets: &facets,
             distance,
-            &custom_spacing,
-            any_order.unwrap_or(false),
-            &alternative_words,
-            &search_options,
-            facets,
-            &voc,
-            &scope,
-            &WordMatch::from_api(word_match_mode, word_match_count),
-            true,
-            &ranges,
-        )?;
-        let (q, truncated) = self.apply_advanced_negative_query(
-            q,
-            truncated,
-            &negative_query,
             negative_distance,
-            &negative_custom_spacing,
-            &negative_alternative_words,
-            &negative_search_options,
-            &voc,
-            &negative_scope,
-            any_order.unwrap_or(false),
-            &ranges,
-        )?;
+            custom_spacing: &custom_spacing,
+            negative_custom_spacing: &negative_custom_spacing,
+            alternative_words: &alternative_words,
+            negative_alternative_words: &negative_alternative_words,
+            search_options: &search_options,
+            negative_search_options: &negative_search_options,
+            voc,
+            scope: &scope,
+            negative_scope: &negative_scope,
+            match_mode: &WordMatch::from_api(word_match_mode, word_match_count),
+            any_order: any_order.unwrap_or(false),
+            rank: false,
+            ranges: &ranges,
+        }))?;
+        let (q, truncated) = (plan.query(), plan.truncated);
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
             truncated,
@@ -15645,33 +15619,27 @@ impl SearchEngine {
 
         let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
         self.search_text_field(&voc)?;
-        let (q, _, _, truncated, _) = self.build_advanced_query(
-            &query,
+        let plan = self.advanced_plan(query_plan::AdvancedRequest {
+            query: &query,
+            negative_query: &negative_query,
+            facets: &facets,
             distance,
-            &custom_spacing,
-            any_order.unwrap_or(false),
-            &alternative_words,
-            &search_options,
-            facets,
-            &voc,
-            &scope,
-            &WordMatch::from_api(word_match_mode, word_match_count),
-            true,
-            &ranges,
-        )?;
-        let (q, truncated) = self.apply_advanced_negative_query(
-            q,
-            truncated,
-            &negative_query,
             negative_distance,
-            &negative_custom_spacing,
-            &negative_alternative_words,
-            &negative_search_options,
-            &voc,
-            &negative_scope,
-            any_order.unwrap_or(false),
-            &ranges,
-        )?;
+            custom_spacing: &custom_spacing,
+            negative_custom_spacing: &negative_custom_spacing,
+            alternative_words: &alternative_words,
+            negative_alternative_words: &negative_alternative_words,
+            search_options: &search_options,
+            negative_search_options: &negative_search_options,
+            voc,
+            scope: &scope,
+            negative_scope: &negative_scope,
+            match_mode: &WordMatch::from_api(word_match_mode, word_match_count),
+            any_order: any_order.unwrap_or(false),
+            rank: false,
+            ranges: &ranges,
+        })?;
+        let (q, truncated) = (plan.query(), plan.truncated);
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
             truncated,
@@ -16551,13 +16519,18 @@ impl SearchEngine {
         // מותירה את שאר שורות הסעיף. במקומה נאספים ה-sectionId שהיא חותכת
         // וכל שורה בסעיף כזה נחסמת.
         let negative: Box<dyn Query> = if matches!(negative_scope, SearchScope::SameSection) {
-            let sections = self
-                .index_reader
-                .searcher()
-                .search(negative.as_ref(), &SectionIdsCollector)?;
+            let cancellation = crate::lexical_cancellation::LexicalFlag::current();
+            let sections = self.index_reader.searcher().search(
+                cancellation.wrap(negative).as_ref(),
+                &SectionIdsCollector::default(),
+            );
+            // A cancelled scan may have stopped early or failed: report the cancellation.
+            cancellation.check()?;
+            let sections = sections?;
             if sections.is_empty() {
                 return Ok((positive_query, positive_truncated || negative_truncated));
             }
+            query_plan::PlanMeter::current().add(sections.len() * std::mem::size_of::<u64>());
             Box::new(SectionFilteredQuery::new(
                 Box::new(AllQuery),
                 Arc::new(sections),
@@ -16967,6 +16940,18 @@ impl SearchEngine {
                 )
             })
             .collect();
+        // The plan holds a copy per position (each set was metered once) and the
+        // cross-line words' strings.
+        let per_position: usize = set_index.iter().map(|&i| unique_sets[i].term_bytes()).sum();
+        let once: usize = unique_sets.iter().map(CachedTermSet::term_bytes).sum();
+        let strings: usize = position_terms
+            .iter()
+            .flatten()
+            .map(|t| std::mem::size_of::<String>() + t.value().as_str().map_or(0, str::len))
+            .sum();
+        expansion_scope
+            .meter
+            .add(per_position.saturating_sub(once) + strings);
         let inline: Box<dyn Query> = Box::new(TermListPhraseQuery::new(
             text_field,
             position_terms,
@@ -17003,6 +16988,8 @@ impl SearchEngine {
         A: Automaton,
         A::State: Clone,
     {
+        #[cfg(test)]
+        query_plan::stats::census();
         let cancellation = crate::lexical_cancellation::LexicalFlag::current();
         let searcher = self.index_reader.searcher();
         for reader in searcher.segment_readers() {
@@ -17082,23 +17069,24 @@ impl SearchEngine {
         // Every distinct word materializes independently (same scans, same
         // cache) — fan them out over the pool like the phrase path does.
         use rayon::prelude::*;
-        let materialized: Vec<(Box<dyn Query>, bool)> = merged_branches
+        let materialized: Vec<CachedTermSet> = merged_branches
             .par_iter()
             .map(|branches| {
-                self.single_regex_term_query(
+                self.materialize_term_set_in_scope(
                     branches,
                     &[],
                     text_field,
                     max_expansions,
-                    expansion_scope,
+                    SINGLE_WORD_POSTINGS_BUDGET,
+                    Some(expansion_scope),
                 )
             })
             .collect::<Result<_>>()?;
         let mut truncated = false;
         let mut word_queries: Vec<Box<dyn Query>> = Vec::with_capacity(materialized.len());
-        for (word_query, word_truncated) in materialized {
-            truncated |= word_truncated;
-            word_queries.push(word_query);
+        for entry in &materialized {
+            truncated |= entry.truncated;
+            word_queries.push(Box::new(TermSetQuery::new(entry.terms.iter().cloned())));
         }
         let min_required = match_mode.min_words(word_queries.len());
         let all_required = min_required >= word_queries.len();
@@ -17123,55 +17111,48 @@ impl SearchEngine {
             return Ok((query, truncated));
         }
 
-        // Section scope — pass 1: the sections carrying enough of the words.
+        // Section scope — pass 1: the sections carrying enough of the words,
+        // rarest word first, on the snapshot the words were expanded on.
         #[cfg(test)]
         lexical_checkpoint_tests::before_section_prepass();
-        let searcher = self.index_reader.searcher();
+        let searcher = &expansion_scope.searcher;
         let cancellation = &expansion_scope.cancellation;
-        let mut allowed: Option<HashSet<u64>> = None;
-        let mut section_word_counts: HashMap<u64, usize> = HashMap::new();
-        for word_query in &word_queries {
-            cancellation.check()?;
-            let word_query = match facets_query {
-                Some(fq) => Box::new(BooleanQuery::new(vec![
-                    (Occur::Must, word_query.box_clone()),
-                    (Occur::Must, fq.box_clone()),
-                ])),
-                None => word_query.box_clone(),
-            };
-            let sections =
-                searcher.search(cancellation.wrap(word_query).as_ref(), &SectionIdsCollector)?;
-            // A cancelled scan may have stopped early: never intersect its sections.
-            cancellation.check()?;
-            if !all_required {
-                truncated |= accumulate_section_counts(
-                    &mut section_word_counts,
-                    sections,
-                    SECTION_COUNT_BUDGET,
-                );
-                continue;
-            }
-            allowed = Some(match allowed {
-                None => sections,
-                Some(prev) => prev.intersection(&sections).copied().collect(),
-            });
-            if allowed.as_ref().is_some_and(HashSet::is_empty) {
-                // A word with no section in common — no section can ever
-                // contain all the words.
-                return Ok((Box::new(EmptyQuery), truncated));
-            }
+        let mut order: Vec<usize> = (0..word_queries.len()).collect();
+        order.sort_by_key(|&word| (materialized[word].postings, word));
+        let budget = if all_required {
+            usize::MAX
+        } else {
+            SECTION_COUNT_BUDGET
+        };
+        let (allowed, dropped) = crate::section_scope::sections_reaching(
+            &order,
+            min_required,
+            budget,
+            |word, allowed| {
+                cancellation.check()?;
+                let word_query = match facets_query {
+                    Some(fq) => Box::new(BooleanQuery::new(vec![
+                        (Occur::Must, word_queries[word].box_clone()),
+                        (Occur::Must, fq.box_clone()),
+                    ])),
+                    None => word_queries[word].box_clone(),
+                };
+                let collector = allowed.map_or_else(SectionIdsCollector::default, |allowed| {
+                    SectionIdsCollector::within(allowed)
+                });
+                let sections = searcher.search(cancellation.wrap(word_query).as_ref(), &collector);
+                // A cancelled scan may have stopped early or failed: report the cancellation.
+                cancellation.check()?;
+                Ok(sections?)
+            },
+        )?;
+        truncated |= dropped;
+        if allowed.is_empty() {
+            return Ok((Box::new(EmptyQuery), truncated));
         }
-        if !all_required {
-            let reaching: HashSet<u64> = section_word_counts
-                .into_iter()
-                .filter(|(_, count)| *count >= min_required)
-                .map(|(section, _)| section)
-                .collect();
-            if reaching.is_empty() {
-                return Ok((Box::new(EmptyQuery), truncated));
-            }
-            allowed = Some(reaching);
-        }
+        expansion_scope
+            .meter
+            .add(allowed.len() * std::mem::size_of::<u64>());
 
         // Pass 2: the lines that carry any query word, gated to the
         // intersected sections.
@@ -17184,7 +17165,7 @@ impl SearchEngine {
         Ok((
             Box::new(SectionFilteredQuery::new(
                 Box::new(union),
-                Arc::new(allowed.unwrap_or_default()),
+                Arc::new(allowed),
             )),
             truncated,
         ))
@@ -17342,13 +17323,20 @@ impl SearchEngine {
             max_expansions,
             postings_budget,
         };
+        // A plan being built keeps its own copy of the terms.
+        let metered = |entry: CachedTermSet| {
+            if let Some(scope) = scope {
+                scope.meter.add(entry.term_bytes());
+            }
+            entry
+        };
         if let Some(entry) = self.term_cache.lock().unwrap().get(&cache_key) {
-            return Ok(entry.clone());
+            return Ok(metered(entry.clone()));
         }
 
         let work = self.term_work.enter(cache_key.clone())?;
         if let Some(entry) = self.term_cache.lock().unwrap().get(&cache_key) {
-            return Ok(entry.clone());
+            return Ok(metered(entry.clone()));
         }
         #[cfg(test)]
         search_concurrency_tests::after_materialize_gate(&cache_key);
@@ -17445,7 +17433,11 @@ impl SearchEngine {
                 .map(|t| Term::from_field_text(text_field, &t.term))
                 .collect(),
         );
-        let entry = CachedTermSet { terms, truncated };
+        let entry = CachedTermSet {
+            terms,
+            truncated,
+            postings: kept.iter().map(|t| t.doc_freq).sum(),
+        };
         cancellation.check()?;
         let bytes = |key: &TermCacheKey, entry: &CachedTermSet| {
             [&key.branches, &key.typo_tokens, &key.facets]
@@ -17455,13 +17447,7 @@ impl SearchEngine {
                         + terms.iter().map(String::capacity).sum::<usize>()
                 })
                 .sum::<usize>()
-                + entry
-                    .terms
-                    .iter()
-                    .map(|term| {
-                        std::mem::size_of::<Term>() + term.value().as_str().map_or(0, str::len)
-                    })
-                    .sum::<usize>()
+                + entry.term_bytes()
         };
         let mut cache = self.term_cache.lock().unwrap();
         if self.memory_epoch.load(Ordering::Acquire) == memory_epoch
@@ -17477,7 +17463,7 @@ impl SearchEngine {
                 cache.pop_lru();
             }
         }
-        Ok(entry)
+        Ok(metered(entry))
     }
 
     /// Tokenizes `text` with the same `"hebrew"` analyzer the `text` field is

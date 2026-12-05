@@ -11975,17 +11975,21 @@ fn bounded_groups_keep_the_best_groups_in_any_arrival_order() {
 }
 
 #[test]
-fn accumulate_section_counts_respects_the_budget() {
-    let mut counts: HashMap<u64, usize> = HashMap::new();
+fn section_pre_pass_respects_the_budget() {
     // המילה הראשונה ממלאה את התקציב; סעיף חדש מהמילה השנייה נשמט עם
     // דגל, אבל סעיף שכבר נספר ממשיך להצטבר.
-    let truncated = accumulate_section_counts(&mut counts, (0..3u64).collect(), 3);
-    assert!(!truncated);
-    let truncated = accumulate_section_counts(&mut counts, HashSet::from([1u64, 99]), 3);
+    let words: [Vec<u64>; 3] = [vec![0, 1, 2], vec![1, 99], vec![]];
+    let (allowed, truncated) =
+        crate::section_scope::sections_reaching(&[0, 1, 2], 2, 3, |word, allowed| {
+            Ok(words[word]
+                .iter()
+                .copied()
+                .filter(|&s| allowed.as_ref().is_none_or(|a| a.contains(s)))
+                .collect())
+        })
+        .unwrap();
     assert!(truncated);
-    assert_eq!(counts.len(), 3);
-    assert_eq!(counts[&1], 2);
-    assert!(!counts.contains_key(&99));
+    assert_eq!(allowed.as_slice(), &[1]);
 }
 
 #[test]
