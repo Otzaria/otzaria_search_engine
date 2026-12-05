@@ -12058,6 +12058,7 @@ impl SseDecode for crate::api::search_engine::SemanticSearchResponse {
             has_more: var_hasMore,
             session_restarted: var_sessionRestarted,
             timings: var_timings,
+            lexical_count_skipped: false,
         };
     }
 }

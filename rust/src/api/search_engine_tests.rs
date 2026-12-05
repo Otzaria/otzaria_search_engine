@@ -13418,6 +13418,7 @@ mod semantic_sessions {
                 ResultsOrder::Relevance,
                 token,
                 None,
+                true,
             )
         };
         let token = SemanticCancellationToken::new();
@@ -13907,6 +13908,8 @@ mod semantic_sessions {
             assert!(response.semantic_available, "{query}");
         }
     }
+
+    include!("semantic_issue106_tests.rs");
 }
 
 /// A verification that an install overtook — it read bytes the install has since

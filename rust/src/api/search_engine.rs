@@ -1547,6 +1547,10 @@ pub struct SemanticSearchResponse {
     pub session_restarted: bool,
     /// Where the time went, by stage; `None` when the search never reached the semantic sidecar.
     pub timings: Option<SemanticTimings>,
+    /// A `SemanticOnly` search was asked not to count lexical matches: `lexical_total_count`
+    /// and `truncated` are not a count then. See [`SearchEngine::search_semantic_with_lexical_count`].
+    #[frb(default = false)]
+    pub lexical_count_skipped: bool,
 }
 
 /// A semantic hit whose passage [`SearchEngine::semantic_passage_highlights`] should mark: the
@@ -2720,6 +2724,7 @@ type SemanticRuntime = ();
 /// inputs needed to paint the *final page* the way the lexical API paints its
 /// own results.
 #[cfg(feature = "semantic-integration")]
+#[derive(Default)]
 struct SemanticLexicalPhase {
     candidates: Vec<SidecarLexicalCandidate>,
     total_count: u32,
@@ -2752,6 +2757,8 @@ struct SemanticRequest<'a> {
     match_nikud: bool,
     match_taamim: bool,
     ranking: &'a RankingProfile,
+    /// Whether a `SemanticOnly` search counts lexical matches; not part of the session key.
+    lexical_count: bool,
 }
 
 #[cfg(feature = "semantic-integration")]
@@ -2820,6 +2827,8 @@ struct SessionState {
     painter: Option<SemanticSnippetPainter>,
     lexical_total_count: u32,
     truncated: bool,
+    /// Whether `lexical_total_count` is a count: a `SemanticOnly` search may skip it.
+    lexical_counted: bool,
     total_count: u32,
     group_count: Option<u32>,
     executed_mode: SemanticExecutedMode,
@@ -2861,6 +2870,7 @@ impl Default for SessionState {
             painter: None,
             lexical_total_count: 0,
             truncated: false,
+            lexical_counted: false,
             total_count: 0,
             group_count: None,
             executed_mode: SemanticExecutedMode::Disabled,
@@ -2883,6 +2893,7 @@ impl SessionState {
         if let Some((count, truncated)) = expanded.lexical {
             self.lexical_total_count = count;
             self.truncated = truncated;
+            self.lexical_counted = true;
         }
         if expanded.highlight.is_some() {
             self.highlight = expanded.highlight;
@@ -2898,6 +2909,51 @@ impl SessionState {
         self.unverified = expanded.unverified;
         self.capped_request = expanded.capped_request.or(self.capped_request);
     }
+}
+
+/// Roughly what `entry` holds on the heap, for the sessions' byte budget. Note spans are
+/// counted by their inline size only.
+#[cfg(feature = "semantic-integration")]
+fn session_entry_bytes(entry: &SessionEntry) -> usize {
+    use std::mem::size_of;
+    let item = &entry.item;
+    let mut bytes = item.title.capacity()
+        + item.reference.capacity()
+        + item.text.capacity()
+        + item.file_path.capacity()
+        + item.merged.capacity()
+            * size_of::<otzaria_semantic_search::semantic::types::HybridMergedSibling>()
+        + entry.siblings.capacity() * size_of::<Option<DocAddress>>();
+    for sibling in &item.merged {
+        bytes +=
+            sibling.title.capacity() + sibling.reference.capacity() + sibling.file_path.capacity();
+    }
+    if let Some((_, document)) = &entry.hydrated {
+        bytes += document.title.capacity()
+            + document.reference.capacity()
+            + document.text.capacity()
+            + document.file_path.capacity()
+            + document.merged.capacity() * size_of::<MergedSibling>();
+    }
+    bytes
+}
+
+/// The lexical candidates one call has hydrated, by address in the session's searcher: a
+/// wider window's expansion hydrates only the candidates the narrower ones did not reach.
+#[cfg(feature = "semantic-integration")]
+#[derive(Default)]
+struct LexicalCandidateCache {
+    hydrated: HashMap<DocAddress, HydratedCandidate>,
+    /// A book's facets, read once per book.
+    book_facets: HashMap<String, Vec<String>>,
+}
+
+/// A candidate with everything but its score, which each expansion's search gives.
+#[cfg(feature = "semantic-integration")]
+struct HydratedCandidate {
+    candidate: SidecarLexicalCandidate,
+    status: TextStatus,
+    notes: NoteSpans,
 }
 
 /// What one or more expansions of a session found, applied to it once the search is served.
@@ -3007,6 +3063,18 @@ impl Expanded {
             ..later
         }
     }
+}
+
+/// A semantic search's lexical failure, unless its token was cancelled: the token stops the
+/// lexical work too, which then fails as a scan.
+fn semantic_lexical_error(
+    cancel: &SearchCancellation,
+    error: impl Into<SemanticError>,
+) -> SemanticError {
+    if cancel.is_cancelled() {
+        return SemanticError::cancelled();
+    }
+    error.into()
 }
 
 #[cfg(feature = "semantic-integration")]
@@ -6796,10 +6864,27 @@ impl SearchEngine {
         let searcher = self.index_reader.searcher();
         let phase = match fuzzy_distance {
             None => self.semantic_exact_lexical_candidates(
-                &searcher, query, facets, window, false, false, true, ranges,
+                &searcher,
+                query,
+                facets,
+                window,
+                false,
+                false,
+                true,
+                ranges,
+                &mut LexicalCandidateCache::default(),
             )?,
             Some(distance) => self.semantic_fuzzy_lexical_candidates(
-                &searcher, query, facets, window, distance, false, false, true, ranges,
+                &searcher,
+                query,
+                facets,
+                window,
+                distance,
+                false,
+                false,
+                true,
+                ranges,
+                &mut LexicalCandidateCache::default(),
             )?,
         };
         Ok(BenchLexicalPhase {
@@ -9221,6 +9306,7 @@ impl SearchEngine {
             ResultsOrder::Relevance,
             cancellation,
             line_ranges,
+            true,
         )
     }
 
@@ -9311,6 +9397,7 @@ impl SearchEngine {
             ResultsOrder::Relevance,
             cancellation,
             line_ranges,
+            true,
         )
     }
 
@@ -9360,7 +9447,74 @@ impl SearchEngine {
             order.unwrap_or(ResultsOrder::Relevance),
             cancellation,
             line_ranges,
+            true,
         )
+    }
+
+    /// [`Self::search_semantic_ordered`], where `lexical_count: false` lets a `SemanticOnly`
+    /// search skip its corpus-wide lexical count, which it otherwise waits for beside the
+    /// semantic half. The response then has `lexical_count_skipped` set, and
+    /// `lexical_total_count` 0. Other modes count as part of their lexical half regardless.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_semantic_with_lexical_count(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: Option<Vec<SemanticVote>>,
+        pagination_session_id: Option<String>,
+        order: Option<ResultsOrder>,
+        cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
+        lexical_count: bool,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        self.search_semantic_in_session(
+            query,
+            facets,
+            limit,
+            offset,
+            lexical_mode,
+            fuzzy_max_distance,
+            retrieval_mode,
+            grouping,
+            match_nikud,
+            match_taamim,
+            ranking,
+            votes.as_deref().unwrap_or_default(),
+            pagination_session_id,
+            order.unwrap_or(ResultsOrder::Relevance),
+            cancellation,
+            line_ranges,
+            lexical_count,
+        )
+    }
+
+    /// Ends the session of a result list the caller will not page again, so that it lets go
+    /// of what it holds; a page of it still running is not kept either. Its next page, if
+    /// asked anyway, restarts it.
+    pub fn end_semantic_session(&self, pagination_session_id: String) {
+        #[cfg(feature = "semantic-integration")]
+        self.semantic_sessions.end(&pagination_session_id);
+        let identity = paging_fingerprint(format_args!("id={pagination_session_id:?}"));
+        let mut identities = self
+            .paging_identities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // One in use stays: a second slot for the same id must never exist.
+        if identities
+            .peek(&identity)
+            .is_some_and(|slot| Arc::strong_count(slot) == 1)
+        {
+            identities.pop(&identity);
+        }
     }
 
     #[frb(ignore)]
@@ -9383,6 +9537,7 @@ impl SearchEngine {
         order: ResultsOrder,
         cancellation: &SemanticCancellationToken,
         line_ranges: Option<Vec<BookLineRange>>,
+        lexical_count: bool,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         search_cancellation::look(&cancellation.flag, SearchCheckpoint::Start)?;
         let ranges =
@@ -9513,6 +9668,7 @@ impl SearchEngine {
                 order,
                 cancellation,
                 &ranges,
+                lexical_count,
             )
         };
         let mut response = run(if restart { 0 } else { offset })?;
@@ -9554,6 +9710,7 @@ impl SearchEngine {
         order: ResultsOrder,
         cancellation: &SemanticCancellationToken,
         ranges: &Arc<crate::line_ranges::LineRanges>,
+        lexical_count: bool,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         #[cfg(not(feature = "semantic-integration"))]
         let _ = (votes, pagination_session_id);
@@ -9593,6 +9750,7 @@ impl SearchEngine {
                     started.elapsed().as_millis() as u64,
                     cancel,
                     ranges,
+                    lexical_count,
                 );
             };
             let request = SemanticRequest {
@@ -9607,6 +9765,7 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 ranking: &ranking,
+                lexical_count,
             };
 
             let searcher = self.index_reader.searcher();
@@ -9654,6 +9813,8 @@ impl SearchEngine {
                 key.options
                     .push_str(&format!(" order_epoch={epoch} votes={votes:?}"));
             }
+            // Taken before the lookup: a session ended after it is not kept again.
+            let ticket = self.semantic_sessions.ticket();
             // A search whose semantic half failed is searched again, but its pages still page;
             // a first page with marks other than its session's is ranked by them afresh.
             let kept = self.semantic_sessions.get(&key).filter(|kept| {
@@ -9732,6 +9893,7 @@ impl SearchEngine {
                 Additions::default()
             };
             let mut expanded: Option<Expanded> = None;
+            let mut candidates = LexicalCandidateCache::default();
             while revote || ((collect_all || session.len_with(&additions) < wanted) && !exhausted) {
                 // Try the already fused depth first after a vote. A wider window is useful
                 // only when the updated ranking cannot fill the requested page at that depth.
@@ -9752,6 +9914,16 @@ impl SearchEngine {
                 revote = false;
                 window = requested_window.min(u64::from(MAX_SEMANTIC_CANDIDATE_WINDOW)) as u32;
                 let first = session.window == 0 && expanded.is_none();
+                #[cfg(test)]
+                if crate::semantic_session::hooks::fresh_candidates() {
+                    candidates = LexicalCandidateCache::default();
+                }
+                // Once a session: by its first expansion, unless an earlier page skipped it.
+                let count = request.lexical_count
+                    && !session.state.lexical_counted
+                    && expanded
+                        .as_ref()
+                        .is_none_or(|earlier| earlier.lexical.is_none());
                 let step = self.expand_semantic_session(
                     &open,
                     &request,
@@ -9759,8 +9931,10 @@ impl SearchEngine {
                     &mut additions,
                     window,
                     first,
+                    count,
                     query_vector.as_deref(),
                     cancel,
+                    &mut candidates,
                 )?;
                 let at_cap = window >= MAX_SEMANTIC_CANDIDATE_WINDOW;
                 let needs_wider_window = !step.exhausted;
@@ -9800,6 +9974,27 @@ impl SearchEngine {
             session.state.query_vector = query_vector;
             if let Some(expanded) = expanded {
                 session.state.absorb(expanded);
+            }
+            if retrieval_mode == SemanticRetrievalMode::SemanticOnly
+                && request.lexical_count
+                && !session.state.lexical_counted
+            {
+                // A page served from a session whose earlier pages skipped the count.
+                let _cancel =
+                    crate::lexical_cancellation::LexicalFlag::from_semantic(cancel).enter();
+                let phase = self
+                    .semantic_lexical_phase(
+                        &request,
+                        &session.searcher,
+                        0,
+                        false,
+                        true,
+                        &mut candidates,
+                    )
+                    .map_err(|error| semantic_lexical_error(cancel, error))?;
+                session.state.lexical_total_count = phase.total_count;
+                session.state.truncated = phase.truncated;
+                session.state.lexical_counted = true;
             }
             let has_more = session.len() > (offset as usize).saturating_add(limit as usize);
 
@@ -10032,10 +10227,14 @@ impl SearchEngine {
                 has_more,
                 session_restarted,
                 timings: Some(timings),
+                lexical_count_skipped: retrieval_mode == SemanticRetrievalMode::SemanticOnly
+                    && !state.lexical_counted,
             };
             search_cancellation::look(cancel, SearchCheckpoint::ReturnPage)?;
             guard.show(offset, limit);
-            self.semantic_sessions.put(key, Arc::clone(&shared));
+            let bytes = guard.heap_bytes(session_entry_bytes);
+            self.semantic_sessions
+                .put(key, Arc::clone(&shared), bytes, ticket);
             Ok(response)
         }
 
@@ -10062,6 +10261,7 @@ impl SearchEngine {
                 started.elapsed().as_millis() as u64,
                 cancel,
                 ranges,
+                lexical_count,
             )
         }
     }
@@ -10469,7 +10669,8 @@ impl SearchEngine {
     }
 
     /// Fuse `session`'s search over a `window`, its two halves side by side, and take every
-    /// result the session lacks into `additions`; `first` also builds the highlight and count.
+    /// result the session lacks into `additions`; `first` also builds the highlight, and
+    /// `count` a `SemanticOnly` search's count.
     #[cfg(feature = "semantic-integration")]
     #[allow(clippy::too_many_arguments)]
     fn expand_semantic_session(
@@ -10480,8 +10681,10 @@ impl SearchEngine {
         additions: &mut Additions<SessionEntry>,
         window: u32,
         first: bool,
+        count: bool,
         query_vector: Option<&[f32]>,
         cancel: &SearchCancellation,
+        candidates: &mut LexicalCandidateCache,
     ) -> Result<Expanded, SemanticError> {
         #[cfg(test)]
         self.semantic_sessions
@@ -10536,14 +10739,29 @@ impl SearchEngine {
         };
 
         // The lexical phase on its own thread, the semantic half on this one, where a test's
-        // probes see it.
+        // probes see it. The token stops the lexical phase too, so neither waits on stale work.
         let semantic_started = Instant::now();
         let canonical = smart_query::canonical(request.query);
+        let lexical_cancel = crate::lexical_cancellation::LexicalFlag::from_semantic(cancel);
+        // `SemanticOnly` past its count has no lexical work, and no thread for it.
+        let lexical_work =
+            count || !matches!(request.retrieval_mode, SemanticRetrievalMode::SemanticOnly);
         let ((lexical, lexical_ms), (prepared, semantic_ms)) = std::thread::scope(|scope| {
-            let lexical = scope.spawn(|| {
-                let started = Instant::now();
-                let phase = self.semantic_lexical_phase(request, searcher, window, first);
-                (phase, elapsed_ms(started))
+            let lexical = lexical_work.then(move || {
+                #[cfg(test)]
+                let hook = crate::semantic_session::hooks::take_lexical_phase();
+                scope.spawn(move || {
+                    let _cancel = lexical_cancel.enter();
+                    #[cfg(test)]
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                    let started = Instant::now();
+                    let phase = self.semantic_lexical_phase(
+                        request, searcher, window, first, count, candidates,
+                    );
+                    (phase, elapsed_ms(started))
+                })
             });
             let prepared = self.plan_semantic_scan(open, request, &filters, &mut resolver, cancel);
             let prepared = prepared.and_then(|()| {
@@ -10555,20 +10773,26 @@ impl SearchEngine {
                     .map_err(|err| semantic_errors::search_error(&err, open.call()))
             });
             let semantic_ms = elapsed_ms(semantic_started);
-            let lexical = lexical
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            #[cfg(test)]
+            crate::semantic_session::hooks::after_semantic_half();
+            let lexical = match lexical {
+                Some(lexical) => lexical
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                None => (Ok(SemanticLexicalPhase::default()), 0.0),
+            };
             (lexical, (prepared, semantic_ms))
         });
+        // Before either half's error: a lexical phase the token stopped fails as a scan.
+        if cancel.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
         let prepared = match prepared {
             Err(error) if error.kind == SemanticErrorKind::Cancelled => return Err(error),
             prepared => prepared,
         };
         let lexical = lexical?;
         let prepared = prepared?;
-        if cancel.is_cancelled() {
-            return Err(SemanticError::cancelled());
-        }
 
         let SemanticLexicalPhase {
             candidates: lexical_candidates,
@@ -10674,7 +10898,7 @@ impl SearchEngine {
         }
 
         Ok(Expanded {
-            lexical: (first
+            lexical: (count
                 || !matches!(request.retrieval_mode, SemanticRetrievalMode::SemanticOnly))
             .then_some((lexical_total_count, truncated)),
             highlight,
@@ -10706,7 +10930,7 @@ impl SearchEngine {
     }
 
     /// The lexical half of one expansion, in `searcher`: the candidates of a `window`, or for
-    /// `SemanticOnly`, which discards them, the count alone, once a session.
+    /// `SemanticOnly`, which discards them, the count alone when `count` asks for it.
     #[cfg(feature = "semantic-integration")]
     fn semantic_lexical_phase(
         &self,
@@ -10714,9 +10938,11 @@ impl SearchEngine {
         searcher: &Searcher,
         window: u32,
         first: bool,
+        count: bool,
+        cache: &mut LexicalCandidateCache,
     ) -> Result<SemanticLexicalPhase, SemanticError> {
         if matches!(request.retrieval_mode, SemanticRetrievalMode::SemanticOnly) {
-            let count = if !first {
+            let count = if !count {
                 None
             } else {
                 Some(match request.lexical_mode {
@@ -10756,6 +10982,7 @@ impl SearchEngine {
                 request.match_taamim,
                 first,
                 request.ranges,
+                cache,
             )?,
             SemanticLexicalMode::Fuzzy => self.semantic_fuzzy_lexical_candidates(
                 searcher,
@@ -10767,6 +10994,7 @@ impl SearchEngine {
                 request.match_taamim,
                 first,
                 request.ranges,
+                cache,
             )?,
         })
     }
@@ -10925,22 +11153,36 @@ impl SearchEngine {
         latency_ms: u64,
         cancel: &SearchCancellation,
         ranges: &Arc<crate::line_ranges::LineRanges>,
+        lexical_count: bool,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         let fallback_reason = Some(why.message);
         let fallback_kind = Some(why.kind);
+        // The token stops the lexical work too, and a scan it stopped is the cancellation.
+        let _cancel = crate::lexical_cancellation::LexicalFlag::from_semantic(cancel).enter();
+        let lexical_error = |error: anyhow::Error| semantic_lexical_error(cancel, error);
+        #[cfg(all(test, feature = "semantic-integration"))]
+        if let Some(hook) = crate::semantic_session::hooks::take_lexical_phase() {
+            hook();
+        }
         if matches!(requested_mode, SemanticRetrievalMode::SemanticOnly) {
             let count = match lexical_mode {
-                SemanticLexicalMode::Exact => {
-                    self.count_smart_exact(query, facets, match_nikud, match_taamim, ranges)?
-                }
-                SemanticLexicalMode::Fuzzy => self.count_smart_fuzzy(
-                    query,
-                    facets,
-                    fuzzy_max_distance,
-                    match_nikud,
-                    match_taamim,
-                    ranges,
-                )?,
+                _ if !lexical_count => CountResult {
+                    count: 0,
+                    truncated: false,
+                },
+                SemanticLexicalMode::Exact => self
+                    .count_smart_exact(query, facets, match_nikud, match_taamim, ranges)
+                    .map_err(lexical_error)?,
+                SemanticLexicalMode::Fuzzy => self
+                    .count_smart_fuzzy(
+                        query,
+                        facets,
+                        fuzzy_max_distance,
+                        match_nikud,
+                        match_taamim,
+                        ranges,
+                    )
+                    .map_err(lexical_error)?,
             };
             search_cancellation::look(cancel, SearchCheckpoint::Fallback)?;
             return Ok(SemanticSearchResponse {
@@ -10960,6 +11202,7 @@ impl SearchEngine {
                 has_more: false,
                 session_restarted: false,
                 timings: None,
+                lexical_count_skipped: !lexical_count,
             });
         }
 
@@ -10968,29 +11211,33 @@ impl SearchEngine {
             SemanticGroupingMode::IdenticalText => ResultGrouping::IdenticalText,
         });
         let page = match lexical_mode {
-            SemanticLexicalMode::Exact => self.search_and_count_smart_exact(
-                query,
-                facets,
-                limit,
-                offset,
-                match_nikud,
-                match_taamim,
-                grouping,
-                order,
-                ranges,
-            )?,
-            SemanticLexicalMode::Fuzzy => self.search_and_count_smart_fuzzy(
-                query,
-                facets,
-                limit,
-                offset,
-                fuzzy_max_distance,
-                match_nikud,
-                match_taamim,
-                grouping,
-                order,
-                ranges,
-            )?,
+            SemanticLexicalMode::Exact => self
+                .search_and_count_smart_exact(
+                    query,
+                    facets,
+                    limit,
+                    offset,
+                    match_nikud,
+                    match_taamim,
+                    grouping,
+                    order,
+                    ranges,
+                )
+                .map_err(lexical_error)?,
+            SemanticLexicalMode::Fuzzy => self
+                .search_and_count_smart_fuzzy(
+                    query,
+                    facets,
+                    limit,
+                    offset,
+                    fuzzy_max_distance,
+                    match_nikud,
+                    match_taamim,
+                    grouping,
+                    order,
+                    ranges,
+                )
+                .map_err(lexical_error)?,
         };
         let hl = HighlightConfig::default();
         let results: Vec<SemanticSearchResult> = page
@@ -11064,6 +11311,7 @@ impl SearchEngine {
             has_more,
             session_restarted: false,
             timings: None,
+            lexical_count_skipped: false,
         })
     }
 
@@ -14010,7 +14258,8 @@ impl SearchEngine {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (query, truncated) = self.build_smart_exact_query(query, facets, &voc, true, ranges)?;
         Ok(CountResult {
-            count: self.run_count(query)?,
+            count: self
+                .run_count(crate::lexical_cancellation::LexicalFlag::current().wrap(query))?,
             truncated,
         })
     }
@@ -14030,6 +14279,7 @@ impl SearchEngine {
         match_taamim: bool,
         with_highlight: bool,
         ranges: &Arc<crate::line_ranges::LineRanges>,
+        cache: &mut LexicalCandidateCache,
     ) -> Result<SemanticLexicalPhase> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
@@ -14041,6 +14291,7 @@ impl SearchEngine {
                 limit,
                 truncated,
                 None,
+                cache,
             );
         }
 
@@ -14067,6 +14318,7 @@ impl SearchEngine {
             limit,
             truncated,
             Some(highlight),
+            cache,
         )
     }
 
@@ -14082,6 +14334,7 @@ impl SearchEngine {
         match_taamim: bool,
         with_highlight: bool,
         ranges: &Arc<crate::line_ranges::LineRanges>,
+        cache: &mut LexicalCandidateCache,
     ) -> Result<SemanticLexicalPhase> {
         let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
@@ -14094,6 +14347,7 @@ impl SearchEngine {
                 limit,
                 truncated,
                 None,
+                cache,
             );
         }
         // Mark-free for the same reason as the exact path. A fuzzy automaton
@@ -14107,7 +14361,14 @@ impl SearchEngine {
             self.smart_fuzzy_highlight_plan(s, query, max_distance, &SearchText::new(false, false))
         });
         let highlight = plan_query.map(|query| SemanticHighlight { query, phrase });
-        self.semantic_candidates_from_query(searcher, search_query, limit, truncated, highlight)
+        self.semantic_candidates_from_query(
+            searcher,
+            search_query,
+            limit,
+            truncated,
+            highlight,
+            cache,
+        )
     }
 
     /// Build the painter for one page of sidecar results. Separate from
@@ -14143,11 +14404,66 @@ impl SearchEngine {
         limit: u32,
         truncated: bool,
         highlight: Option<SemanticHighlight>,
+        cache: &mut LexicalCandidateCache,
     ) -> Result<SemanticLexicalPhase> {
+        let cancellation = crate::lexical_cancellation::LexicalFlag::current();
+        let query = cancellation.wrap(query);
         let collector = TopDocs::with_limit(limit as usize).order_by_score();
         let (hits, total_count): (Vec<(Score, DocAddress)>, usize) =
             searcher.search(&*query, &(collector, Count))?;
+        cancellation.check()?;
+        self.hydrate_semantic_candidates(searcher, &hits, cache, &cancellation)?;
 
+        let mut candidates = Vec::with_capacity(hits.len());
+        let mut text_status = HashMap::new();
+        let mut notes = HashMap::new();
+        for &(score, address) in &hits {
+            let hydrated = &cache.hydrated[&address];
+            let candidate = &hydrated.candidate;
+            if hydrated.status != TextStatus::Ok {
+                text_status.insert(candidate.line_id, hydrated.status);
+            } else if !hydrated.notes.is_empty() {
+                notes.insert(
+                    (candidate.file_path.clone(), candidate.line_id),
+                    hydrated.notes.clone(),
+                );
+            }
+            candidates.push(SidecarLexicalCandidate {
+                bm25_score: score,
+                ..candidate.clone()
+            });
+        }
+        Ok(SemanticLexicalPhase {
+            candidates,
+            total_count: total_count as u32,
+            truncated,
+            highlight,
+            text_status,
+            notes,
+        })
+    }
+
+    /// Hydrate the `hits` that `cache` lacks: stored fields, columns and texts.
+    #[cfg(feature = "semantic-integration")]
+    fn hydrate_semantic_candidates(
+        &self,
+        searcher: &Searcher,
+        hits: &[(Score, DocAddress)],
+        cache: &mut LexicalCandidateCache,
+        cancellation: &crate::lexical_cancellation::LexicalFlag,
+    ) -> Result<()> {
+        let missing: Vec<DocAddress> = hits
+            .iter()
+            .map(|&(_, address)| address)
+            .filter(|address| !cache.hydrated.contains_key(address))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.semantic_sessions
+            .hydrated
+            .fetch_add(missing.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let title_f = self.schema.get_field("title")?;
         let reference_f = self.schema.get_field("reference")?;
         let id_f = self.schema.get_field("id")?;
@@ -14156,44 +14472,45 @@ impl SearchEngine {
         let file_path_f = self.schema.get_field("filePath")?;
 
         let mut loader = DocumentLoader::new(searcher);
-        let documents = hits
+        let documents = missing
             .iter()
-            .map(|&(_, address)| Ok((address, loader.load(address)?)))
+            .map(|&address| Ok((address, loader.load(address)?)))
             .collect::<Result<Vec<_>>>()?;
-        // The whole candidate window's library rows in one transaction.
+        cancellation.check()?;
+        // The new candidates' library rows in one transaction.
         let texts =
             Self::resolve_hit_texts(&self.schema, searcher, &documents, HitRendering::Plain)?;
+        cancellation.check()?;
 
-        let mut candidates = Vec::with_capacity(hits.len());
-        let mut text_status = HashMap::new();
-        let mut notes = HashMap::new();
-        // A book's facets are the book's, as the resolver reads them: once per book.
+        // Columns once per segment; a book's facets are the book's, as the resolver reads
+        // them: once per book.
+        let mut columns: HashMap<
+            SegmentOrdinal,
+            (SectionIdColumn, tantivy::columnar::Column<u64>),
+        > = HashMap::new();
         let mut facet_readers: HashMap<SegmentOrdinal, tantivy::fastfield::FacetReader> =
             HashMap::new();
-        let mut book_facets: HashMap<String, Vec<String>> = HashMap::new();
-        for (((score, _), (address, document)), text) in hits.iter().zip(&documents).zip(texts) {
+        for ((address, document), text) in documents.iter().zip(texts) {
             let reader = searcher.segment_reader(address.segment_ord);
-            let fast = reader.fast_fields();
-            let section_id = SectionIdColumn::open(reader)?
-                .first(address.doc_id)
-                .unwrap_or_default();
-            let line_hash = fast
-                .u64("lineHash")?
-                .first(address.doc_id)
-                .unwrap_or_default();
+            let (sections, line_hashes) = match columns.entry(address.segment_ord) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert((
+                    SectionIdColumn::open(reader)?,
+                    reader.fast_fields().u64("lineHash")?,
+                )),
+            };
+            let section_id = sections.first(address.doc_id).unwrap_or_default();
+            let line_hash = line_hashes.first(address.doc_id).unwrap_or_default();
             let line_id = document
                 .get_first(id_f)
                 .and_then(|value| value.as_u64())
                 .unwrap_or_default();
-            if text.status != TextStatus::Ok {
-                text_status.insert(line_id, text.status);
-            }
             let file_path = document
                 .get_first(file_path_f)
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let facets = match book_facets.get(&file_path) {
+            let facets = match cache.book_facets.get(&file_path) {
                 Some(facets) => facets.clone(),
                 None => {
                     let facet_reader = match facet_readers.entry(address.segment_ord) {
@@ -14210,14 +14527,11 @@ impl SearchEngine {
                     }
                     facets.sort();
                     facets.dedup();
-                    book_facets.insert(file_path.clone(), facets.clone());
+                    cache.book_facets.insert(file_path.clone(), facets.clone());
                     facets
                 }
             };
-            if text.status == TextStatus::Ok && !text.notes.is_empty() {
-                notes.insert((file_path.clone(), line_id), text.notes);
-            }
-            candidates.push(SidecarLexicalCandidate {
+            let candidate = SidecarLexicalCandidate {
                 title: document
                     .get_first(title_f)
                     .and_then(|value| value.as_str())
@@ -14241,18 +14555,19 @@ impl SearchEngine {
                     .and_then(|value| value.as_bool())
                     .unwrap_or_default(),
                 file_path,
-                bm25_score: *score,
+                bm25_score: 0.0,
                 facets,
-            });
+            };
+            cache.hydrated.insert(
+                *address,
+                HydratedCandidate {
+                    candidate,
+                    status: text.status,
+                    notes: text.notes,
+                },
+            );
         }
-        Ok(SemanticLexicalPhase {
-            candidates,
-            total_count: total_count as u32,
-            truncated,
-            highlight,
-            text_status,
-            notes,
-        })
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -17968,7 +18283,8 @@ impl SearchEngine {
         let (query, truncated) =
             self.build_smart_fuzzy_query(query, facets, max_distance, &voc, false, ranges)?;
         Ok(CountResult {
-            count: self.run_count(query)?,
+            count: self
+                .run_count(crate::lexical_cancellation::LexicalFlag::current().wrap(query))?,
             truncated,
         })
     }
