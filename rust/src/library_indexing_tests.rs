@@ -657,26 +657,35 @@ fn a_book_that_panics_fails_alone_and_the_batch_finishes() {
     conn.execute_batch("COMMIT").unwrap();
     drop(conn);
     configure_line_source(db.display().to_string()).unwrap();
-    let mut engine = new_engine(&dir.path().join("index"));
-    engine.open_index_writer().unwrap();
-    let engine = std::sync::Arc::new(engine);
-    crate::library_indexing::PANIC_ON_BOOK.store(1, std::sync::atomic::Ordering::Relaxed);
-    let (done, results) = std::sync::mpsc::channel();
-    let batch = engine.clone();
-    std::thread::spawn(move || {
-        let inputs: Vec<LibraryBookInput> = (1..=8)
-            .map(|book| library_input(book, &format!("ספר {book}")))
-            .collect();
-        let _ = done.send(batch.add_library_books(inputs, &IndexingCancellationToken::new()));
-    });
-    let results = results.recv_timeout(std::time::Duration::from_secs(60));
-    crate::library_indexing::PANIC_ON_BOOK.store(i64::MIN, std::sync::atomic::Ordering::Relaxed);
-    let results = results.expect("the batch finishes").unwrap();
-    assert_eq!(crate::indexing_diagnostics::snapshot().reserved_bytes, 0);
-    assert_eq!(results[0].status, LibraryBookStatus::Failed);
-    assert!(results[1..]
-        .iter()
-        .all(|r| r.status == LibraryBookStatus::Indexed));
+    // Before its read, and after its transient copies were charged.
+    for (run, hook) in [
+        &crate::library_indexing::PANIC_ON_BOOK,
+        &crate::library_indexing::PANIC_AFTER_READ,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut engine = new_engine(&dir.path().join(format!("index{run}")));
+        engine.open_index_writer().unwrap();
+        let engine = std::sync::Arc::new(engine);
+        hook.store(1, std::sync::atomic::Ordering::Relaxed);
+        let (done, results) = std::sync::mpsc::channel();
+        let batch = engine.clone();
+        std::thread::spawn(move || {
+            let inputs: Vec<LibraryBookInput> = (1..=8)
+                .map(|book| library_input(book, &format!("ספר {book}")))
+                .collect();
+            let _ = done.send(batch.add_library_books(inputs, &IndexingCancellationToken::new()));
+        });
+        let results = results.recv_timeout(std::time::Duration::from_secs(60));
+        hook.store(i64::MIN, std::sync::atomic::Ordering::Relaxed);
+        let results = results.expect("the batch finishes").unwrap();
+        assert_eq!(crate::indexing_diagnostics::snapshot().reserved_bytes, 0);
+        assert_eq!(results[0].status, LibraryBookStatus::Failed);
+        assert!(results[1..]
+            .iter()
+            .all(|r| r.status == LibraryBookStatus::Indexed));
+    }
 }
 
 // ── Schema 7: footnote bodies in `line_note` ──────────────────────────────────────────
@@ -1581,10 +1590,28 @@ fn normal_preparation_avoids_medium_book_spools_without_changing_documents() {
     let mut engine = new_engine(&directory.path().join("index"));
     engine.open_index_writer().unwrap();
     let mut expected = None;
-    for economy in [false, true] {
+    let normal = engine.library_preparation_policy();
+    // Normal, normal streamed because its copies do not fit the batch's room, economy.
+    for (economy, room) in [
+        (false, None),
+        (false, Some(normal.reservation())),
+        (true, None),
+    ] {
         engine.set_economy_indexing(economy).unwrap();
-        let Outcome::Prepared(mut prepared) = crate::library_indexing::prepare(&engine, &input)
-        else {
+        let outcome = match room {
+            Some(room) => {
+                let (outcome, used, _) = crate::library_indexing::prepare_with_memory(
+                    &engine,
+                    &input,
+                    normal,
+                    4 * room as u64,
+                );
+                assert!(!used.allow_full_book);
+                outcome
+            }
+            None => crate::library_indexing::prepare(&engine, &input),
+        };
+        let Outcome::Prepared(mut prepared) = outcome else {
             panic!("preparation failed");
         };
         assert_eq!(prepared.spooled_documents.is_some(), economy);
@@ -1611,4 +1638,178 @@ fn normal_preparation_avoids_medium_book_spools_without_changing_documents() {
             expected = Some(actual);
         }
     }
+}
+
+/// Every prepared document of a book as JSON, in order, with its stamps.
+fn prepared_digest(
+    engine: &SearchEngine,
+    outcome: Outcome,
+) -> (Vec<String>, u64, u64, u64, TextStorage) {
+    let Outcome::Prepared(mut prepared) = outcome else {
+        panic!("preparation failed");
+    };
+    let schema = engine.searcher_for_tests().schema().clone();
+    let mut documents = Vec::new();
+    prepared
+        .for_each_document(|document| {
+            documents.push(tantivy::Document::to_json(&document, &schema));
+            Ok(())
+        })
+        .unwrap();
+    (
+        documents,
+        prepared.content_hash,
+        prepared.text_hash,
+        prepared.metadata_hash,
+        prepared.text_storage,
+    )
+}
+
+#[test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn nikud_notes_and_an_oversized_line_prepare_alike_whole_streamed_and_in_economy() {
+    use crate::indexing_buffers::PreparationPolicy;
+    let _guard = crate::external_text_tests::guard();
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = dir.path().join("seforim.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE book (id INTEGER PRIMARY KEY NOT NULL, title TEXT NOT NULL);
+         CREATE TABLE line (id INTEGER PRIMARY KEY NOT NULL, bookId INTEGER NOT NULL,
+                            lineIndex INTEGER NOT NULL);
+         CREATE INDEX idx_line_book_index ON line(bookId, lineIndex);
+         CREATE TABLE line_content (id INTEGER PRIMARY KEY NOT NULL, content TEXT);
+         CREATE TABLE line_note (lineId INTEGER NOT NULL, noteIndex INTEGER NOT NULL,
+                                 charPos INTEGER NOT NULL, hasMarker INTEGER NOT NULL,
+                                 body TEXT NOT NULL, PRIMARY KEY (lineId, noteIndex)) WITHOUT ROWID;
+         INSERT INTO book VALUES (1, 'מנוקד');
+         BEGIN;",
+    )
+    .unwrap();
+    const HUGE: usize = 700;
+    let huge = "מילה וּמִלָּה ".repeat((2 << 20) / 22);
+    let mut ordinal_of_huge = 0;
+    let mut ordinal = 0;
+    for row in 0..1_200i64 {
+        let content = match row {
+            0 => "<h1>ספר מנוקד</h1>".to_string(),
+            r if r as usize == HUGE => {
+                ordinal_of_huge = ordinal;
+                huge.clone()
+            }
+            r if r % 50 == 1 => format!("<h2>פרק {r}</h2>"),
+            r if r % 7 == 2 => "וַיֹּאמֶר אֱלֹהִים יְהִי אוֹר וַיְהִי אוֹר ".repeat(4),
+            r if r % 11 == 3 => format!("גוף<sup class=\"footnote-marker\">א</sup> המשך {r}"),
+            // A note that crosses into the next line of the text.
+            r if r % 13 == 4 => format!(
+                "תחילה<sup class=\"footnote-marker\">ב</sup><i class=\"footnote\">הערה\nנמשכת</i> סוף {r}"
+            ),
+            r => format!("שורה רגילה {r} עם בְּרֵאשִׁית בָּרָא"),
+        };
+        ordinal += 1 + content.matches('\n').count();
+        conn.execute(
+            "INSERT INTO line (id, bookId, lineIndex) VALUES (?1, 1, ?1)",
+            [row],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO line_content (id, content) VALUES (?1, ?2)",
+            rusqlite::params![row, content],
+        )
+        .unwrap();
+        if row % 11 == 3 {
+            conn.execute(
+                "INSERT INTO line_note VALUES (?1, 0, -1, 1, ?2)",
+                rusqlite::params![row, format!("הערה מנוקדת וְזֶה {row}")],
+            )
+            .unwrap();
+        }
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    drop(conn);
+    configure_line_source(db.display().to_string()).unwrap();
+    let mut engine = new_engine(&dir.path().join("index"));
+    engine.open_index_writer().unwrap();
+    let input = library_input(1, "מנוקד");
+    let normal = engine.library_preparation_policy();
+    let economy = PreparationPolicy::new(true, 1);
+    let tight = PreparationPolicy {
+        text_bytes: 4 << 20,
+        ..normal
+    };
+
+    let expected = prepared_digest(&engine, crate::library_indexing::prepare(&engine, &input));
+    let (streamed, used, _) = crate::library_indexing::prepare_with_memory(
+        &engine,
+        &input,
+        tight,
+        4 * tight.reservation() as u64,
+    );
+    assert!(!used.allow_full_book, "the whole book did not fit");
+    assert_eq!(prepared_digest(&engine, streamed), expected);
+    let (economical, used, extra) =
+        crate::library_indexing::prepare_with_memory(&engine, &input, economy, 64 << 30);
+    assert_eq!(used, economy);
+    assert_eq!(prepared_digest(&engine, economical), expected);
+    // The window holding the oversized line is charged with it.
+    assert!(extra >= 4 * (economy.window_bytes + huge.len()));
+
+    let (documents, ..) = &expected;
+    assert_eq!(documents.len(), ordinal);
+    let largest = documents.iter().max_by_key(|json| json.len()).unwrap();
+    let id = serde_json::from_str::<serde_json::Value>(largest).unwrap()["id"][0]
+        .as_u64()
+        .unwrap();
+    let book_number = u64::from(engine.book_number(&input.file_path).unwrap());
+    assert_eq!(id, (book_number << 32) + ordinal_of_huge as u64 + 1);
+}
+
+#[test]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn memory_falling_mid_batch_streams_later_books_with_the_same_results() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _guard = crate::external_text_tests::guard();
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = dir.path().join("budget.db");
+    let inputs = preparation_budget_fixture(&db, 6, 400);
+    configure_line_source(db.display().to_string()).unwrap();
+    let index = |name: &str, samples: Option<usize>| {
+        let mut engine = new_engine(&dir.path().join(name));
+        engine.open_index_writer().unwrap();
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let sampler = samples.map(|plenty| {
+            let calls = calls.clone();
+            std::sync::Arc::new(move || {
+                let available = if calls.fetch_add(1, Ordering::Relaxed) < plenty {
+                    16u64 << 30
+                } else {
+                    64 << 20
+                };
+                Some(crate::memory_budget::SystemMemory { available })
+            }) as std::sync::Arc<dyn Fn() -> _ + Send + Sync>
+        });
+        crate::library_indexing::MEMORY_SAMPLER.with(|cell| *cell.borrow_mut() = sampler);
+        let before = crate::indexing_diagnostics::snapshot().pressure_books;
+        let results = engine
+            .add_library_books(inputs.clone(), &IndexingCancellationToken::new())
+            .unwrap();
+        crate::library_indexing::MEMORY_SAMPLER.with(|cell| *cell.borrow_mut() = None);
+        let pressured = crate::indexing_diagnostics::snapshot().pressure_books - before;
+        assert_eq!(crate::indexing_diagnostics::snapshot().reserved_bytes, 0);
+        engine.commit().unwrap();
+        let summary: Vec<_> = results
+            .iter()
+            .map(|r| (r.book_id, r.status, r.docs, r.content_hash, r.text_hash))
+            .collect();
+        (summary, stored_documents(&engine), pressured)
+    };
+    let (expected, expected_documents, _) = index("calm", None);
+    // Budget::new and the first two admissions see plenty; later books stream.
+    let (actual, documents, pressured) = index("pressured", Some(3));
+    assert!(expected
+        .iter()
+        .all(|(_, status, ..)| *status == LibraryBookStatus::Indexed));
+    assert_eq!(actual, expected);
+    assert_eq!(documents, expected_documents);
+    assert!(pressured >= 3, "{pressured} books streamed under pressure");
 }

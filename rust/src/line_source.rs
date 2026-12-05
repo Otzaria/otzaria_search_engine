@@ -372,6 +372,8 @@ pub(crate) struct IndexingText {
     pub data_uri_rows: crate::indexing_buffers::OrdinalBuffer,
     /// The book has `line_note` rows, put back in its text.
     pub has_notes: bool,
+    /// The longest row as pushed to `text`: no line of the text is longer.
+    pub max_row_bytes: usize,
 }
 
 /// Streams valid notes in line/note order, decoding bodies as strictly as source rows.
@@ -885,7 +887,9 @@ impl LineStore {
                     }
                 }
                 first_row_bom |= book.rows == 0 && bytes.starts_with(BOM);
-                book.text.push_str(&prepare_row(&bytes, false))?;
+                let row = prepare_row(&bytes, false);
+                book.max_row_bytes = book.max_row_bytes.max(row.len());
+                book.text.push_str(&row)?;
                 book.rows += 1;
             }
             if let Some(query) = &mut note_query {

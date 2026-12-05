@@ -11508,14 +11508,7 @@ impl SearchEngine {
     // Bound the original full-book parallel preparation by both bytes and rows.
     // Oversized books retain the streaming safety path; economy always streams.
     fn normal_fast_preparation(text: &str, policy: PreparationPolicy) -> bool {
-        policy.allow_full_book
-            && text.len() <= policy.text_bytes
-            && text
-                .bytes()
-                .filter(|byte| *byte == b'\n')
-                .take(65_536)
-                .count()
-                < 65_536
+        policy.full_book(text.as_bytes())
     }
 
     fn prepare_text_book_fast(

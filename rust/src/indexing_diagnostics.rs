@@ -14,6 +14,9 @@ static ACTIVE_PREPARATIONS: AtomicU64 = AtomicU64::new(0);
 static PEAK_PREPARATIONS: AtomicU64 = AtomicU64::new(0);
 static RESERVED: AtomicU64 = AtomicU64::new(0);
 static PEAK_RESERVED: AtomicU64 = AtomicU64::new(0);
+static STREAMED_BOOKS: AtomicU64 = AtomicU64::new(0);
+static PRESSURE_BOOKS: AtomicU64 = AtomicU64::new(0);
+static PREPARATION_ROOM: AtomicU64 = AtomicU64::new(0);
 
 /// A process-local library-preparation/enqueue reservation hint for scheduling.
 /// Excludes reservation gaps, final commit and background writer work. A positive
@@ -35,10 +38,17 @@ pub struct IndexingDiagnostics {
     pub prepare_micros: u64,
     pub active_preparations: u64,
     pub peak_active_preparations: u64,
-    /// Admission reservations, including completed books waiting to enqueue.
-    /// This is a capacity bound, not the bytes actually allocated.
+    /// Admission reservations plus each read book's estimated transient copies and SQLite
+    /// connection, including completed books waiting to enqueue. This is a capacity
+    /// bound, not the bytes actually allocated.
     pub reserved_bytes: u64,
     pub peak_reserved_bytes: u64,
+    /// Books that fit the whole-book path but streamed because their copies did not fit.
+    pub streamed_books: u64,
+    /// Books admitted with the streaming policy because available memory fell mid-batch.
+    pub pressure_books: u64,
+    /// The last sampled preparation room in bytes; 0 when memory is unknown.
+    pub preparation_room_bytes: u64,
 }
 
 pub fn snapshot() -> IndexingDiagnostics {
@@ -54,6 +64,9 @@ pub fn snapshot() -> IndexingDiagnostics {
         peak_active_preparations: PEAK_PREPARATIONS.load(Ordering::Relaxed),
         reserved_bytes: RESERVED.load(Ordering::Relaxed),
         peak_reserved_bytes: PEAK_RESERVED.load(Ordering::Relaxed),
+        streamed_books: STREAMED_BOOKS.load(Ordering::Relaxed),
+        pressure_books: PRESSURE_BOOKS.load(Ordering::Relaxed),
+        preparation_room_bytes: PREPARATION_ROOM.load(Ordering::Relaxed),
     }
 }
 
@@ -65,6 +78,8 @@ pub fn reset() {
         &LOCK_HOLD,
         &SOURCE_READ,
         &PREPARE,
+        &STREAMED_BOOKS,
+        &PRESSURE_BOOKS,
     ] {
         counter.store(0, Ordering::Relaxed);
     }
@@ -142,6 +157,15 @@ pub(crate) fn source_read(duration: Duration) {
 }
 pub(crate) fn prepare(duration: Duration) {
     PREPARE.fetch_add(duration.as_micros() as u64, Ordering::Relaxed);
+}
+pub(crate) fn streamed_book() {
+    STREAMED_BOOKS.fetch_add(1, Ordering::Relaxed);
+}
+pub(crate) fn pressure_book() {
+    PRESSURE_BOOKS.fetch_add(1, Ordering::Relaxed);
+}
+pub(crate) fn preparation_room(room: Option<usize>) {
+    PREPARATION_ROOM.store(room.map_or(0, |room| room as u64), Ordering::Relaxed);
 }
 pub(crate) fn source_lock(wait: Duration, hold: Duration) {
     LOCK_WAIT.fetch_add(wait.as_nanos() as u64, Ordering::Relaxed);
