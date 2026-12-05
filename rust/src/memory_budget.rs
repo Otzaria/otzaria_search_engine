@@ -361,6 +361,10 @@ fn cgroup_room(limit: u64, current: u64, stat: &str) -> u64 {
 #[cfg(any(target_os = "macos", test))]
 const APPLE_FLOOR: u64 = 512 << 20;
 
+/// The least available memory with which [`writer_budget`] still opens the writer.
+#[cfg(any(target_os = "ios", test))]
+const WRITER_OPENS: u64 = WRITER_SHARE_OF_AVAILABLE * MIN_WRITER_HEAP as u64;
+
 /// The share of physical memory the kernel's memorystatus reports free or reclaimable.
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn apple_available(memsize: u64, level: u64) -> u64 {
@@ -434,10 +438,12 @@ pub(crate) fn system_memory() -> Option<SystemMemory> {
     Some(SystemMemory { available })
 }
 
-/// No floor: refusing to open the writer beats being killed by jetsam.
+/// Floored only to what keeps the writer opening as it did with no reading.
 #[cfg(target_os = "ios")]
 pub(crate) fn system_memory() -> Option<SystemMemory> {
-    let available = apple::proc_available_memory().or_else(apple::memorystatus_available)?;
+    let available = apple::proc_available_memory()
+        .or_else(apple::memorystatus_available)?
+        .max(WRITER_OPENS);
     Some(SystemMemory { available })
 }
 
@@ -646,6 +652,20 @@ mod tests {
             merge_doc_limit(floor),
             APPLE_FLOOR / 4 / MERGE_BYTES_PER_DOC
         );
+    }
+
+    #[test]
+    fn the_ios_floor_is_exactly_what_opens_the_writer() {
+        for (ceiling, threads, economy) in [(50_000_000, 1, false), (50_000_000, 1, true)] {
+            let floor = writer_budget(ceiling, threads, economy, memory(WRITER_OPENS)).unwrap();
+            assert_eq!(floor.heap_bytes, MIN_WRITER_HEAP);
+            assert_eq!(
+                writer_budget(ceiling, threads, economy, memory(WRITER_OPENS - 1)),
+                None
+            );
+        }
+        let streaming = crate::indexing_buffers::PreparationPolicy::new(true, 1);
+        assert!(streaming.limited_by(memory(WRITER_OPENS)).is_some());
     }
 
     #[cfg(target_os = "macos")]
