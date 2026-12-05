@@ -366,9 +366,12 @@ impl Budget {
         }
     }
 
-    /// What everything in flight may take: the room when known, else the batch's limit.
-    fn total(&self, state: &BudgetState) -> usize {
-        state.room.unwrap_or(self.limit)
+    /// Whether `bytes` more in flight fit the room. Unknown memory gates nothing beyond
+    /// the reservations, as before transient charges.
+    fn fits(state: &BudgetState, bytes: usize) -> bool {
+        state
+            .room
+            .is_none_or(|room| state.in_flight.saturating_add(bytes) <= room)
     }
 
     /// Pressure applies at once; relief only past a quarter more, so admission does not flap.
@@ -406,8 +409,7 @@ impl Budget {
                 };
                 let bytes = policy.reservation();
                 if state.in_flight == 0
-                    || (state.reserved.saturating_add(bytes) <= cap
-                        && state.in_flight.saturating_add(bytes) <= self.total(&state))
+                    || (state.reserved.saturating_add(bytes) <= cap && Self::fits(&state, bytes))
                 {
                     if policy != self.policy {
                         crate::indexing_diagnostics::pressure_book();
@@ -439,7 +441,7 @@ impl Budget {
     ) -> (PreparationPolicy, usize) {
         let mut state = self.state.lock().unwrap();
         let mut extra = policy.transient_bytes(text_len, max_line, full);
-        if full && state.in_flight.saturating_add(extra) > self.total(&state) {
+        if full && !Self::fits(&state, extra) {
             policy.allow_full_book = false;
             extra = policy.transient_bytes(text_len, max_line, false);
             crate::indexing_diagnostics::streamed_book();
@@ -652,6 +654,28 @@ mod tests {
     use crate::indexing_buffers::SQLITE_CONNECTION_BYTES;
 
     const MIB: usize = 1 << 20;
+
+    #[test]
+    fn unknown_memory_keeps_whole_books_and_admission_as_before_transient_charges() {
+        let _guard = crate::external_text_tests::guard();
+        let policy = PreparationPolicy::new(false, 16);
+        let unknown = Budget::new(policy, Arc::new(|| None), Duration::ZERO);
+        let full = 3 * 32 * MIB + SQLITE_CONNECTION_BYTES;
+        for index in 0..policy.book_workers {
+            assert_eq!(unknown.admit(index, &|| false), Some(policy));
+        }
+        // Every worker busy: a whole book still takes the whole-book path.
+        assert_eq!(unknown.grow(policy, true, 32 * MIB, 100), (policy, full));
+        // Its charge, still in flight, does not hold back the next admission either.
+        unknown.release(policy.reservation(), 0);
+        assert!(state(&unknown).1 + policy.reservation() > unknown.limit);
+        assert_eq!(unknown.admit(policy.book_workers, &|| false), Some(policy));
+        unknown.release(policy.reservation(), full);
+        for _ in 1..policy.book_workers {
+            unknown.release(policy.reservation(), 0);
+        }
+        assert_eq!(state(&unknown), (0, 0, None));
+    }
 
     /// A budget whose samples follow `available`, repeating the last one.
     fn budget(policy: PreparationPolicy, available: &[u64]) -> Budget {
