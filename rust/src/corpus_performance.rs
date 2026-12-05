@@ -7,7 +7,7 @@ use crate::api::library_indexing::{
 use std::fs::OpenOptions;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 struct Config {
@@ -61,6 +61,7 @@ impl Config {
         }
         engine.warm_book_order().unwrap();
         let searcher = engine.index_reader.searcher();
+        self.record(self.manifest(&engine, &searcher, &dictionary));
         self.record(serde_json::json!({
             "kind": "setup", "index": self.index, "docs": searcher.num_docs(),
             "snapshot": format!("{:016x}", page_cache::snapshot_of(&searcher)),
@@ -70,6 +71,46 @@ impl Config {
             })).collect::<Vec<_>>(),
         }));
         engine
+    }
+
+    fn manifest(
+        &self,
+        engine: &SearchEngine,
+        searcher: &Searcher,
+        dictionary: &Path,
+    ) -> serde_json::Value {
+        use crate::perf_manifest::{file_identity, index_identity, manifest};
+        let env = |name: &str| std::env::var(name).ok();
+        manifest(
+            "corpus_performance",
+            index_identity(&self.index),
+            serde_json::json!({
+                "library_db": file_identity(&self.database, false),
+                "lexical_db": dictionary.is_file().then(|| file_identity(dictionary, false)),
+            }),
+            serde_json::json!({
+                "documents": searcher.num_docs(),
+                "snapshot": format!("{:016x}", page_cache::snapshot_of(searcher)),
+                "schema": check_index_compatibility_path(&self.index).found_schema_version,
+                "book_order_revision": engine.book_order_revision(),
+                "magic_dictionary": engine.has_magic_dictionary(),
+                "search_executor_threads": search_executor_threads(),
+                "rayon_threads": rayon::current_num_threads(),
+                "writer_heap_size": engine.writer_heap_size,
+            }),
+            serde_json::json!({
+                "mode": self.mode, "samples": self.samples,
+                "full_library": env("OTZARIA_PERF_FULL").is_some(),
+                "economy": env("OTZARIA_PERF_ECONOMY").is_some(),
+                "strategy": env("OTZARIA_PERF_STRATEGY"),
+                "stream": {"limit": STREAM_LIMIT, "chunk_size": STREAM_CHUNK, "match_nikud": false,
+                           "match_taamim": false, "facets": [], "cancel_request_id": null},
+                "cases": cases().iter().map(|c| serde_json::json!({
+                    "query": c.query, "relevance": c.relevance, "grouping": c.group, "offset": c.offset,
+                })).collect::<Vec<_>>(),
+                "advanced_cases": advanced_cases().into_iter().map(AdvancedCase::to_json).collect::<Vec<_>>(),
+            }),
+        )
     }
 
     fn books(&self, stress: bool) -> Vec<LibraryBookInput> {
@@ -112,6 +153,9 @@ impl Config {
     }
 }
 
+const STREAM_LIMIT: u32 = 100;
+const STREAM_CHUNK: u32 = 50;
+
 #[derive(Clone, Copy)]
 struct Case {
     query: &'static str,
@@ -132,7 +176,7 @@ fn stream_sample(engine: &SearchEngine, case: Case) -> serde_json::Value {
     engine
         .exact_stream_into(
             case.query.into(),
-            100,
+            STREAM_LIMIT,
             case.offset,
             if case.relevance {
                 ResultsOrder::Relevance
@@ -144,7 +188,7 @@ fn stream_sample(engine: &SearchEngine, case: Case) -> serde_json::Value {
                 2 => Some(ResultGrouping::IdenticalText),
                 _ => None,
             },
-            50,
+            STREAM_CHUNK,
             None,
             &mut |update| {
                 if !update.results.is_empty() && first_ms.is_none() {
@@ -167,7 +211,7 @@ fn stream_sample(engine: &SearchEngine, case: Case) -> serde_json::Value {
         )
         .unwrap();
     let total_ms = started.elapsed().as_secs_f64() * 1000.0;
-    assert!(results.len() <= 100);
+    assert!(results.len() <= STREAM_LIMIT as usize);
     if let (Some(total), Some(counts)) = (total, &book_counts) {
         assert_eq!(
             total as u64,
@@ -225,7 +269,7 @@ fn stream_sample(engine: &SearchEngine, case: Case) -> serde_json::Value {
     });
     serde_json::json!({
         "kind": "stream", "query": case.query, "order": if case.relevance { "relevance" } else { "catalogue" },
-        "grouping": case.group, "offset": case.offset,
+        "grouping": case.group, "offset": case.offset, "limit": STREAM_LIMIT, "chunk_size": STREAM_CHUNK,
         "first_ms": first_ms, "first_size": first_size, "total_ms": total_ms,
         "total": total, "groups": groups, "hits": results.len(), "truncated": truncated,
         "digest": format!("{:016x}",digest.finish()),
@@ -259,6 +303,161 @@ fn cases() -> Vec<Case> {
         }
     }
     cases
+}
+
+/// Segment count and deletes of what `searcher` sees (issue #106 · 25).
+fn segment_health(searcher: &Searcher, index: &Path) -> serde_json::Value {
+    let readers = searcher.segment_readers();
+    let max_doc: u64 = readers.iter().map(|r| u64::from(r.max_doc())).sum();
+    let deleted: u64 = readers
+        .iter()
+        .map(|r| u64::from(r.num_deleted_docs()))
+        .sum();
+    let worst = readers
+        .iter()
+        .map(|r| f64::from(r.num_deleted_docs()) / f64::from(r.max_doc().max(1)))
+        .fold(0.0, f64::max);
+    serde_json::json!({
+        "segments": readers.len(), "max_doc": max_doc, "deleted": deleted,
+        "live": searcher.num_docs(),
+        "deletion_ratio": if max_doc == 0 { 0.0 } else { deleted as f64 / max_doc as f64 },
+        "max_segment_deletion_ratio": worst,
+        "bytes": crate::perf_manifest::index_identity(index)["bytes"],
+    })
+}
+
+/// SameSection, SameParagraph, proximity and option-expanded words (issue #106 · 25).
+#[derive(Clone, Copy)]
+struct AdvancedCase {
+    query: &'static str,
+    distance: u32,
+    scope: &'static str,
+    options: &'static [&'static str],
+}
+
+impl AdvancedCase {
+    fn to_json(self) -> serde_json::Value {
+        serde_json::json!({"query": self.query, "distance": self.distance, "scope": self.scope,
+            "options": self.options, "limit": STREAM_LIMIT, "order": "catalogue"})
+    }
+
+    fn search_scope(&self) -> SearchScope {
+        match self.scope {
+            "SameParagraph" => SearchScope::SameParagraph,
+            "SameSection" => SearchScope::SameSection,
+            _ => SearchScope::WordDistance,
+        }
+    }
+
+    fn options(&self) -> HashMap<String, HashMap<String, bool>> {
+        self.query
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, word)| {
+                let enabled = self.options.iter().map(|o| (o.to_string(), true));
+                (format!("{word}_{i}"), enabled.collect())
+            })
+            .collect()
+    }
+}
+
+fn advanced_cases() -> Vec<AdvancedCase> {
+    let case = |query, distance, scope, options| AdvancedCase {
+        query,
+        distance,
+        scope,
+        options,
+    };
+    vec![
+        case("קריאת שמע", 0, "WordDistance", &[]),
+        case("פיקוח נפש", 3, "WordDistance", &[]),
+        case("שבת קודש", 0, "SameParagraph", &[]),
+        case("שבת עירוב", 0, "SameSection", &[]),
+        case("תורה", 0, "WordDistance", &["חלק ממילה"]),
+        case(
+            "קידוש השם",
+            0,
+            "WordDistance",
+            &[hebrew_query::OPT_TYPO, "חלק ממילה"],
+        ),
+    ]
+}
+
+fn advanced_sample(engine: &SearchEngine, case: AdvancedCase, cold: bool) -> serde_json::Value {
+    if cold {
+        engine.release_memory();
+    }
+    let started = Instant::now();
+    let results = engine
+        .search_advanced(
+            case.query.into(),
+            String::new(),
+            vec![],
+            STREAM_LIMIT,
+            0,
+            case.distance,
+            0,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            case.options(),
+            HashMap::new(),
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            case.search_scope(),
+            SearchScope::WordDistance,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let page_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let count = engine
+        .count_advanced_with_status(
+            case.query.into(),
+            String::new(),
+            vec![],
+            case.distance,
+            0,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            case.options(),
+            HashMap::new(),
+            false,
+            false,
+            case.search_scope(),
+            SearchScope::WordDistance,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let mut digest = DefaultHasher::new();
+    for result in &results {
+        (result.id, &result.file_path, result.segment, &result.text).hash(&mut digest);
+    }
+    let mut record = case.to_json();
+    record.as_object_mut().unwrap().extend(
+        serde_json::json!({"kind": "advanced", "cold": cold, "page_ms": page_ms,
+            "total_ms": started.elapsed().as_secs_f64() * 1000.0, "hits": results.len(),
+            "total": count.count, "truncated": count.truncated,
+            "digest": format!("{:016x}", digest.finish())})
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    record
 }
 
 fn strategy_sample(
@@ -403,7 +602,8 @@ fn measure_corpus() {
             engine.optimize().unwrap();
             config.record(serde_json::json!({ "kind":"build", "books":results.len(),
                 "docs":engine.get_document_count(), "add_ms":added_ms,
-                "total_ms":started.elapsed().as_secs_f64()*1000.0, "segments":engine.get_segment_count().unwrap() }));
+                "total_ms":started.elapsed().as_secs_f64()*1000.0, "segments":engine.get_segment_count().unwrap(),
+                "process": crate::perf_manifest::process_usage().to_json() }));
             config.record_indexing();
         }
         "search" => {
@@ -465,10 +665,95 @@ fn measure_corpus() {
                 }
                 config.record(serde_json::json!({ "kind":"index", "books":results.len(),
                     "docs":results.iter().map(|r|u64::from(r.docs)).sum::<u64>(),
-                    "total_ms":started.elapsed().as_secs_f64()*1000.0 }));
+                    "total_ms":started.elapsed().as_secs_f64()*1000.0,
+                    "process": crate::perf_manifest::process_usage().to_json() }));
             });
             engine.rollback().unwrap();
             config.record_indexing();
+        }
+        "advanced" => {
+            let engine = config.engine();
+            let cold = std::env::var_os("OTZARIA_PERF_COLD").is_some();
+            for case in advanced_cases() {
+                for _ in 0..config.samples {
+                    config.record(advanced_sample(&engine, case, cold));
+                }
+            }
+        }
+        // Updates OTZARIA_PERF_FRAGMENT_PERCENT (10) of the books of a "build" index in each
+        // of OTZARIA_PERF_FRAGMENT_ROUNDS (3) commits, then optimizes; query-cold samples
+        // and segment health after each step. Results must not change.
+        "fragment" => {
+            let mut engine = config.engine();
+            let books = config.books(false);
+            let number = |name: &str, default: usize| {
+                std::env::var(name)
+                    .ok()
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(default)
+            };
+            let rounds = number("OTZARIA_PERF_FRAGMENT_ROUNDS", 3);
+            let step = (100 / number("OTZARIA_PERF_FRAGMENT_PERCENT", 10).clamp(1, 100)).max(1);
+            let mut expected: Option<Vec<serde_json::Value>> = None;
+            let mut measure = |engine: &SearchEngine, round: serde_json::Value| {
+                let searcher = engine.index_reader.searcher();
+                let mut health = segment_health(&searcher, &config.index);
+                health["kind"] = "segment_health".into();
+                health["round"] = round.clone();
+                config.record(health);
+                let mut fingerprints = Vec::new();
+                for case in cases().into_iter().filter(|case| case.group == 0) {
+                    for n in 0..config.samples {
+                        engine.release_memory();
+                        let mut sample = stream_sample(engine, case);
+                        sample["round"] = round.clone();
+                        sample["cold"] = true.into();
+                        if n == 0 {
+                            fingerprints.push(serde_json::json!([
+                                sample["total"],
+                                sample["identity_digest"],
+                                sample["text_digest"]
+                            ]));
+                        }
+                        config.record(sample);
+                    }
+                }
+                match &expected {
+                    Some(expected) => assert_eq!(expected, &fingerprints, "round {round}"),
+                    None => expected = Some(fingerprints),
+                }
+            };
+            measure(&engine, "clean".into());
+            engine.open_index_writer().unwrap();
+            for round in 1..=rounds {
+                let chosen: Vec<_> = books
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| (i + round) % step == 0)
+                    .map(|(_, book)| book.clone())
+                    .collect();
+                let started = Instant::now();
+                engine
+                    .delete_documents_by_file_paths(
+                        chosen.iter().map(|book| book.file_path.clone()).collect(),
+                    )
+                    .unwrap();
+                let results = engine
+                    .add_library_books(chosen, &IndexingCancellationToken::new())
+                    .unwrap();
+                assert!(results.iter().all(|result| result.error.is_none()));
+                let added_ms = started.elapsed().as_secs_f64() * 1000.0;
+                engine.commit().unwrap();
+                config.record(serde_json::json!({"kind": "fragment_round", "round": round,
+                    "books": results.len(), "add_ms": added_ms,
+                    "total_ms": started.elapsed().as_secs_f64() * 1000.0}));
+                measure(&engine, round.into());
+            }
+            let started = Instant::now();
+            engine.optimize().unwrap();
+            config.record(serde_json::json!({"kind": "optimize",
+                "total_ms": started.elapsed().as_secs_f64() * 1000.0}));
+            measure(&engine, "optimized".into());
         }
         mode => panic!("unknown benchmark mode {mode}"),
     }
