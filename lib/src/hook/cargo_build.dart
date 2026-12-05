@@ -56,14 +56,22 @@ final class TargetToolchain {
 }
 
 /// Environment cargo needs to compile and link for [target].
+///
+/// [crateHash] is embedded in the library for `native_build_info()`. It is
+/// passed in the environment, never written to a hashed file, so it cannot
+/// change the hash it records.
 Map<String, String> cargoEnvironment(
   RustTarget target,
   TargetToolchain toolchain, {
   Map<String, String>? hostEnvironment,
   bool hostIsWindows = false,
+  String? crateHash,
 }) {
   final host = hostEnvironment ?? Platform.environment;
-  final env = <String, String>{};
+  final env = <String, String>{
+    // Empty rather than absent, so a stale value in the host environment never leaks in.
+    'OTZARIA_CRATE_HASH': crateHash ?? '',
+  };
   final key = target.triple.replaceAll('-', '_');
   switch (target.os) {
     case OS.android:
@@ -113,6 +121,7 @@ Future<File> cargoBuild({
   required RustTarget target,
   required TargetToolchain toolchain,
   required String targetDir,
+  String? crateHash,
   void Function(String message)? log,
 }) async {
   targetDir = cargoTargetDirectory(
@@ -125,7 +134,12 @@ Future<File> cargoBuild({
   final rustupHomes = rustupEnvironment(cargo);
   final environment = {
     ...rustupHomes,
-    ...cargoEnvironment(target, toolchain, hostIsWindows: Platform.isWindows),
+    ...cargoEnvironment(
+      target,
+      toolchain,
+      hostIsWindows: Platform.isWindows,
+      crateHash: crateHash,
+    ),
   };
   // A cargo without rustup (a distribution package) builds its host target.
   final rustup = _findTool('rustup');

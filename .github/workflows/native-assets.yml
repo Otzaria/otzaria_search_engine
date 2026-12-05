@@ -158,22 +158,47 @@ jobs:
           PLATFORMS: ${{ matrix.platform }}
         run: |
           set -euo pipefail
+          # The hash the hook looks the precompiled binary up by, and embeds in a source build.
+          crate_hash=$(cd otzaria_search_engine/tool/precompiled_binaries \
+            && dart pub get > /dev/null && dart run bin/precompiled_binaries.dart hash | tail -n 1)
+          echo "Crate hash: $crate_hash"
           flutter create --platforms="$PLATFORMS" --org org.otzaria probe
           cd probe
           flutter pub add "otzaria_search_engine:{path: ../otzaria_search_engine}" path_provider
           flutter pub add "dev:integration_test:{sdk: flutter}"
           mkdir -p integration_test
+          echo "const expectedCrateHash = '$crate_hash';" > integration_test/expected_build.dart
           cat > integration_test/search_test.dart <<'EOF'
+          import 'dart:convert';
+
           import 'package:flutter_test/flutter_test.dart';
           import 'package:integration_test/integration_test.dart';
           import 'package:otzaria_search_engine/otzaria_search_engine.dart';
           import 'package:path_provider/path_provider.dart';
+
+          import 'expected_build.dart';
 
           void main() {
             IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
             testWidgets('the bundled engine indexes and searches', (_) async {
               await RustLib.init();
+              // The bundled library is the production build of this checkout.
+              final build = nativeBuildInfo();
+              print('nativeBuildInfo: $build');
+              final info = jsonDecode(build) as Map<String, dynamic>;
+              expect(info['crate_hash'], expectedCrateHash);
+              expect(info['debug_assertions'], isFalse);
+              expect(info['profile'], 'release');
+              expect(info['panic'], 'unwind');
+              expect(
+                info['features'],
+                containsAll(['flutter-bridge', 'sqlite-host', 'semantic-onnx']),
+              );
+              expect(info['features'], isNot(contains('sqlite-bundled')));
+              expect(info['features'], isNot(contains('semantic-mock')));
+              expect(info['tantivy_rev'], hasLength(40));
+              expect(info['sidecar_rev'], hasLength(40));
               final temp = await getTemporaryDirectory();
               temp.createSync(recursive: true);
               final dir = temp.createTempSync('probe_index_');
@@ -305,22 +330,47 @@ jobs:
           PLATFORMS: macos,ios
         run: |
           set -euo pipefail
+          # The hash the hook looks the precompiled binary up by, and embeds in a source build.
+          crate_hash=$(cd otzaria_search_engine/tool/precompiled_binaries \
+            && dart pub get > /dev/null && dart run bin/precompiled_binaries.dart hash | tail -n 1)
+          echo "Crate hash: $crate_hash"
           flutter create --platforms="$PLATFORMS" --org org.otzaria probe
           cd probe
           flutter pub add "otzaria_search_engine:{path: ../otzaria_search_engine}" path_provider
           flutter pub add "dev:integration_test:{sdk: flutter}"
           mkdir -p integration_test
+          echo "const expectedCrateHash = '$crate_hash';" > integration_test/expected_build.dart
           cat > integration_test/search_test.dart <<'EOF'
+          import 'dart:convert';
+
           import 'package:flutter_test/flutter_test.dart';
           import 'package:integration_test/integration_test.dart';
           import 'package:otzaria_search_engine/otzaria_search_engine.dart';
           import 'package:path_provider/path_provider.dart';
+
+          import 'expected_build.dart';
 
           void main() {
             IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
             testWidgets('the bundled engine indexes and searches', (_) async {
               await RustLib.init();
+              // The bundled library is the production build of this checkout.
+              final build = nativeBuildInfo();
+              print('nativeBuildInfo: $build');
+              final info = jsonDecode(build) as Map<String, dynamic>;
+              expect(info['crate_hash'], expectedCrateHash);
+              expect(info['debug_assertions'], isFalse);
+              expect(info['profile'], 'release');
+              expect(info['panic'], 'unwind');
+              expect(
+                info['features'],
+                containsAll(['flutter-bridge', 'sqlite-host', 'semantic-onnx']),
+              );
+              expect(info['features'], isNot(contains('sqlite-bundled')));
+              expect(info['features'], isNot(contains('semantic-mock')));
+              expect(info['tantivy_rev'], hasLength(40));
+              expect(info['sidecar_rev'], hasLength(40));
               final temp = await getTemporaryDirectory();
               temp.createSync(recursive: true);
               final dir = temp.createTempSync('probe_index_');
