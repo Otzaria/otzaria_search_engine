@@ -1129,16 +1129,26 @@ fn optimize_and_commit_drop_only_the_cached_searches_of_replaced_snapshots() {
             .unwrap();
         engine.commit().unwrap();
     }
-    engine.set_bulk_indexing(false).unwrap();
     assert!(engine.get_segment_count().unwrap() as usize > MAX_SEGMENTS_AFTER_OPTIMIZE);
     grouped_events(&engine, 0);
     exact(&engine, 0, None, None).unwrap();
     let cached = engine.page_cache.len();
     assert!(cached > 0);
-    // A commit that changed nothing keeps them.
+    // A commit that changed no segment keeps them.
+    let snapshot = |engine: &SearchEngine| page_cache::snapshot_of(&engine.index_reader.searcher());
+    let before = snapshot(&engine);
     engine.commit().unwrap();
-    assert_eq!(engine.page_cache.len(), cached);
-    assert_eq!(engine.grouped_cache.0.lock().unwrap().len(), 1);
+    // It may still reorder the segments, which renumbers every address.
+    let kept = if snapshot(&engine) == before {
+        cached
+    } else {
+        0
+    };
+    assert_eq!(engine.page_cache.len(), kept);
+    assert_eq!(engine.grouped_cache.0.lock().unwrap().len(), kept.min(1));
+    grouped_events(&engine, 0);
+    exact(&engine, 0, None, None).unwrap();
+    engine.set_bulk_indexing(false).unwrap();
     engine.optimize().unwrap();
     assert!(engine.get_segment_count().unwrap() as usize <= MAX_SEGMENTS_AFTER_OPTIMIZE);
     assert_eq!(engine.page_cache.len(), 0);
