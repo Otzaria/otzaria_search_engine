@@ -22,6 +22,14 @@
   sets `lexicalCountSkipped`.
 - `endSemanticSession` releases the session of a result list that will not be
   paged again.
+- Engine diagnostics for measuring the app. `setEngineTracing` and
+  `engineTracingEnabled` (sync) turn a per-request trace on and off; it is off
+  by default. While on, each lexical call records its stage timings, cache hits
+  and misses and how long it ran after a cancel, under its `cancelRequestId`;
+  a semantic search records the timings it already measures. `takeEngineTraces` returns them as JSON from a bounded ring
+  of 256 traces, oldest first, with the number dropped, and empties it.
+  `engineHighlightPatternStats` returns JSON counters of an engine's display
+  highlight pattern computations and the size of their cache.
 
 ### Changed
 
