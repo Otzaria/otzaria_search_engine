@@ -867,8 +867,15 @@ fn uncached(
             query,
             top.order_by((sort, Order::Asc)),
             PageCounts::None,
+            None,
         ),
-        None => collect_ranked(searcher, query, top.order_by_score(), PageCounts::None),
+        None => collect_ranked(
+            searcher,
+            query,
+            top.order_by_score(),
+            PageCounts::None,
+            None,
+        ),
     }
     .unwrap()
     .0
@@ -1336,4 +1343,99 @@ fn identical_text_groups_of_tied_lines_are_the_same_on_every_run() {
     for _ in 0..20 {
         assert_eq!(run(&engine), first);
     }
+}
+
+#[test]
+fn empty_flat_stream_pages_neither_prepare_highlights_nor_wait_for_them() {
+    let (engine, _dir) = fixture();
+    let field = engine.schema.get_field("text").unwrap();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    for (limit, offset, no_hits) in [(0, 0, false), (10, 10_000, false), (10, 0, true)] {
+        engine.page_cache.clear();
+        let request = engine.lexical_cancellations.begin(None);
+        let query: Box<dyn Query> = if no_hits {
+            Box::new(EmptyQuery)
+        } else {
+            Box::new(AllQuery)
+        };
+        let mut updates = Vec::new();
+        let started = std::time::Instant::now();
+        engine
+            .run_search_stream_with_counts(
+                query,
+                |_| {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    Ok(HighlightPlan::none())
+                },
+                field,
+                limit,
+                offset,
+                &ResultsOrder::Catalogue,
+                &HighlightConfig::default(),
+                50,
+                false,
+                None,
+                &request,
+                &mut |update| {
+                    updates.push(update);
+                    true
+                },
+            )
+            .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_millis(400));
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].total_count, Some(if no_hits { 0 } else { 34 }));
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_failed_pass_returns_its_own_error_without_preparing_highlights() {
+    let (engine, _dir) = fixture();
+    let field = engine.schema.get_field("text").unwrap();
+    engine.cancel_lexical_search(21);
+    let request = engine.lexical_cancellations.begin(Some(21));
+    let mut events = 0;
+    let result = request.finish(engine.run_search_stream_with_counts(
+        Box::new(AllQuery),
+        |_| panic!("a failed pass must not prepare highlights"),
+        field,
+        10,
+        0,
+        &ResultsOrder::Catalogue,
+        &HighlightConfig::default(),
+        50,
+        false,
+        None,
+        &request,
+        &mut |_| {
+            events += 1;
+            true
+        },
+    ));
+    assert!(LexicalSearchCancelled::is(&result.unwrap_err()));
+    assert_eq!(events, 0);
+}
+
+#[test]
+fn a_closed_sink_does_not_surface_a_panicking_preparation() {
+    let (engine, _dir) = fixture();
+    let field = engine.schema.get_field("text").unwrap();
+    let request = engine.lexical_cancellations.begin(None);
+    let result = engine.run_search_stream_with_counts(
+        Box::new(AllQuery),
+        |_| panic!("prepared badly"),
+        field,
+        10,
+        0,
+        &ResultsOrder::Catalogue,
+        &HighlightConfig::default(),
+        50,
+        false,
+        None,
+        &request,
+        &mut |_| false,
+    );
+    assert!(result.is_ok());
 }

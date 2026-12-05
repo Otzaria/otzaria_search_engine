@@ -19140,15 +19140,21 @@ impl SearchEngine {
         std::thread::scope(|scope| {
             let (page, highlights) = match lookup {
                 Ok(page) => (page, Highlights::Later(make_highlight)),
-                // Prepares the highlights while the index pass runs; the counts still go first.
-                Err(miss) => {
-                    let preparing = scope.spawn(move || {
+                // A first page has hits once the pass has one: its highlights are prepared from
+                // then on, beside the rest of the pass; the counts still go first.
+                Err(miss) if offset == 0 => {
+                    let gate = Arc::new(crate::first_hit::HitGate::default());
+                    let preparing = crate::first_hit::Speculative::spawn(scope, &gate, move || {
                         let _scope = request.enter();
                         Self::prepare_highlights(searcher, query, make_highlight, text_field, hl)
                     });
-                    let page = self.collect_page(searcher, query, miss)?;
+                    let page = self.collect_page(searcher, query, miss, Some(&gate))?;
                     (page, Highlights::Preparing(preparing))
                 }
+                Err(miss) => (
+                    self.collect_page(searcher, query, miss, None)?,
+                    Highlights::Later(make_highlight),
+                ),
             };
             let RankedPage {
                 addresses,
@@ -19185,7 +19191,7 @@ impl SearchEngine {
                     request.check()?;
                     preparing
                         .join()
-                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?
+                        .context("a page with hits prepares its highlights")??
                 }
             };
             let phrase = plan.phrase.as_ref();
@@ -19263,7 +19269,7 @@ impl SearchEngine {
     ) -> Result<RankedPage> {
         match self.cached_page(searcher, query, limit, offset, order, counts)? {
             Ok(page) => Ok(page),
-            Err(miss) => self.collect_page(searcher, query, miss),
+            Err(miss) => self.collect_page(searcher, query, miss, None),
         }
     }
 
@@ -19314,12 +19320,14 @@ impl SearchEngine {
         }))
     }
 
-    /// Ranks the page `cached_page` missed, a few pages ahead into the page cache.
+    /// Ranks the page `cached_page` missed, a few pages ahead into the page cache;
+    /// `first_hit` opens at the pass's first hit.
     fn collect_page(
         &self,
         searcher: &Searcher,
         query: &dyn Query,
         miss: PageMiss,
+        first_hit: Option<&Arc<crate::first_hit::HitGate>>,
     ) -> Result<RankedPage> {
         let PageMiss {
             bounds,
@@ -19338,10 +19346,14 @@ impl SearchEngine {
         };
         let top = TopDocs::with_limit(take).and_offset(from);
         let (mut addresses, total, book_counts) = match sort {
-            Some(sort) => {
-                collect_ranked(searcher, query, top.order_by((sort, Order::Asc)), counts)?
-            }
-            None => collect_ranked(searcher, query, top.order_by_score(), counts)?,
+            Some(sort) => collect_ranked(
+                searcher,
+                query,
+                top.order_by((sort, Order::Asc)),
+                counts,
+                first_hit,
+            )?,
+            None => collect_ranked(searcher, query, top.order_by_score(), counts, first_hit)?,
         };
         if let (Some(key), Some(window)) = (key, window) {
             if let Some(total) = total {
@@ -22077,13 +22089,15 @@ struct RankedPage {
     book_counts: Option<HashMap<String, u32>>,
 }
 
-/// `top` with the counts `counts` asks for, in one pass.
+/// `top` with the counts `counts` asks for, in one pass; `first_hit` (with full counts
+/// only) opens at the first hit.
 #[allow(clippy::type_complexity)]
 fn collect_ranked<C, K>(
     searcher: &Searcher,
     query: &dyn Query,
     top: C,
     counts: PageCounts,
+    first_hit: Option<&Arc<crate::first_hit::HitGate>>,
 ) -> Result<(Vec<DocAddress>, Option<u32>, Option<HashMap<String, u32>>)>
 where
     C: Collector<Fruit = Vec<(K, DocAddress)>>,
@@ -22096,7 +22110,15 @@ where
             (addresses(hits), Some(total as u32), None)
         }
         PageCounts::TotalAndBooks => {
-            let (hits, total, books) = searcher.search(query, &(top, Count, BookCountCollector))?;
+            let (hits, total, books) = match first_hit {
+                None => searcher.search(query, &(top, Count, BookCountCollector))?,
+                Some(gate) => {
+                    let signal = crate::first_hit::HitSignal(Arc::clone(gate));
+                    let (hits, total, books, ()) =
+                        searcher.search(query, &(top, Count, BookCountCollector, signal))?;
+                    (hits, total, books)
+                }
+            };
             (addresses(hits), Some(total as u32), Some(books))
         }
     })
