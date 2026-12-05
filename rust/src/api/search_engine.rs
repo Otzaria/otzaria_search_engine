@@ -14164,7 +14164,8 @@ impl SearchEngine {
         let ranges =
             crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
 
-        let result = (|| {
+        let request = self.lexical_cancellations.begin(None);
+        let result = request.scope(|| {
             let (query, _) =
                 self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
@@ -14178,11 +14179,11 @@ impl SearchEngine {
                 &hl,
                 chunk_size,
                 None,
-                &self.lexical_cancellations.begin(None),
+                &request,
                 &sink,
             )
-        })();
-        Self::surface_stream_error(&sink, result)
+        });
+        Self::surface_stream_error(&sink, request.finish(result))
     }
 
     // ── High-level mode-specific search API ──────────────────────────────────────
@@ -19400,6 +19401,7 @@ impl SearchEngine {
                     plan.phrase.as_ref(),
                 )?;
                 request.check()?;
+                let _emit = crate::request_trace::stage(crate::request_trace::Stage::Emit);
                 if sink.add(results).is_err() {
                     break;
                 }
@@ -19431,6 +19433,7 @@ impl SearchEngine {
             )?;
             // If the Dart side cancelled the stream, stop early.
             request.check()?;
+            let _emit = crate::request_trace::stage(crate::request_trace::Stage::Emit);
             if sink.add(results).is_err() {
                 break;
             }
