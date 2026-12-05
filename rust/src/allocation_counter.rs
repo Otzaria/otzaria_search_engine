@@ -5,8 +5,18 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
+/// What one thread allocated inside [`measure`].
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Usage {
+    /// Bytes requested by allocations and reallocations.
+    pub bytes: usize,
+    /// Peak of bytes held at once; frees of memory allocated before count against it.
+    pub peak: usize,
+    live: isize,
+}
+
 thread_local! {
-    static ALLOCATED: Cell<Option<usize>> = const { Cell::new(None) };
+    static USAGE: Cell<Option<Usage>> = const { Cell::new(None) };
     static PEAK_ENROLLED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -19,12 +29,16 @@ struct CountingAllocator;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-fn record(bytes: usize) {
-    let _ = ALLOCATED.try_with(|count| {
-        if let Some(total) = count.get() {
-            count.set(Some(total.saturating_add(bytes)));
+fn record(bytes: usize, delta: isize) {
+    let _ = USAGE.try_with(|usage| {
+        if let Some(mut now) = usage.get() {
+            now.bytes = now.bytes.saturating_add(bytes);
+            now.live = now.live.saturating_add(delta);
+            now.peak = now.peak.max(now.live.max(0) as usize);
+            usage.set(Some(now));
         }
     });
+    record_live(delta);
 }
 
 fn record_live(delta: isize) {
@@ -39,41 +53,44 @@ fn record_live(delta: isize) {
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        record_live(layout.size() as isize);
+        record(layout.size(), layout.size() as isize);
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size());
-        record_live(layout.size() as isize);
+        record(layout.size(), layout.size() as isize);
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record(new_size);
-        record_live(new_size as isize - layout.size() as isize);
+        record(new_size, new_size as isize - layout.size() as isize);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        record_live(-(layout.size() as isize));
+        record(0, -(layout.size() as isize));
         unsafe { System.dealloc(ptr, layout) }
     }
 }
 
-pub(crate) fn allocated<T>(run: impl FnOnce() -> T) -> (T, usize) {
+/// Runs `run` and returns what the calling thread allocated inside it.
+pub(crate) fn measure<T>(run: impl FnOnce() -> T) -> (T, Usage) {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            ALLOCATED.with(|count| count.set(None));
+            USAGE.with(|usage| usage.set(None));
         }
     }
-    ALLOCATED.with(|count| {
-        assert!(count.get().is_none(), "nested allocation measurement");
-        count.set(Some(0));
+    USAGE.with(|usage| {
+        assert!(usage.get().is_none(), "nested allocation measurement");
+        usage.set(Some(Usage::default()));
     });
     let _reset = Reset;
     let result = run();
-    let bytes = ALLOCATED.with(|count| count.get().unwrap());
-    (result, bytes)
+    let usage = USAGE.with(|usage| usage.get().unwrap());
+    (result, usage)
+}
+
+pub(crate) fn allocated<T>(run: impl FnOnce() -> T) -> (T, usize) {
+    let (result, usage) = measure(run);
+    (result, usage.bytes)
 }
 
 /// Counts this thread in [`peak_live_bytes`], e.g. from a measured Rayon

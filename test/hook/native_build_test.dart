@@ -71,6 +71,18 @@ void main() {
       expect(CrateHash.compute(packageRoot: root), isNot(afterHook));
     });
 
+    test('changes with rust/build.rs, which records the pinned revisions', () {
+      final root = p.join(temp.path, 'pkg');
+      writePackage(root);
+      final original = CrateHash.compute(packageRoot: root);
+      final buildScript = File(p.join(root, 'rust', 'build.rs'))
+        ..writeAsStringSync('fn main() {}\n');
+      final withScript = CrateHash.compute(packageRoot: root);
+      expect(withScript, isNot(original));
+      buildScript.writeAsStringSync('fn main() { }\n');
+      expect(CrateHash.compute(packageRoot: root), isNot(withScript));
+    });
+
     test('ignores files outside the crate inputs, such as rust/target', () {
       final root = p.join(temp.path, 'pkg');
       writePackage(root);
@@ -341,6 +353,29 @@ void main() {
       );
       expect(env['IPHONEOS_DEPLOYMENT_TARGET'], '15.0');
       expect(env['PATH'], '/usr/bin');
+    });
+
+    test('embeds the lookup crate hash, and never a stale host one', () {
+      final target = RustTarget.fromTriple('x86_64-unknown-linux-gnu');
+      const toolchain = TargetToolchain();
+      final host = {'OTZARIA_CRATE_HASH': 'stale'};
+      expect(
+        cargoEnvironment(
+          target,
+          toolchain,
+          hostEnvironment: host,
+          crateHash: 'abc',
+        )['OTZARIA_CRATE_HASH'],
+        'abc',
+      );
+      expect(
+        cargoEnvironment(
+          target,
+          toolchain,
+          hostEnvironment: host,
+        )['OTZARIA_CRATE_HASH'],
+        '',
+      );
     });
   });
 

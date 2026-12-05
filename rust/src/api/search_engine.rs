@@ -43,6 +43,9 @@ use tantivy_fst::Automaton;
 use crate::api::library_indexing::{
     IndexingCancellationToken, LibraryBookInput, LibraryBookResult,
 };
+use crate::api::search_lexicons::{
+    prepare_search_lexicons, PreparedSearchLexicons, SearchLexiconInput, SearchLexiconsStatus,
+};
 use crate::bold_text;
 use crate::book_order::{
     self, numbers_in_segments, order_file_stamp, BookNumbers, BookOrderColumn, BookOrderSort,
@@ -4803,17 +4806,62 @@ pub(crate) fn library_book_id(file_path: &str) -> Option<i64> {
 /// attached database), in canonical form only.
 pub(crate) fn line_source_book(file_path: &str) -> Option<(crate::line_source::Source, i64)> {
     use crate::line_source::Source;
-    let (source, digits) = if let Some(digits) = file_path.strip_prefix("id:") {
-        (Source::Library, digits)
-    } else if let Some(digits) = file_path.strip_prefix("uid:") {
-        (Source::UserBooks, digits)
-    } else {
-        // As the app's `attachedSlugOfKey`: the id follows the last `:`.
-        let (slug, digits) = file_path.strip_prefix("db:")?.rsplit_once(':')?;
-        (Source::attached(slug)?, digits)
+    let book_id = |digits: &str| {
+        let id: i64 = digits.parse().ok()?;
+        (id >= 0 && id.to_string() == digits).then_some(id)
     };
-    let id: i64 = digits.parse().ok()?;
-    (id >= 0 && id.to_string() == digits).then_some((source, id))
+    if let Some(digits) = file_path.strip_prefix("id:") {
+        return Some((Source::Library, book_id(digits)?));
+    }
+    if let Some(digits) = file_path.strip_prefix("uid:") {
+        return Some((Source::UserBooks, book_id(digits)?));
+    }
+    // As the app's `attachedSlugOfKey`: the id follows the last `:`. Checked before the slug
+    // registers, since a registered slug's cell lives for the whole process.
+    let (slug, digits) = file_path.strip_prefix("db:")?.rsplit_once(':')?;
+    let id = book_id(digits)?;
+    Some((Source::attached(slug)?, id))
+}
+
+#[cfg(test)]
+mod line_source_book_tests {
+    use super::line_source_book;
+    use crate::line_source::Source;
+
+    fn registered(slug: &str) -> bool {
+        format!("{:?}", Source::all()).contains(&format!("{slug:?}"))
+    }
+
+    #[test]
+    fn a_malformed_attached_path_registers_no_slug() {
+        let slug = "malformed-book-id-probe";
+        for path in [
+            "db:malformed-book-id-probe:",
+            "db:malformed-book-id-probe:abc",
+            "db:malformed-book-id-probe:-1",
+            "db:malformed-book-id-probe:+1",
+            "db:malformed-book-id-probe:01",
+            "db:malformed-book-id-probe: 1",
+            "db:malformed-book-id-probe:99999999999999999999",
+        ] {
+            assert_eq!(line_source_book(path), None, "{path}");
+        }
+        assert!(!registered(slug));
+    }
+
+    #[test]
+    fn canonical_paths_keep_their_source_and_id() {
+        assert_eq!(line_source_book("id:0"), Some((Source::Library, 0)));
+        assert_eq!(line_source_book("uid:42"), Some((Source::UserBooks, 42)));
+        for bad in ["id:", "id:01", "uid:-3", "id:1a", "x:1", "db:no-id"] {
+            assert_eq!(line_source_book(bad), None, "{bad}");
+        }
+        let (source, id) = line_source_book("db:canonical-book-id-probe:7").unwrap();
+        assert_eq!(id, 7);
+        assert_eq!(Source::attached("canonical-book-id-probe"), Some(source));
+        // The id follows the last `:`, so this slug holds a `:` and is refused as before.
+        assert_eq!(line_source_book("db:a:b:7"), None);
+    }
 }
 
 /// `DocumentInput` always stores its text: nothing ties a ready-made document's `segment`
@@ -6802,25 +6850,9 @@ impl SearchEngine {
     /// `false` אם חסר/פגום — ואז האפשרות לא מרחיבה דבר (אין שגיאה כלפי
     /// האפליקציה, שיכולה לקרוא לזה ללא תנאי באתחול).
     pub fn set_translation_dictionary_path(&mut self, path: String) -> bool {
-        self.dictionary_epoch = book_order::next_epoch();
-        self.highlight_cache.clear();
-        self.page_cache.clear();
-        self.grouped_cache.clear();
-        match TranslationLexicon::load(Path::new(&path)) {
-            Ok(lexicon) => {
-                debug!(
-                    "translation dictionary loaded from {path} ({} headwords)",
-                    lexicon.len()
-                );
-                self.translation_dict = Some(lexicon);
-                true
-            }
-            Err(err) => {
-                warn!("translation dictionary unavailable at {path}: {err:#}");
-                self.translation_dict = None;
-                false
-            }
-        }
+        let input = SearchLexiconInput { path, bytes: None };
+        let prepared = prepare_search_lexicons(Some(input), None);
+        self.install_search_lexicons(&prepared).translation == Some(true)
     }
 
     /// האם מילון תרגום ארמי-עברי טעון כרגע.
@@ -6833,30 +6865,49 @@ impl SearchEngine {
     /// `false` אם חסר/פגום — ואז האפשרות לא מרחיבה דבר (אין שגיאה כלפי
     /// האפליקציה, שיכולה לקרוא לזה ללא תנאי באתחול).
     pub fn set_acronyms_dictionary_path(&mut self, path: String) -> bool {
-        self.dictionary_epoch = book_order::next_epoch();
-        self.highlight_cache.clear();
-        self.page_cache.clear();
-        self.grouped_cache.clear();
-        match AcronymLexicon::load(Path::new(&path)) {
-            Ok(lexicon) => {
-                debug!(
-                    "acronyms dictionary loaded from {path} ({} acronyms)",
-                    lexicon.len()
-                );
-                self.acronym_dict = Some(lexicon);
-                true
-            }
-            Err(err) => {
-                warn!("acronyms dictionary unavailable at {path}: {err:#}");
-                self.acronym_dict = None;
-                false
-            }
-        }
+        let input = SearchLexiconInput { path, bytes: None };
+        let prepared = prepare_search_lexicons(None, Some(input));
+        self.install_search_lexicons(&prepared).acronyms == Some(true)
     }
 
     /// האם מילון ראשי-תיבות טעון כרגע.
     pub fn has_acronyms_dictionary(&self) -> bool {
         self.acronym_dict.is_some()
+    }
+
+    /// Swaps in the dictionaries [`prepare_search_lexicons`] parsed, so the engine is locked
+    /// for the swap only. Each one given replaces the installed one, or clears it if it failed
+    /// to load; the replaced ones are freed with `prepared`, off the engine lock. Installing
+    /// the same `prepared` again changes nothing.
+    pub fn install_search_lexicons(
+        &mut self,
+        prepared: &PreparedSearchLexicons,
+    ) -> SearchLexiconsStatus {
+        let mut status = SearchLexiconsStatus {
+            translation: None,
+            acronyms: None,
+        };
+        let Some(lexicons) = prepared.take() else {
+            return status;
+        };
+        if lexicons.translation.is_none() && lexicons.acronyms.is_none() {
+            return status;
+        }
+        self.dictionary_epoch = book_order::next_epoch();
+        self.highlight_cache.clear();
+        self.page_cache.clear();
+        self.grouped_cache.clear();
+        let (mut old_translation, mut old_acronyms) = (None, None);
+        if let Some(translation) = lexicons.translation {
+            status.translation = Some(translation.is_some());
+            old_translation = std::mem::replace(&mut self.translation_dict, translation);
+        }
+        if let Some(acronyms) = lexicons.acronyms {
+            status.acronyms = Some(acronyms.is_some());
+            old_acronyms = std::mem::replace(&mut self.acronym_dict, acronyms);
+        }
+        prepared.retire(old_translation, old_acronyms);
+        status
     }
 
     // ── Semantic sidecar API ────────────────────────────────────────────────
