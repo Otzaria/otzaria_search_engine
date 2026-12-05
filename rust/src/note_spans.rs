@@ -825,12 +825,16 @@ impl Canonical {
 
     fn push(&mut self, piece: &str) {
         let mut run = 0;
-        for (at, c) in piece.char_indices() {
-            let bom = c == '\u{FEFF}';
-            if bom || c.is_whitespace() {
-                self.push_run(&piece[run..at]);
-                run = at + c.len_utf8();
-                self.pending |= !bom;
+        let mut at = 0;
+        while at < piece.len() {
+            match blank_at(piece, at) {
+                Some((whitespace, len)) => {
+                    self.push_run(&piece[run..at]);
+                    at += len;
+                    run = at;
+                    self.pending |= whitespace;
+                }
+                None => at += 1,
             }
         }
         self.push_run(&piece[run..]);
@@ -845,6 +849,24 @@ impl Canonical {
         }
         self.pending = false;
         self.text.push_str(run);
+    }
+}
+
+/// The whitespace (`true`) or U+FEFF (`false`) at byte `at`, with its length. Only the lead
+/// bytes those characters can start with are decoded; continuation bytes never match.
+#[inline]
+fn blank_at(text: &str, at: usize) -> Option<(bool, usize)> {
+    match text.as_bytes()[at] {
+        b'\t'..=b'\r' | b' ' => Some((true, 1)),
+        0xC2 | 0xE1 | 0xE2 | 0xE3 | 0xEF => {
+            let c = text[at..].chars().next()?;
+            if c == '\u{FEFF}' {
+                Some((false, c.len_utf8()))
+            } else {
+                c.is_whitespace().then_some((true, c.len_utf8()))
+            }
+        }
+        _ => None,
     }
 }
 
@@ -864,15 +886,14 @@ fn semantic_whitespace(text: &str) -> String {
 pub(crate) fn semantic_whitespace_cow(text: &str) -> Cow<'_, str> {
     // Whether the previous character was a space; at the start one would be leading.
     let mut space = true;
-    for (at, c) in text.char_indices() {
-        let canonical = match c {
-            ' ' => !std::mem::replace(&mut space, true),
-            '\u{FEFF}' => false,
-            c if c.is_whitespace() => false,
-            _ => {
-                space = false;
-                true
-            }
+    for at in 0..text.len() {
+        let canonical = if text.as_bytes()[at] == b' ' {
+            !std::mem::replace(&mut space, true)
+        } else if blank_at(text, at).is_some() {
+            false
+        } else {
+            space = false;
+            true
         };
         if !canonical {
             // The prefix is canonical; its last space, if any, is still pending.
@@ -1767,7 +1788,7 @@ mod tests {
         'א', 'ב', 'ש', '\u{05B0}', '\u{05BC}', '\u{0591}', ' ', ' ', ' ', '\u{FEFF}', '\u{00A0}',
         '\u{2028}', '\u{2029}', '\u{3000}', '\t', '\r', '\n', '\u{000B}', '\u{000C}', '\u{0085}',
         '\u{1680}', '\u{2003}', '\u{200A}', '\u{202F}', '\u{205F}', '\u{200B}', '\u{200D}',
-        '\u{180E}', 'a', 'Z', '1', '"', '🙂',
+        '\u{180E}', 'a', 'Z', '1', '"', '🙂', '©', '\u{3001}', '\u{FB2A}', '\u{2019}',
     ];
 
     fn random_text(random: &mut XorShift, max: usize) -> String {
