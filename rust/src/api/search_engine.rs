@@ -2806,6 +2806,8 @@ struct SessionEntry {
     /// The text status of a lexical candidate's line.
     text_status: TextStatus,
     notes: NoteSpans,
+    /// What `notes` holds, measured once by its encoded length.
+    notes_bytes: usize,
     /// See [`SemanticSearchResult::matched_window`].
     window: u8,
 }
@@ -2820,6 +2822,8 @@ struct SessionState {
     truncated: bool,
     /// Whether `lexical_total_count` is a count: a `SemanticOnly` search may skip it.
     lexical_counted: bool,
+    /// About what the highlight plan holds, and the painter built from it.
+    plan_bytes: usize,
     total_count: u32,
     group_count: Option<u32>,
     executed_mode: SemanticExecutedMode,
@@ -2862,6 +2866,7 @@ impl Default for SessionState {
             lexical_total_count: 0,
             truncated: false,
             lexical_counted: false,
+            plan_bytes: 0,
             total_count: 0,
             group_count: None,
             executed_mode: SemanticExecutedMode::Disabled,
@@ -2885,6 +2890,9 @@ impl SessionState {
             self.lexical_total_count = count;
             self.truncated = truncated;
             self.lexical_counted = true;
+        }
+        if let Some(highlight) = &expanded.highlight {
+            self.plan_bytes = semantic_highlight_bytes(highlight);
         }
         if expanded.highlight.is_some() {
             self.highlight = expanded.highlight;
@@ -2925,6 +2933,47 @@ fn session_entry_bytes(entry: &SessionEntry) -> usize {
             + document.text.capacity()
             + document.file_path.capacity()
             + document.merged.capacity() * size_of::<MergedSibling>();
+        for sibling in &document.merged {
+            bytes += sibling.title.capacity()
+                + sibling.reference.capacity()
+                + sibling.file_path.capacity();
+        }
+    }
+    bytes + entry.notes_bytes
+}
+
+/// Roughly what a session's state holds on the heap beyond its own size.
+#[cfg(feature = "semantic-integration")]
+fn session_state_bytes(state: &SessionState) -> usize {
+    use std::mem::size_of;
+    state.plan_bytes
+        + state
+            .query_vector
+            .as_ref()
+            .map_or(0, |vector| vector.len() * size_of::<f32>())
+        + state.votes.capacity() * size_of::<SemanticVote>()
+        + state
+            .votes
+            .iter()
+            .map(|vote| vote.file_path.capacity())
+            .sum::<usize>()
+        + state.fallback_reason.as_ref().map_or(0, String::capacity)
+}
+
+/// About what a highlight plan's terms take, in its query and in the generator's term map.
+#[cfg(feature = "semantic-integration")]
+fn semantic_highlight_bytes(highlight: &SemanticHighlight) -> usize {
+    use std::mem::size_of;
+    let mut bytes = 0;
+    highlight.query.query_terms(&mut |term, _| {
+        let text = term.serialized_value_bytes().len();
+        bytes += size_of::<Term>() + size_of::<(String, Score)>() + 2 * text;
+    });
+    if let Some(phrase) = &highlight.phrase {
+        for terms in &phrase.per_word_terms {
+            bytes += terms.capacity() * (size_of::<String>() + 1)
+                + terms.iter().map(String::capacity).sum::<usize>();
+        }
     }
     bytes
 }
@@ -9398,6 +9447,8 @@ impl SearchEngine {
     /// search skip its corpus-wide lexical count, which it otherwise waits for beside the
     /// semantic half. The response then has `lexical_count_skipped` set, and
     /// `lexical_total_count` 0. Other modes count as part of their lexical half regardless.
+    /// A later page of the same list that asks for the count runs it once, so from that page
+    /// on `lexical_total_count` and `lexical_count_skipped` change.
     #[allow(clippy::too_many_arguments)]
     pub fn search_semantic_with_lexical_count(
         &self,
@@ -9442,7 +9493,8 @@ impl SearchEngine {
 
     /// Ends the session of a result list the caller will not page again, so that it lets go
     /// of what it holds; a page of it still running is not kept either. Its next page, if
-    /// asked anyway, restarts it.
+    /// asked anyway, restarts it. Await this before searching again under the same id: a
+    /// search that starts before the end is treated as one that was running.
     pub fn end_semantic_session(&self, pagination_session_id: String) {
         #[cfg(feature = "semantic-integration")]
         self.semantic_sessions.end(&pagination_session_id);
@@ -10175,7 +10227,7 @@ impl SearchEngine {
             };
             search_cancellation::look(cancel, SearchCheckpoint::ReturnPage)?;
             guard.show(offset, limit);
-            let bytes = guard.heap_bytes(session_entry_bytes);
+            let bytes = guard.heap_bytes(session_entry_bytes) + session_state_bytes(&guard.state);
             self.semantic_sessions
                 .put(key, Arc::clone(&shared), bytes, ticket);
             Ok(response)
@@ -10826,6 +10878,12 @@ impl SearchEngine {
                 .get(&item.id)
                 .copied()
                 .unwrap_or(TextStatus::Ok);
+            let notes = candidate_notes.remove(&line).unwrap_or_default();
+            let notes_bytes = if notes.is_empty() {
+                0
+            } else {
+                notes.encode().map_or(0, |encoded| encoded.len())
+            };
             // Its fields are the item's own, and its text a second copy of the line.
             item.provenance = None;
             let window = records.get(&line).map_or(0, |record| record.window);
@@ -10834,7 +10892,8 @@ impl SearchEngine {
                 hydrated,
                 siblings: sibling_addresses,
                 text_status,
-                notes: candidate_notes.remove(&line).unwrap_or_default(),
+                notes,
+                notes_bytes,
                 window,
             };
             SemanticSearchSession::take(additions, line, &siblings, group, Some(entry));
@@ -10888,23 +10947,7 @@ impl SearchEngine {
             let count = if !count {
                 None
             } else {
-                Some(match request.lexical_mode {
-                    SemanticLexicalMode::Exact => self.count_smart_exact(
-                        request.query,
-                        request.facets,
-                        request.match_nikud,
-                        request.match_taamim,
-                        request.ranges,
-                    )?,
-                    SemanticLexicalMode::Fuzzy => self.count_smart_fuzzy(
-                        request.query,
-                        request.facets,
-                        request.fuzzy_max_distance,
-                        request.match_nikud,
-                        request.match_taamim,
-                        request.ranges,
-                    )?,
-                })
+                Some(self.semantic_lexical_count(request, searcher)?)
             };
             return Ok(SemanticLexicalPhase {
                 candidates: Vec::new(),
@@ -10939,6 +10982,39 @@ impl SearchEngine {
                 request.ranges,
                 cache,
             )?,
+        })
+    }
+
+    /// A `SemanticOnly` search's lexical count, as `count_smart_*` count it but in the
+    /// session's `searcher`, whose snapshot its results are of.
+    #[cfg(feature = "semantic-integration")]
+    fn semantic_lexical_count(
+        &self,
+        request: &SemanticRequest<'_>,
+        searcher: &Searcher,
+    ) -> Result<CountResult> {
+        let voc = SearchText::new(request.match_nikud, request.match_taamim);
+        let (query, truncated) = match request.lexical_mode {
+            SemanticLexicalMode::Exact => self.build_smart_exact_query(
+                request.query,
+                request.facets,
+                &voc,
+                true,
+                request.ranges,
+            )?,
+            SemanticLexicalMode::Fuzzy => self.build_smart_fuzzy_query(
+                request.query,
+                request.facets,
+                request.fuzzy_max_distance,
+                &voc,
+                false,
+                request.ranges,
+            )?,
+        };
+        let query = crate::lexical_cancellation::LexicalFlag::current().wrap(query);
+        Ok(CountResult {
+            count: self.count_on(searcher, &*query)?,
+            truncated,
         })
     }
 
