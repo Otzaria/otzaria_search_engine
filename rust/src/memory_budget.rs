@@ -365,7 +365,8 @@ const APPLE_FLOOR: u64 = 512 << 20;
 #[cfg(any(target_os = "ios", test))]
 const WRITER_OPENS: u64 = WRITER_SHARE_OF_AVAILABLE * MIN_WRITER_HEAP as u64;
 
-/// The share of physical memory the kernel's memorystatus reports free or reclaimable.
+/// memorystatus's share of pages neither wired nor compressed: free, speculative, and
+/// active or inactive pages it can still drop or compress (more than `MemAvailable`).
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn apple_available(memsize: u64, level: u64) -> u64 {
     memsize / 100 * level.min(100)
