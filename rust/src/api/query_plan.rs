@@ -87,6 +87,27 @@ fn sorted_options(options: &HashMap<String, HashMap<String, bool>>) -> Options {
     options
 }
 
+/// Whether `rank` can change the query: only a single word, or an ordered phrase of
+/// all the words, outside the vocalized field, is scored in tiers. Otherwise a
+/// relevance page and its counts share one plan.
+pub(super) fn rank_matters(request: &AdvancedRequest<'_>) -> bool {
+    if !request.rank {
+        return false;
+    }
+    // As `build_advanced_query_ranked` derives it: vocalized fields stay unranked.
+    let voc_mode = request.voc.or(hebrew_query::options_vocalized_flags(
+        request.search_options,
+    ));
+    if voc_mode.any() {
+        return false;
+    }
+    // One pattern per word on the plain field.
+    let words = hebrew_query::split_query_words(&hebrew_query::normalize_for_index(request.query));
+    words.len() == 1
+        || (matches!(request.scope, SearchScope::WordDistance)
+            && matches!(request.match_mode, WordMatch::All))
+}
+
 fn scope_tag(scope: &SearchScope) -> u8 {
     match scope {
         SearchScope::WordDistance => 0,
@@ -115,7 +136,7 @@ impl PlanKey {
             negative_scope,
             match_mode,
             any_order,
-            rank,
+            rank: _,
             ranges,
         } = request;
         Self {
@@ -139,7 +160,7 @@ impl PlanKey {
                 WordMatch::Most => (2, 0),
             },
             any_order: *any_order,
-            rank: *rank,
+            rank: rank_matters(request),
             ranges: Arc::clone(ranges),
             snapshot,
             cache_epoch,
@@ -452,7 +473,7 @@ impl SearchEngine {
             negative_scope,
             match_mode,
             any_order,
-            rank,
+            rank: _,
             ranges,
         } = request;
         let (query, regex_terms, proximity, truncated, acronym_alts) = self
@@ -468,7 +489,7 @@ impl SearchEngine {
                 scope,
                 match_mode,
                 true,
-                *rank,
+                rank_matters(request),
                 ranges,
             )?;
         let (query, truncated) = self.apply_advanced_negative_query(

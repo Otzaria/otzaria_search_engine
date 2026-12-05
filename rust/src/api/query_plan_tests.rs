@@ -499,11 +499,12 @@ fn the_next_page_and_every_count_reuse_one_plan() {
         facets.counts.len()
     );
 
-    // A relevance order scores in tiers: a plan of its own, reused in turn.
+    // Several words in one section are not scored in tiers: a relevance order
+    // reuses the same plan.
     work();
     request.page(&engine, 0, ResultsOrder::Relevance);
     request.page(&engine, 5, ResultsOrder::Relevance);
-    assert_eq!(work().0, 1);
+    assert_eq!(work().0, 0);
 }
 
 #[test]
@@ -883,4 +884,125 @@ fn callers_waiting_on_a_plan_that_is_not_kept_share_it() {
     });
     assert_eq!(builds, [1, 0, 0], "one build, shared");
     assert_eq!(engine.plan_cache.len(), 0);
+}
+
+impl Advanced {
+    /// `rank_matters` for this request, and the query built with and without ranking.
+    fn ranked_both_ways(&self, engine: &SearchEngine) -> (bool, String, String) {
+        let ranges =
+            crate::line_ranges::LineRanges::new(&self.ranges().unwrap_or_default()).unwrap();
+        let voc = SearchText::new(self.match_nikud, self.match_taamim).in_bold(self.bold_only);
+        let match_mode = WordMatch::from_api(mode(self.word_match_mode), self.word_match_count);
+        let (scope, negative_scope) = (scope(self.scope), scope(self.negative_scope));
+        let request = query_plan::AdvancedRequest {
+            query: &self.query,
+            negative_query: &self.negative_query,
+            facets: &self.facets,
+            distance: self.distance,
+            negative_distance: self.negative_distance,
+            custom_spacing: &self.custom_spacing,
+            negative_custom_spacing: &self.negative_custom_spacing,
+            alternative_words: &self.alternative_words,
+            negative_alternative_words: &self.negative_alternative_words,
+            search_options: &self.search_options,
+            negative_search_options: &self.negative_search_options,
+            voc,
+            scope: &scope,
+            negative_scope: &negative_scope,
+            match_mode: &match_mode,
+            any_order: self.any_order.unwrap_or(false),
+            rank: true,
+            ranges: &ranges,
+        };
+        let build = |rank| {
+            let (query, ..) = engine
+                .build_advanced_query_ranked(
+                    &self.query,
+                    self.distance,
+                    &self.custom_spacing,
+                    self.any_order.unwrap_or(false),
+                    &self.alternative_words,
+                    &self.search_options,
+                    self.facets.clone(),
+                    &voc,
+                    &scope,
+                    &match_mode,
+                    true,
+                    rank,
+                    &ranges,
+                )
+                .unwrap();
+            format!("{query:?}")
+        };
+        (
+            query_plan::rank_matters(&request),
+            build(true),
+            build(false),
+        )
+    }
+}
+
+#[test]
+fn ranking_is_keyed_only_where_it_changes_the_query() {
+    let (engine, _dir, _books) = section_library();
+    let prefixes = |word: &str| {
+        HashMap::from([(
+            format!("{word}_0"),
+            HashMap::from([("קידומות".to_string(), true)]),
+        )])
+    };
+    let nikud_option = HashMap::from([(
+        format!("{}_1", COMMON[0]),
+        HashMap::from([(hebrew_query::OPT_MATCH_NIKUD.to_string(), true)]),
+    )]);
+    let two = format!("{} {}", COMMON[0], COMMON[1]);
+    let three = format!("{RARE} {} {}", COMMON[0], COMMON[1]);
+    let mut unranked: Vec<Advanced> = Vec::new();
+    for (query, scope, mode, count) in [
+        (three.clone(), 2, Some(0), None),
+        (three.clone(), 2, Some(2), Some(2)),
+        (three.clone(), 2, Some(1), None),
+        (two.clone(), 1, None, None),
+        (two.clone(), 0, Some(1), None),
+        (three.clone(), 0, Some(2), Some(2)),
+        (two.clone(), 0, Some(3), None),
+    ] {
+        let mut r = Advanced::section();
+        (r.query, r.scope, r.word_match_mode, r.word_match_count) = (query, scope, mode, count);
+        r.search_options = prefixes(RARE);
+        unranked.push(r);
+    }
+    for (query, nikud) in [(two.clone(), true), (RARE.to_string(), true)] {
+        let mut r = Advanced::section();
+        (r.query, r.scope, r.word_match_mode, r.match_nikud) = (query, 0, None, nikud);
+        unranked.push(r);
+    }
+    let mut by_option = Advanced::section();
+    (by_option.query, by_option.scope, by_option.word_match_mode) = (two.clone(), 0, None);
+    by_option.search_options = nikud_option;
+    unranked.push(by_option);
+    for request in &unranked {
+        let (matters, ranked, plain) = request.ranked_both_ways(&engine);
+        assert!(!matters, "{}", request.query);
+        assert_eq!(ranked, plain, "{} scope {}", request.query, request.scope);
+    }
+
+    // A single word in any scope, and an ordered phrase, are ranked.
+    let mut single = Advanced::section();
+    single.query = COMMON[0].into();
+    single.search_options = prefixes(COMMON[0]);
+    let (matters, ranked, plain) = single.ranked_both_ways(&engine);
+    assert!(matters);
+    assert_ne!(ranked, plain);
+    let mut phrase = Advanced::section();
+    (phrase.query, phrase.scope, phrase.word_match_mode) = (two, 0, None);
+    assert!(phrase.ranked_both_ways(&engine).0);
+
+    // So a relevance page and its counts share one plan.
+    let request = Advanced::section();
+    work();
+    request.page(&engine, 0, ResultsOrder::Relevance);
+    request.count(&engine, None).unwrap();
+    request.by_book(&engine, None).unwrap();
+    assert_eq!(work().0, 1);
 }
