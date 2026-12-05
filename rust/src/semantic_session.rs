@@ -362,6 +362,8 @@ struct Store<T> {
     sessions: LruCache<SessionKey, Kept<T>>,
     /// Result lists ended, by id, with the ticket that ended each.
     ended: LruCache<String, u64>,
+    /// The latest ticket of an end `ended` no longer holds.
+    forgotten: u64,
     tickets: u64,
 }
 
@@ -385,6 +387,7 @@ impl<T> Default for SemanticSessions<T> {
                     NonZeroUsize::new(SESSION_CAPACITY).expect("the cache holds sessions"),
                 ),
                 ended: LruCache::new(NonZeroUsize::new(ENDED).expect("ends are remembered")),
+                forgotten: 0,
                 tickets: 0,
             }),
             epoch: AtomicU64::new(0),
@@ -465,7 +468,9 @@ impl<T> SemanticSessions<T> {
     pub(crate) fn put(&self, key: SessionKey, session: Arc<Mutex<T>>, bytes: usize, ticket: u64) {
         let mut store = self.store();
         if let Some(id) = &key.pagination_session_id {
-            if store.ended.peek(id).is_some_and(|&ended| ended > ticket) {
+            // Past what `ended` remembers, a page as old as a forgotten end may be ended.
+            if store.forgotten > ticket || store.ended.peek(id).is_some_and(|&ended| ended > ticket)
+            {
                 return;
             }
         }
@@ -513,7 +518,11 @@ impl<T> SemanticSessions<T> {
         let mut store = self.store();
         store.tickets += 1;
         let ticket = store.tickets;
-        store.ended.put(id.to_string(), ticket);
+        if let Some((evicted, at)) = store.ended.push(id.to_string(), ticket) {
+            if evicted != id {
+                store.forgotten = store.forgotten.max(at);
+            }
+        }
         let ended: Vec<_> = store
             .sessions
             .iter()
@@ -563,6 +572,10 @@ pub(crate) mod hooks {
     }
 
     /// Hydrate every expansion's candidates afresh on this thread, as before they were reused.
+    #[cfg_attr(
+        not(all(feature = "semantic-mock", not(feature = "semantic-onnx"))),
+        allow(dead_code)
+    )]
     pub(crate) fn set_fresh_candidates(fresh: bool) {
         FRESH_CANDIDATES.set(fresh);
     }
@@ -573,6 +586,10 @@ pub(crate) mod hooks {
 
     /// Run `hook` on the lexical thread of the next expansion this thread starts, or in its
     /// lexical fallback, with the search's cancellation entered.
+    #[cfg_attr(
+        not(all(feature = "semantic-mock", not(feature = "semantic-onnx"))),
+        allow(dead_code)
+    )]
     pub(crate) fn on_lexical_phase(hook: impl FnOnce() + Send + 'static) {
         LEXICAL_PHASE.set(Some(Box::new(hook)));
     }
@@ -583,6 +600,10 @@ pub(crate) mod hooks {
 
     /// Run `hook` once the semantic half of this thread's next expansion is done, before it
     /// joins the lexical phase.
+    #[cfg_attr(
+        not(all(feature = "semantic-mock", not(feature = "semantic-onnx"))),
+        allow(dead_code)
+    )]
     pub(crate) fn on_semantic_half(hook: impl FnOnce() + Send + 'static) {
         SEMANTIC_HALF.set(Some(Box::new(hook)));
     }
@@ -819,6 +840,18 @@ mod tests {
         assert!(sessions.get(&list("a", 0)).is_some(), "a search after it");
         sessions.end("missing");
         assert_eq!(sessions.len(), 2);
+
+        let running = sessions.ticket();
+        for n in 0..=ENDED {
+            sessions.end(&format!("other {n}"));
+        }
+        sessions.put(list("a", 3), Arc::new(Mutex::new(3)), 0, running);
+        assert!(
+            sessions.get(&list("a", 3)).is_none(),
+            "its end may be forgotten"
+        );
+        sessions.put(list("a", 3), Arc::new(Mutex::new(3)), 0, sessions.ticket());
+        assert!(sessions.get(&list("a", 3)).is_some());
     }
 
     /// A lookup lets go of idle sessions nothing can reach: expired, or of other contents.
