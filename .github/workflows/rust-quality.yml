@@ -151,8 +151,9 @@ jobs:
                   path = Path(root, entry)
                   found |= {p.relative_to(root).as_posix() for p in ([path] if path.is_file() else path.rglob("*")) if p.is_file()}
               return found
-          # Test-only sources and documents cannot change what the matrix measures.
-          paths = {p for p in files("head") | files("base") if not p.endswith(("_tests.rs", "_test.rs", ".md"))}
+          # Test-only sources (every *_tests.rs is #[cfg(test)]; api/diagnostic_test.rs is not)
+          # and documents cannot change what the matrix measures.
+          paths = {p for p in files("head") | files("base") if not p.endswith(("_tests.rs", ".md"))}
           changed = any(not Path("base", p).exists() or not Path("head", p).exists()
                         or Path("head", p).read_bytes() != Path("base", p).read_bytes() for p in paths)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
