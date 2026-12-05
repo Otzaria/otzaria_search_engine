@@ -62,10 +62,20 @@ impl NativeBuildInfo {
                 .split(',')
                 .filter(|feature| !feature.is_empty())
                 .collect(),
-            tantivy_rev: env!("OTZARIA_TANTIVY_REV"),
-            sidecar_rev: env!("OTZARIA_SIDECAR_REV"),
+            tantivy_rev: locked(env!("OTZARIA_TANTIVY_REV")),
+            sidecar_rev: locked(env!("OTZARIA_SIDECAR_REV")),
             index_schema_version: INDEX_SCHEMA_VERSION,
         }
+    }
+}
+
+/// build.rs reads the Cargo.lock beside this manifest. It is the lock in use only when this
+/// package is primary; as another workspace's dependency its pins are unknown.
+fn locked(rev: &'static str) -> &'static str {
+    if option_env!("CARGO_PRIMARY_PACKAGE").is_some() {
+        rev
+    } else {
+        "unknown"
     }
 }
 
