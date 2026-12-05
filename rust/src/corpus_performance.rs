@@ -79,14 +79,15 @@ impl Config {
         searcher: &Searcher,
         dictionary: &Path,
     ) -> serde_json::Value {
-        use crate::perf_manifest::{file_identity, index_identity, manifest};
+        use crate::perf_manifest::{file_identity, index_identity, manifest, Hashing};
         let env = |name: &str| std::env::var(name).ok();
         manifest(
             "corpus_performance",
             index_identity(&self.index),
             serde_json::json!({
-                "library_db": file_identity(&self.database, false),
-                "lexical_db": dictionary.is_file().then(|| file_identity(dictionary, false)),
+                // No hashing: reading the databases first would warm what the run measures.
+                "library_db": file_identity(&self.database, Hashing::Metadata),
+                "lexical_db": dictionary.is_file().then(|| file_identity(dictionary, Hashing::Metadata)),
             }),
             serde_json::json!({
                 "documents": searcher.num_docs(),

@@ -24,17 +24,12 @@ on:
       - "flutter_rust_bridge.yaml"
       - "pubspec.yaml"
   workflow_dispatch:
-    inputs:
-      release_gate:
-        description: "Run the search matrix with release budgets (rust/resources/perf/search_budgets.json)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: rust-semantic-quality-${{ github.ref }}
+  group: rust-semantic-quality-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Line tables keep file:line in panics and backtraces while making the test
@@ -122,7 +117,12 @@ jobs:
     name: Indexing/search measurements (no timing gate)
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/refactor'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Two release builds of the crate (base and head) on a cold cache, then the runs.
+    timeout-minutes: 45
+    # Labels are read at run time, so a re-run after labelling sees the label.
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
@@ -151,7 +151,8 @@ jobs:
                   path = Path(root, entry)
                   found |= {p.relative_to(root).as_posix() for p in ([path] if path.is_file() else path.rglob("*")) if p.is_file()}
               return found
-          paths = files("head") | files("base")
+          # Test-only sources and documents cannot change what the matrix measures.
+          paths = {p for p in files("head") | files("base") if not p.endswith(("_tests.rs", "_test.rs", ".md"))}
           changed = any(not Path("base", p).exists() or not Path("head", p).exists()
                         or Path("head", p).read_bytes() != Path("base", p).read_bytes() for p in paths)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -164,7 +165,8 @@ jobs:
         with:
           workspaces: head/rust -> ../../target
           save-if: ${{ github.ref == 'refs/heads/refactor' }}
-          key: indexing-release
+          # Shared with search-release-gate.yml, which restores it.
+          shared-key: indexing-release
       # The same command the measurement script builds with.
       - name: Build the benchmark to save the cache
         if: github.event_name != 'pull_request'
@@ -172,15 +174,21 @@ jobs:
           cargo test --manifest-path head/rust/Cargo.toml --locked --release
           --test indexing_throughput --no-run
       # Indexing under 2/4/8-core affinity, then the search matrix. Result digests that differ
-      # from the base fail the job (label an intended change `perf-result-change`); timings
-      # only add warning annotations.
+      # from the base fail the job (label an intended change `perf-result-change` and re-run);
+      # timings only add warning annotations.
       - name: Compare identical fixtures with constrained and available-core affinity
         if: github.event_name == 'pull_request' && steps.changed.outputs.run == 'true'
         env:
-          ALLOW_RESULT_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'perf-result-change') && '--allow-result-change' || '' }}
-        run: >
-          python3 head/tool/measure_indexing_responsiveness.py
-          --base base --head head --out "${{ runner.temp }}/indexing-measurements" $ALLOW_RESULT_CHANGE
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          allow=
+          if gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name' | grep -qx perf-result-change; then
+            allow=--allow-result-change
+          fi
+          python3 head/tool/measure_indexing_responsiveness.py \
+            --base base --head head --out "${{ runner.temp }}/indexing-measurements" $allow
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'pull_request' && steps.changed.outputs.run == 'true'
         with:
@@ -190,43 +198,7 @@ jobs:
             ${{ runner.temp }}/indexing-measurements/samples.jsonl
             ${{ runner.temp }}/indexing-measurements/medians.json
             ${{ runner.temp }}/indexing-measurements/search-matrix.json
-
-  # Manual: the search matrix with enough samples for p95 (20 per class and variant, three
-  # times) against the per-class budgets, on the runner it is dispatched to. Budgets are set
-  # from a baseline on stable hardware; a class without one is only reported.
-  search-release-gate:
-    name: Search release gate (manual budgets)
-    if: github.event_name == 'workflow_dispatch' && inputs.release_gate
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
-          save-if: false
-          key: indexing-release
-      - name: Run the search matrix
-        env:
-          OTZARIA_BENCH_LINES: "12000"
-          OTZARIA_BENCH_SEARCH_RUNS: "20"
-        run: |
-          cargo test --manifest-path rust/Cargo.toml --locked --release --test indexing_throughput --no-run
-          for repeat in 1 2 3; do
-            cargo test --manifest-path rust/Cargo.toml --locked --release --test indexing_throughput \
-              -- measure_search_matrix --ignored --exact --nocapture --test-threads=1 \
-              | grep -o 'OTZARIA_SEARCH_SAMPLE .*' >> "$RUNNER_TEMP/search-matrix.txt"
-          done
-      - name: Apply the budgets
-        run: >
-          python3 tool/perf_scenarios.py gate
-          --samples "$RUNNER_TEMP/search-matrix.txt" --budgets rust/resources/perf/search_budgets.json
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: search-release-gate
-          path: ${{ runner.temp }}/search-matrix.txt
+            ${{ runner.temp }}/indexing-measurements/adapter-unsupported.txt
 
   # The library type-checked for a 32-bit target: offsets, limits and sizes that do not fit
   # a 32-bit usize. The application's configuration, with no tests or semantic backend.
@@ -244,7 +216,7 @@ jobs:
           workspaces: rust
           save-if: ${{ github.ref == 'refs/heads/refactor' }}
           key: i686
-      # The C in zstd-sys builds for i686 with the multilib compiler.
+      # The C in zstd-sys and dart-sys (flutter-bridge) builds for i686 with the multilib compiler.
       - name: Install the 32-bit C toolchain
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-multilib
       - name: Check the library for i686

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +39,22 @@ class CompareTest(unittest.TestCase):
             self.assertTrue(json.loads((Path(directory) / "comparison.json").read_text())["result_changes"])
 
 
+class BisectTest(unittest.TestCase):
+    def test_anything_but_a_verdict_is_a_skip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            reference = Path(directory) / "reference.jsonl"
+            reference.write_text(json.dumps(summary("missing")) + "\n")
+            args = PERF.argparse.Namespace(reference=reference, scenario="missing", variant="cold", threshold=1.25,
+                                           criterion="time", runner=None, out=Path(directory) / "out",
+                                           index=None, library_db=None, lexical_db=None, only=None, runs=None,
+                                           typing_runs=None)
+            with unittest.mock.patch.object(PERF, "build", side_effect=subprocess.CalledProcessError(1, "cargo")):
+                self.assertEqual(PERF.command_bisect(args), 125)
+            with unittest.mock.patch.object(PERF, "build", return_value=Path("x")), \
+                    unittest.mock.patch.object(PERF, "run", return_value=[summary("missing", cold=None)]):
+                self.assertEqual(PERF.command_bisect(args), 125)
+
+
 class InjectionTest(unittest.TestCase):
     def test_injected_runner_is_removed_afterwards(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -65,6 +82,7 @@ class InjectionTest(unittest.TestCase):
                     ["python3", str(ROOT / "tool/perf_scenarios.py"), "gate", "--samples", str(samples),
                      "--budgets", str(budgets)], capture_output=True, text=True)
                 self.assertEqual(completed.returncode, code, completed.stdout)
+                self.assertEqual("::warning title=Release gate has no budgets::" in completed.stdout, limit is None)
 
 
 if __name__ == "__main__":

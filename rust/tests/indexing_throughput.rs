@@ -367,6 +367,132 @@ fn measure_search_during_indexing() {
     );
 }
 
+const MATRIX_WORDS: &[&str] = &[
+    "אמר",
+    "רבי",
+    "שבת",
+    "תורה",
+    "ספר",
+    "דבר",
+    "יום",
+    "בית",
+    "מלך",
+    "עולם",
+    "לב",
+    "דין",
+    "הלכה",
+    "מצוה",
+    "ברכה",
+    "תפילה",
+    "שמים",
+    "ארץ",
+    "אדם",
+    "חכם",
+    "תלמיד",
+    "רב",
+    "מים",
+    "אש",
+    "זמן",
+    "מקום",
+    "שנה",
+    "חודש",
+    "לילה",
+    "בוקר",
+    "דרך",
+    "שלום",
+    "אמת",
+    "חסד",
+    "צדק",
+    "כבוד",
+    "עבודה",
+    "גדול",
+    "קטנה",
+    "חדש",
+    "ישן",
+    "ראשון",
+    "אחרון",
+    "פרשה",
+    "פסוק",
+    "משנה",
+    "גמרא",
+];
+
+/// The search matrix's library: lines of varied length and word frequency, so relevance
+/// scores differ, with a phrase in some lines and a word in one line of 1499.
+fn matrix_fixture(path: &std::path::Path, books: usize, lines: usize) -> Vec<LibraryBookInput> {
+    let mut connection = rusqlite::Connection::open(path).unwrap();
+    connection.execute_batch("CREATE TABLE line(id INTEGER PRIMARY KEY,bookId INTEGER,lineIndex INTEGER,content TEXT); CREATE INDEX idx_line_book_index ON line(bookId,lineIndex);").unwrap();
+    let transaction = connection.transaction().unwrap();
+    {
+        let mut insert = transaction
+            .prepare("INSERT INTO line VALUES(?1,?2,?3,?4)")
+            .unwrap();
+        for book in 0..books {
+            for ordinal in 0..lines {
+                // A fixed linear congruential sequence per line: the same text every run.
+                let mut state = ((book * lines + ordinal) as u64)
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let mut next = |bound: u64| {
+                    state = state
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (state >> 33) % bound
+                };
+                let content = match ordinal % 257 {
+                    0 => format!("<h2>פרק {ordinal}</h2>"),
+                    1 => "קטן מאד".into(),
+                    _ => {
+                        let mut words: Vec<&str> = (0..4 + next(14))
+                            .map(|_| {
+                                // Skewed toward the first words, as natural text is.
+                                let u = next(1000) as usize;
+                                MATRIX_WORDS[u * u * MATRIX_WORDS.len() / 1_000_000]
+                            })
+                            .collect();
+                        for _ in 0..next(3) {
+                            words.insert(next(words.len() as u64) as usize, "טקסט");
+                        }
+                        if next(7) == 0 {
+                            words.extend(["טקסט", "מקורי"]);
+                        }
+                        if next(11) == 0 {
+                            words.extend(["מקורי", "ארוך"]);
+                        }
+                        if ordinal % 1499 == 700 {
+                            words.push("נדירה");
+                        }
+                        words.join(" ")
+                    }
+                };
+                insert
+                    .execute(rusqlite::params![
+                        book * lines + ordinal + 1,
+                        book + 1,
+                        ordinal,
+                        content
+                    ])
+                    .unwrap();
+            }
+        }
+    }
+    transaction.commit().unwrap();
+    (0..books)
+        .map(|book| LibraryBookInput {
+            source: LibraryBookSource::Library,
+            attached_slug: None,
+            book_id: (book + 1) as i64,
+            db_title: None,
+            title: format!("ספר {}", book + 1),
+            topics: format!("/ספרייה/{}", book + 1),
+            file_path: format!("id:{}", book + 1),
+            extra_facets: None,
+            text_storage: TextStorage::LibraryDb,
+            source_hash: Some(71),
+        })
+        .collect()
+}
+
 /// What one search returned, as the matrix compares it across revisions.
 struct Answer {
     hits: usize,
@@ -465,7 +591,7 @@ fn measure_search_matrix() {
         .unwrap_or(10usize);
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join("source.db");
-    let inputs = fixture(&database, 4, lines);
+    let inputs = matrix_fixture(&database, 4, lines);
     let index = root.path().join("index");
     std::fs::create_dir(&index).unwrap();
     configure_line_source(database.to_str().unwrap().into()).unwrap();
@@ -515,7 +641,7 @@ fn measure_search_matrix() {
         ),
         (
             "exact_rare",
-            Box::new(|| answer(&exact.exact("מאד", 100, 0, ResultsOrder::Catalogue, None))),
+            Box::new(|| answer(&exact.exact("נדירה", 100, 0, ResultsOrder::Catalogue, None))),
         ),
         (
             "exact_zero",
@@ -616,6 +742,7 @@ fn measure_search_matrix() {
         ("regex_anchored", Box::new(|| regex("/^קטן/"))),
         ("regex_unanchored", Box::new(|| regex("/מקורי ארוך/"))),
     ];
+    let mut seen = HashMap::new();
     for (class, run) in &classes {
         for variant in ["cold", "warm"] {
             let mut samples = Vec::with_capacity(runs);
@@ -639,6 +766,7 @@ fn measure_search_matrix() {
                 }
             }
             let first = first.expect("at least one run");
+            seen.insert(*class, (first.digest, first.hits));
             let mut sorted = samples.clone();
             println!(
                 "OTZARIA_SEARCH_SAMPLE {}",
@@ -653,4 +781,12 @@ fn measure_search_matrix() {
             );
         }
     }
+    // The workload measures content, not tie-breaking: scores order differently from the
+    // catalogue, and the rare word stays well under a page.
+    assert_ne!(seen["exact_relevance"].0, seen["exact_common"].0);
+    assert!(
+        (1..100).contains(&seen["exact_rare"].1),
+        "{:?}",
+        seen["exact_rare"]
+    );
 }

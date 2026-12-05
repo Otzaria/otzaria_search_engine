@@ -39,9 +39,8 @@ TEST = "measure_regression_scenarios"
 def injected(checkout, head):
     """The head's runner (adapted to the checkout's API) and manifest module in `checkout`,
     restored afterwards so a bisection can move on."""
-    engine = (checkout / "rust/src/api/search_engine.rs").read_text()
-    files = {RUNNER: MEASURE.fixture_for_revision((head / RUNNER).read_text(), engine,
-                                                  (head / "rust/src/api/search_engine.rs").read_text()),
+    files = {RUNNER: MEASURE.fixture_for_revision((head / RUNNER).read_text(), MEASURE.engine_sources(checkout),
+                                                  MEASURE.engine_sources(head)),
              MANIFEST: (head / MANIFEST).read_text()}
     saved = {name: (checkout / name).read_bytes() if (checkout / name).exists() else None for name in files}
     try:
@@ -168,20 +167,26 @@ def command_summarize(args):
 
 
 def command_bisect(args):
+    # git bisect reads any exit but 0, 1 and 125 as fatal and 1 as "bad": anything that is
+    # not a measured verdict is a skip.
+    try:
+        return bisect_verdict(args)
+    except Exception as error:  # noqa: BLE001
+        print(f"skip: {type(error).__name__}: {error}", file=sys.stderr)
+        return 125
+
+
+def bisect_verdict(args):
     checkout = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
     head = (args.runner or checkout).resolve()
     args.out.mkdir(parents=True, exist_ok=True)
     env = scenario_env(args) | {"OTZ_ONLY": args.scenario, "OTZ_SCENARIOS": str(head / SCENARIOS),
                                 "OTZARIA_ENGINE_GIT_SHA": revision(checkout)}
-    try:
-        binary = build(checkout, head, "bisect", args.out, env)
-    except (subprocess.CalledProcessError, ValueError, RuntimeError) as error:
-        print(f"skip: cannot build this revision ({error})", file=sys.stderr)
-        return 125
+    binary = build(checkout, head, "bisect", args.out, env)
     current = summaries(run(binary, args.out / f"{revision(checkout)}.jsonl", env))[args.scenario]
     reference = summaries(read(args.reference))[args.scenario]
     if answer(current) != answer(reference):
-        print(f"bad: results differ from the reference: {answer(current)} vs {answer(reference)}")
+        print(f"results differ from the reference: {answer(current)} vs {answer(reference)}")
         return 1 if args.criterion in ("results", "both") else 0
     ratio = p50(current, args.variant) / p50(reference, args.variant)
     print(f"{args.scenario} {args.variant} p50 ratio to the reference: {ratio:.2f}")
@@ -191,6 +196,9 @@ def command_bisect(args):
 def command_gate(args):
     """Budgets: {class: {variant: {"p95_ms": limit}}}; a class without one is only reported."""
     budgets = json.loads(args.budgets.read_text()).get("budgets", {})
+    if not budgets:
+        print(f"::warning title=Release gate has no budgets::{args.budgets} sets none; every class is only "
+              "reported. Set per-class p95 budgets from a baseline on the release machine.", flush=True)
     samples = {}
     for line in args.samples.read_text().splitlines():
         if "OTZARIA_SEARCH_SAMPLE " in line:

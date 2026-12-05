@@ -13,7 +13,7 @@
 #[path = "../src/perf_manifest.rs"]
 mod perf_manifest;
 
-use perf_manifest::{process_usage, ProcessUsage};
+use perf_manifest::{process_usage, Hashing, ProcessUsage};
 use search_engine::api::library_indexing::{
     IndexingCancellationToken, LibraryBookInput, LibraryBookSource,
 };
@@ -1053,18 +1053,23 @@ fn measure_regression_scenarios() {
         .filter(|s| only.as_ref().is_none_or(|only| only.contains(&s.id)))
         .collect();
     let engine = &target.engine;
-    let sources = json!({
-        "library_db": target.library_db.as_deref().map(|p| perf_manifest::file_identity(p, false)),
-        "lexical_db": std::env::var_os("OTZ_LEXICAL_DB").map(|p| perf_manifest::file_identity(Path::new(&p), false)),
-        "scenarios": perf_manifest::file_identity(
-            &std::env::var_os("OTZ_SCENARIOS").map_or_else(
-                || Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/perf/regression_scenarios.json"),
-                PathBuf::from), true),
-    });
+    let scenario_file = std::env::var_os("OTZ_SCENARIOS").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/perf/regression_scenarios.json"),
+        PathBuf::from,
+    );
+    let lexical_db = std::env::var_os("OTZ_LEXICAL_DB").map(PathBuf::from);
+    // Hashing the databases reads them, so their hashes come after the measurements.
+    let sources = |hashing| {
+        json!({
+            "library_db": target.library_db.as_deref().map(|p| perf_manifest::file_identity(p, hashing)),
+            "lexical_db": lexical_db.as_deref().map(|p| perf_manifest::file_identity(p, hashing)),
+            "scenarios": perf_manifest::file_identity(&scenario_file, Hashing::Full),
+        })
+    };
     sink.record(perf_manifest::manifest(
         "regression_scenarios",
         perf_manifest::index_identity(&index_path),
-        sources,
+        sources(Hashing::Metadata),
         json!({
             "synthetic": target.synthetic,
             "documents": engine.get_document_count(),
@@ -1096,9 +1101,8 @@ fn measure_regression_scenarios() {
         );
     }
     let end = Probe::now();
-    sink.record(
-        json!({"kind": "end", "elapsed": end.since(&started), "process": end.usage.to_json()}),
-    );
+    sink.record(json!({"kind": "end", "elapsed": end.since(&started),
+        "process": end.usage.to_json(), "sources": sources(Hashing::Edges)}));
     println!("records: {}", out.display());
 }
 
