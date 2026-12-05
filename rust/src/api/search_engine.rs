@@ -12675,7 +12675,7 @@ impl SearchEngine {
     /// Economy mode uses one preparation, writer and merge thread, small spilling buffers
     /// and a writer budget of up to 50MB. Normal mode adapts preparation workers to the
     /// available CPUs, platform and memory. At most four workers reserve 384 MiB of
-    /// source/document buffers, excluding normalized text, SQLite and the writer.
+    /// source/document buffers; each read book also charges its transient copies and SQLite.
     /// Live writer changes commit pending documents before replacement.
     pub fn set_economy_indexing(&mut self, enabled: bool) -> Result<()> {
         self.ensure_write_access()?;
