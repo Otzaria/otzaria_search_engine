@@ -1,6 +1,7 @@
 //! Opt-in probe: peak heap of a library build and of the `optimize` that ends it.
 //! OTZARIA_PROBE_BOOKS / _LINES / _COMMIT_BOOKS size the run; OTZARIA_PROBE_BULK=1 skips
 //! background merges like the release builder does, unset mimics the app's build.
+//! Process memory a platform does not report prints `unavailable`, never 0.
 
 use search_engine::api::library_indexing::{
     IndexingCancellationToken, LibraryBookInput, LibraryBookSource,
@@ -45,10 +46,17 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-/// Peak commit charge and peak working set of the whole process, in bytes: unlike the
-/// counting allocator, these include SQLite's C heap and mapped index files.
+/// The whole process's memory, in bytes, where the platform reports it: unlike the
+/// counting allocator, it includes SQLite's C heap and mapped index files.
+#[derive(Default)]
+struct ProcessMemory {
+    peak_commit: Option<u64>,
+    peak_resident: Option<u64>,
+    resident: Option<u64>,
+}
+
 #[cfg(windows)]
-fn process_peaks() -> (usize, usize) {
+fn process_memory() -> ProcessMemory {
     #[repr(C)]
     #[derive(Default)]
     struct Counters {
@@ -71,13 +79,75 @@ fn process_peaks() -> (usize, usize) {
         cb: std::mem::size_of::<Counters>() as u32,
         ..Default::default()
     };
-    unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
-    (counters.peak_pagefile_usage, counters.peak_working_set)
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) } == 0 {
+        return ProcessMemory::default();
+    }
+    ProcessMemory {
+        peak_commit: Some(counters.peak_pagefile_usage as u64),
+        peak_resident: Some(counters.peak_working_set as u64),
+        resident: Some(counters.working_set as u64),
+    }
 }
 
-#[cfg(not(windows))]
-fn process_peaks() -> (usize, usize) {
-    (0, 0)
+/// `VmHWM` and `VmRSS` of `/proc/self/status`; Linux has no per-process commit peak.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn process_memory() -> ProcessMemory {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kib = |key: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(key))?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()
+            .map(|kib| kib << 10)
+    };
+    ProcessMemory {
+        peak_commit: None,
+        peak_resident: kib("VmHWM:"),
+        resident: kib("VmRSS:"),
+    }
+}
+
+/// `getrusage` reports the peak resident set in bytes on Apple platforms.
+#[cfg(all(target_vendor = "apple", target_pointer_width = "64"))]
+fn process_memory() -> ProcessMemory {
+    #[repr(C)]
+    struct Usage {
+        user_time: [i64; 2],
+        system_time: [i64; 2],
+        max_resident: i64,
+        rest: [i64; 13],
+    }
+    extern "C" {
+        fn getrusage(who: i32, usage: *mut Usage) -> i32;
+    }
+    let mut usage = std::mem::MaybeUninit::<Usage>::zeroed();
+    // SAFETY: RUSAGE_SELF (0) fills a `struct rusage` of this layout.
+    let ok = unsafe { getrusage(0, usage.as_mut_ptr()) } == 0;
+    ProcessMemory {
+        peak_resident: ok.then(|| unsafe { usage.assume_init() }.max_resident as u64),
+        ..Default::default()
+    }
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    all(target_vendor = "apple", target_pointer_width = "64")
+)))]
+fn process_memory() -> ProcessMemory {
+    ProcessMemory::default()
+}
+
+/// Megabytes, or `unavailable` where the platform does not report the value.
+fn reported(bytes: Option<u64>) -> String {
+    bytes.map_or_else(
+        || "unavailable".to_string(),
+        |bytes| format!("{:.0}", mb(bytes as usize)),
+    )
 }
 
 fn mb(bytes: usize) -> f64 {
@@ -220,9 +290,11 @@ fn probe_library_build_memory() {
         Some(_) => None,
         None => Some((books * lines) as u64),
     };
+    let fixture = process_memory();
     println!(
-        "OTZARIA_PROBE fixture_peak_commit_mb={:.0}",
-        mb(process_peaks().0)
+        "OTZARIA_PROBE fixture_peak_commit_mb={} fixture_peak_rss_mb={}",
+        reported(fixture.peak_commit),
+        reported(fixture.peak_resident),
     );
     let index = root.path().join("index");
     std::fs::create_dir(&index).unwrap();
@@ -255,15 +327,28 @@ fn probe_library_build_memory() {
     if let Some(expected) = expected_docs {
         assert_eq!(docs, expected);
     }
+    let process = process_memory();
     println!(
         "OTZARIA_PROBE docs={} bulk={bulk} economy={economy} build_peak_mb={:.0} build_ms={build_ms} \
          segments={segments_before}->{} optimize_peak_mb={:.0} optimize_ms={optimize_ms} \
-         process_peak_commit_mb={:.0} process_peak_ws_mb={:.0}",
+         process_peak_commit_mb={} process_peak_rss_mb={} process_rss_mb={}",
         docs,
         mb(build_peak),
         engine.get_segment_count().unwrap(),
         mb(optimize_peak),
-        mb(process_peaks().0),
-        mb(process_peaks().1),
+        reported(process.peak_commit),
+        reported(process.peak_resident),
+        reported(process.resident),
     );
+}
+
+#[test]
+fn process_memory_is_reported_or_unavailable_never_zero() {
+    let process = process_memory();
+    let reports = [process.peak_commit, process.peak_resident, process.resident];
+    assert!(reports.iter().flatten().all(|&bytes| bytes > 0));
+    if cfg!(any(windows, target_os = "linux", target_vendor = "apple")) {
+        assert!(process.peak_resident.is_some());
+    }
+    assert_eq!(reported(None), "unavailable");
 }

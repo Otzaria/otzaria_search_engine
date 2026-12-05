@@ -33,7 +33,11 @@ const AVAILABLE_PER_MERGE_THREAD: u64 = 2 << 30;
 const MERGE_BYTES_PER_DOC: u64 = 64;
 /// One merge may take at most this share of the available memory.
 const MERGE_SHARE_OF_AVAILABLE: u64 = 4;
+/// Preparation buffers may take at most this share of the available memory.
+const PREPARATION_SHARE_OF_AVAILABLE: u64 = 4;
 
+/// Sampled once per open: shrinking a live writer needs a commit, a merge wait and a reopen,
+/// so pressure that arrives later is met by preparation admission instead.
 pub(crate) fn writer_budget(
     ceiling_heap: usize,
     max_threads: usize,
@@ -79,13 +83,17 @@ pub(crate) fn preparation_workers(
     reservation: usize,
     memory: Option<SystemMemory>,
 ) -> usize {
-    match memory {
-        Some(memory) if reservation > 0 => {
-            let fit = memory.available / 4 / reservation as u64;
-            workers.min(usize::try_from(fit).unwrap_or(usize::MAX))
-        }
+    match preparation_room(memory) {
+        Some(room) if reservation > 0 => workers.min(room / reservation),
         _ => workers,
     }
+}
+
+/// What preparation buffers may take now; `None` when memory is unknown.
+pub(crate) fn preparation_room(memory: Option<SystemMemory>) -> Option<usize> {
+    memory.map(|memory| {
+        usize::try_from(memory.available / PREPARATION_SHARE_OF_AVAILABLE).unwrap_or(usize::MAX)
+    })
 }
 
 #[cfg(windows)]
@@ -348,7 +356,134 @@ fn cgroup_room(limit: u64, current: u64, stat: &str) -> u64 {
     limit.saturating_sub(current.checked_sub(inactive_file).unwrap_or(current))
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+/// macOS compresses and swaps instead of refusing an allocation: a low reading must not
+/// newly refuse to open the writer (its budget needs 8 × 15MB).
+#[cfg(any(target_os = "macos", test))]
+const APPLE_FLOOR: u64 = 512 << 20;
+
+/// The least available memory with which [`writer_budget`] still opens the writer.
+#[cfg(any(target_os = "ios", test))]
+const WRITER_OPENS: u64 = WRITER_SHARE_OF_AVAILABLE * MIN_WRITER_HEAP as u64;
+
+/// memorystatus's share of pages neither wired nor compressed: free, speculative, and
+/// active or inactive pages it can still drop or compress (more than `MemAvailable`).
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn apple_available(memsize: u64, level: u64) -> u64 {
+    memsize / 100 * level.min(100)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod apple {
+    use std::ffi::{c_char, c_int, c_void, CStr};
+
+    extern "C" {
+        fn sysctlbyname(
+            name: *const c_char,
+            old: *mut c_void,
+            old_length: *mut usize,
+            new: *mut c_void,
+            new_length: usize,
+        ) -> c_int;
+    }
+
+    /// A 32- or 64-bit integer sysctl.
+    pub(super) fn sysctl(name: &CStr) -> Option<u64> {
+        let mut value = [0u8; 8];
+        let mut length = value.len();
+        // SAFETY: `value` is writable for `length` bytes and `name` is NUL-terminated.
+        let ok = unsafe {
+            sysctlbyname(
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        } == 0;
+        match (ok, length) {
+            (true, 8) => Some(u64::from_ne_bytes(value)),
+            (true, 4) => Some(u64::from(u32::from_ne_bytes(value[..4].try_into().ok()?))),
+            _ => None,
+        }
+    }
+
+    /// `(hw.memsize, its memorystatus share)`.
+    pub(super) fn memorystatus() -> Option<(u64, u64)> {
+        let memsize = sysctl(c"hw.memsize").filter(|&bytes| bytes > 0)?;
+        let level = sysctl(c"kern.memorystatus_level")?;
+        Some((memsize, super::apple_available(memsize, level)))
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn memorystatus_available() -> Option<u64> {
+        memorystatus().map(|(_, available)| available)
+    }
+
+    /// `os_proc_available_memory` (iOS 13+): the headroom before jetsam. Looked up at run
+    /// time, so an older deployment target still links.
+    #[cfg(target_os = "ios")]
+    pub(super) fn proc_available_memory() -> Option<u64> {
+        extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        // SAFETY: a lookup in the already loaded images; the symbol has this C signature.
+        unsafe {
+            let symbol = dlsym(RTLD_DEFAULT, c"os_proc_available_memory".as_ptr());
+            if symbol.is_null() {
+                return None;
+            }
+            let available: extern "C" fn() -> usize = std::mem::transmute(symbol);
+            Some(available() as u64).filter(|&bytes| bytes > 0)
+        }
+    }
+}
+
+/// For the writer, sampled once per open: a moment of pressure must not lock a whole
+/// session into a small heap, so half the RAM is a floor. Admission uses the raw sample.
+#[cfg(any(target_os = "macos", test))]
+fn macos_writer_available(memsize: u64, available: u64) -> u64 {
+    available.max(APPLE_FLOOR).max(memsize / 2)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn system_memory() -> Option<SystemMemory> {
+    let (memsize, available) = apple::memorystatus()?;
+    Some(SystemMemory {
+        available: macos_writer_available(memsize, available),
+    })
+}
+
+/// What preparation may use now; unlike the writer's reading, it follows pressure.
+#[cfg(target_os = "macos")]
+pub(crate) fn preparation_memory() -> Option<SystemMemory> {
+    let (_, available) = apple::memorystatus()?;
+    Some(SystemMemory {
+        available: available.max(APPLE_FLOOR),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn preparation_memory() -> Option<SystemMemory> {
+    system_memory()
+}
+
+/// Floored only to what keeps the writer opening as it did with no reading.
+#[cfg(target_os = "ios")]
+pub(crate) fn system_memory() -> Option<SystemMemory> {
+    let available = apple::proc_available_memory()
+        .or_else(apple::memorystatus_available)?
+        .max(WRITER_OPENS);
+    Some(SystemMemory { available })
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
 pub(crate) fn system_memory() -> Option<SystemMemory> {
     None
 }
@@ -532,6 +667,70 @@ mod tests {
             cgroup_v2_room("12:memory:/legacy", mountinfo, |_| panic!()),
             None
         );
+    }
+
+    #[test]
+    fn apple_memory_is_the_reclaimable_share_and_the_floor_keeps_the_writer() {
+        assert_eq!(apple_available(16 * GIB, 36), 16 * GIB / 100 * 36);
+        assert_eq!(apple_available(16 * GIB, 0), 0);
+        assert_eq!(apple_available(16 * GIB, 250), 16 * GIB / 100 * 100);
+        let floor = memory(apple_available(4 * GIB, 1).max(APPLE_FLOOR));
+        assert_eq!(floor.unwrap().available, APPLE_FLOOR);
+        let writer = writer_budget(300_000_000, 8, false, floor).unwrap();
+        assert!(writer.heap_bytes >= MIN_WRITER_HEAP);
+        assert_eq!(
+            merge_doc_limit(floor),
+            APPLE_FLOOR / 4 / MERGE_BYTES_PER_DOC
+        );
+    }
+
+    #[test]
+    fn the_ios_floor_is_exactly_what_opens_the_writer() {
+        for (ceiling, threads, economy) in [(50_000_000, 1, false), (50_000_000, 1, true)] {
+            let floor = writer_budget(ceiling, threads, economy, memory(WRITER_OPENS)).unwrap();
+            assert_eq!(floor.heap_bytes, MIN_WRITER_HEAP);
+            assert_eq!(
+                writer_budget(ceiling, threads, economy, memory(WRITER_OPENS - 1)),
+                None
+            );
+        }
+        let streaming = crate::indexing_buffers::PreparationPolicy::new(true, 1);
+        assert!(streaming.limited_by(memory(WRITER_OPENS)).is_some());
+    }
+
+    #[test]
+    fn a_16gb_mac_under_momentary_pressure_keeps_the_writer_it_had_unknown() {
+        let unknown = writer_budget(300_000_000, 8, false, None).unwrap();
+        for level in [0, 5, 36, 100] {
+            let available = macos_writer_available(16 * GIB, apple_available(16 * GIB, level));
+            assert_eq!(
+                writer_budget(300_000_000, 8, false, memory(available)),
+                Some(unknown)
+            );
+            assert!(merge_doc_limit(memory(available)) >= 8 * GIB / 4 / MERGE_BYTES_PER_DOC);
+        }
+        let economy = writer_budget(50_000_000, 1, true, None).unwrap();
+        let low = macos_writer_available(16 * GIB, 0);
+        assert_eq!(
+            writer_budget(50_000_000, 1, true, memory(low)),
+            Some(economy)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_memory_is_known_on_macos() {
+        let memsize = apple::sysctl(c"hw.memsize").unwrap();
+        let writer = system_memory().unwrap().available;
+        assert!(writer >= memsize / 2 && writer <= memsize.max(APPLE_FLOOR));
+        let preparation = preparation_memory().unwrap().available;
+        assert!(preparation >= APPLE_FLOOR && preparation <= writer);
+    }
+
+    #[test]
+    fn preparation_room_is_a_quarter_of_available_memory() {
+        assert_eq!(preparation_room(None), None);
+        assert_eq!(preparation_room(memory(GIB)), Some((GIB / 4) as usize));
     }
 
     #[test]
