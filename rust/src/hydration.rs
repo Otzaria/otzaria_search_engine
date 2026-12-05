@@ -40,30 +40,49 @@ pub(crate) fn with_batch_bytes<T>(bytes: usize, run: impl FnOnce() -> T) -> T {
 }
 
 /// Each hit's display bytes, estimated from `field`'s token count (its fieldnorm) without
-/// loading the text; `copies` renderings of it are derived. 0 where a segment keeps no norms.
+/// loading the text; `copies` renderings of it are derived. With `next_lines`, a hit whose
+/// phrase may continue (`lineLast`) also counts the document after it, the likely next line
+/// cross-line snippets load. 0 where a segment keeps no norms.
 pub(crate) fn estimated_bytes(
     searcher: &Searcher,
     field: Field,
     addresses: &[DocAddress],
     copies: usize,
+    next_lines: bool,
 ) -> Vec<usize> {
-    let mut norms = Vec::new();
+    let mut segments = Vec::new();
     addresses
         .iter()
         .map(|address| {
             let ordinal = address.segment_ord as usize;
-            if norms.len() <= ordinal {
-                norms.resize_with(ordinal + 1, || None);
+            if segments.len() <= ordinal {
+                segments.resize_with(ordinal + 1, || None);
             }
-            let reader = norms[ordinal].get_or_insert_with(|| {
-                searcher
-                    .segment_reader(address.segment_ord)
-                    .get_fieldnorms_reader(field)
-                    .ok()
+            let (norms, last) = segments[ordinal].get_or_insert_with(|| {
+                let reader = searcher.segment_reader(address.segment_ord);
+                let last = next_lines
+                    .then(|| {
+                        reader
+                            .fast_fields()
+                            .u64(crate::cross_line::LINE_LAST_FIELD)
+                            .ok()
+                    })
+                    .flatten();
+                (reader.get_fieldnorms_reader(field).ok(), last)
             });
-            reader.as_ref().map_or(0, |reader| {
-                (reader.fieldnorm(address.doc_id) as usize).saturating_mul(BYTES_PER_TOKEN * copies)
-            })
+            let Some(norms) = norms.as_ref() else {
+                return 0;
+            };
+            let tokens = |doc| norms.fieldnorm(doc) as usize * BYTES_PER_TOKEN;
+            let next = last
+                .as_ref()
+                .filter(|last| last.first(address.doc_id).is_some_and(|v| v > 0))
+                .and_then(|_| address.doc_id.checked_add(1))
+                .filter(|&doc| doc < searcher.segment_reader(address.segment_ord).max_doc())
+                .map_or(0, tokens);
+            tokens(address.doc_id)
+                .saturating_mul(copies)
+                .saturating_add(next)
         })
         .collect()
 }
@@ -98,23 +117,29 @@ pub(crate) fn split_stored_text(
         return (document, None);
     };
     let start = (value.as_ptr() as usize).wrapping_sub(document.node_data.as_ptr() as usize);
-    let end = start.checked_add(value.len());
-    let in_buffer = end.is_some_and(|end| end <= document.node_data.len());
-    let copied = (!in_buffer).then(|| value.to_string());
+    // In place only for valid UTF-8 inside the buffer; anything else is copied as before.
+    let range = start
+        .checked_add(value.len())
+        .filter(|&end| end <= document.node_data.len())
+        .map(|end| start..end)
+        .filter(|range| std::str::from_utf8(&document.node_data[range.clone()]).is_ok());
+    let copied = range.is_none().then(|| value.to_string());
     let mut slim = TantivyDocument::new();
     for (field, value) in document.field_values() {
         if !drop.contains(&field) {
             slim.add_field_value(field, value);
         }
     }
-    if let Some(copied) = copied {
-        return (slim, Some(copied));
-    }
+    let Some(range) = range else {
+        return (slim, copied);
+    };
     let mut bytes = std::mem::take(&mut document.node_data);
-    bytes.truncate(end.expect("checked above"));
-    bytes.drain(..start);
+    bytes.truncate(range.end);
+    bytes.drain(..range.start);
     bytes.shrink_to_fit();
-    let text = String::from_utf8(bytes).expect("a stored str value is UTF-8");
+    // Validated above, so the lossy branch is never taken; it only keeps this panic-free.
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned());
     (slim, Some(text))
 }
 
@@ -238,6 +263,32 @@ mod tests {
         let (same, none) = split_stored_text(slim.clone(), text, &[text]);
         assert!(none.is_none());
         assert_eq!(same.node_data, slim.node_data);
+    }
+
+    #[test]
+    fn invalid_stored_bytes_are_copied_as_before_without_a_panic() {
+        let mut builder = Schema::builder();
+        let text = builder.add_text_field("textStored", STORED);
+        let id = builder.add_u64_field("id", STORED);
+        let mut document = TantivyDocument::new();
+        document.add_text(text, "שלום עולם");
+        document.add_u64(id, 7);
+        let at = document
+            .node_data
+            .windows("עולם".len())
+            .position(|w| w == "עולם".as_bytes())
+            .unwrap();
+        document.node_data[at + 1] = 0xFF;
+        let before = document
+            .get_first(text)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_string();
+        let (slim, moved) = split_stored_text(document, text, &[text]);
+        assert_eq!(moved.unwrap().as_bytes(), before.as_bytes());
+        assert!(slim.get_first(text).is_none());
+        assert_eq!(slim.get_first(id).unwrap().as_u64(), Some(7));
     }
 
     #[test]
