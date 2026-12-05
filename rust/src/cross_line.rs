@@ -1077,7 +1077,7 @@ impl CrossLineQuery {
         for m in ends {
             if starts
                 .get(&(m.id + 1))
-                .is_some_and(|&slack| slack + m.slack <= allowance)
+                .is_some_and(|&slack| u64::from(slack) + u64::from(m.slack) <= u64::from(allowance))
             {
                 out.push((m.segment, m.doc));
             }
