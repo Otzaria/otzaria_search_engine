@@ -6871,12 +6871,16 @@ impl SearchEngine {
 
     /// Swaps in the dictionaries [`prepare_search_lexicons`] parsed, so the engine is locked
     /// for the swap only. Each one given replaces the installed one, or clears it if it failed
-    /// to load. Installing the same `prepared` again changes nothing.
+    /// to load; the replaced ones are freed with `prepared`, off the engine lock. Installing
+    /// the same `prepared` again changes nothing.
     pub fn install_search_lexicons(
         &mut self,
         prepared: &PreparedSearchLexicons,
     ) -> SearchLexiconsStatus {
-        let mut status = SearchLexiconsStatus::default();
+        let mut status = SearchLexiconsStatus {
+            translation: None,
+            acronyms: None,
+        };
         let Some(lexicons) = prepared.take() else {
             return status;
         };
@@ -6887,14 +6891,16 @@ impl SearchEngine {
         self.highlight_cache.clear();
         self.page_cache.clear();
         self.grouped_cache.clear();
+        let (mut old_translation, mut old_acronyms) = (None, None);
         if let Some(translation) = lexicons.translation {
             status.translation = Some(translation.is_some());
-            self.translation_dict = translation;
+            old_translation = std::mem::replace(&mut self.translation_dict, translation);
         }
         if let Some(acronyms) = lexicons.acronyms {
             status.acronyms = Some(acronyms.is_some());
-            self.acronym_dict = acronyms;
+            old_acronyms = std::mem::replace(&mut self.acronym_dict, acronyms);
         }
+        prepared.retire(old_translation, old_acronyms);
         status
     }
 

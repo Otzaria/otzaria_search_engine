@@ -22,7 +22,7 @@ pub struct SearchLexiconInput {
 
 /// Per dictionary: `Some(loaded)` if the install replaced it, `None` if it was left as is.
 #[frb(non_opaque)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchLexiconsStatus {
     pub translation: Option<bool>,
     pub acronyms: Option<bool>,
@@ -32,7 +32,11 @@ pub struct SearchLexiconsStatus {
 #[frb(opaque)]
 pub struct PreparedSearchLexicons {
     lexicons: Mutex<Option<PreparedLexicons>>,
+    // What the install replaced: freed with this handle, not under the engine lock.
+    retired: Mutex<Retired>,
 }
+
+type Retired = (Option<TranslationLexicon>, Option<AcronymLexicon>);
 
 /// For each dictionary given: the parsed one, or `None` when it failed to load (which clears
 /// the installed one, as the path setters always did).
@@ -49,6 +53,15 @@ impl PreparedSearchLexicons {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
+    }
+
+    #[frb(ignore)]
+    pub(crate) fn retire(
+        &self,
+        translation: Option<TranslationLexicon>,
+        acronyms: Option<AcronymLexicon>,
+    ) {
+        *self.retired.lock().unwrap_or_else(PoisonError::into_inner) = (translation, acronyms);
     }
 }
 
@@ -81,6 +94,7 @@ pub fn prepare_search_lexicons(
     };
     PreparedSearchLexicons {
         lexicons: Mutex::new(Some(lexicons)),
+        retired: Mutex::new((None, None)),
     }
 }
 
@@ -141,6 +155,16 @@ mod tests {
             .to_owned()
     }
 
+    const UNCHANGED: SearchLexiconsStatus = SearchLexiconsStatus {
+        translation: None,
+        acronyms: None,
+    };
+
+    fn retired(prepared: &PreparedSearchLexicons) -> (bool, bool) {
+        let retired = prepared.retired.lock().unwrap();
+        (retired.0.is_some(), retired.1.is_some())
+    }
+
     fn engine() -> (SearchEngine, tempfile::TempDir) {
         let dir = tempfile::TempDir::new().unwrap();
         (SearchEngine::new(dir.path().to_str().unwrap()), dir)
@@ -171,10 +195,7 @@ mod tests {
         let installed = dictionary_epoch(&engine);
         assert_ne!(installed, before);
 
-        assert_eq!(
-            engine.install_search_lexicons(&prepared),
-            SearchLexiconsStatus::default()
-        );
+        assert_eq!(engine.install_search_lexicons(&prepared), UNCHANGED);
         assert_eq!(dictionary_epoch(&engine), installed);
         assert!(engine.has_translation_dictionary() && engine.has_acronyms_dictionary());
     }
@@ -189,8 +210,10 @@ mod tests {
         ));
         let before = dictionary_epoch(&engine);
 
-        let status =
-            engine.install_search_lexicons(&prepare_search_lexicons(Some(missing()), None));
+        let prepared = prepare_search_lexicons(Some(missing()), None);
+        let status = engine.install_search_lexicons(&prepared);
+        // The replaced dictionary is freed with the handle, off the engine lock.
+        assert_eq!(retired(&prepared), (true, false));
         assert_eq!(
             status,
             SearchLexiconsStatus {
@@ -216,7 +239,7 @@ mod tests {
         let (mut engine, _dir) = engine();
         let before = dictionary_epoch(&engine);
         let status = engine.install_search_lexicons(&prepare_search_lexicons(None, None));
-        assert_eq!(status, SearchLexiconsStatus::default());
+        assert_eq!(status, UNCHANGED);
         assert_eq!(dictionary_epoch(&engine), before);
     }
 
