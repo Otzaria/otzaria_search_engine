@@ -4724,7 +4724,8 @@ const MERGED_SIBLINGS_CAP: usize = 10;
 /// שכל עמוד בטווח התקרה נשאר מדויק — ו-`truncated` מדווח למעלה (אותו דגל
 /// "תוצאות חלקיות" שה-UI כבר מציג). `raw_total` נשאר מדויק. הזיכרון:
 /// מפה גלובלית חסומת-50k (מפתח + GroupAcc עם עד [`MERGED_SIBLINGS_CAP`]
-/// siblings + אינדקס BTreeSet) בתוספת buffers חסומים פר-סגמנט
+/// siblings), ערימת פינוי של עד 1.25×תקרה רשומות בנות 40 בייט שנבנית רק
+/// בהגעה לתקרה, בתוספת buffers חסומים פר-סגמנט
 /// ([`GROUP_FLUSH_BUFFER`]) — חסום, ללא תלות במספר הסגמנטים.
 const GROUP_COLLECTOR_MAX_GROUPS: usize = 50_000;
 
