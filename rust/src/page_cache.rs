@@ -101,6 +101,10 @@ impl fmt::Write for FingerprintWriter {
 /// pages are cached too; `None` when that is deeper than the cache keeps. A page past
 /// a cached prefix of `ranked` hits at least doubles it, so walking every page ranks
 /// the prefix a logarithmic number of times.
+///
+/// A longer window ranks the same prefix only while a hit's score does not depend on
+/// the pruning threshold: true of every ranked query today, but a block-WAND union of
+/// bare term queries sums its scores in a threshold-dependent order.
 pub(crate) fn ranked_window(offset: u32, limit: u32, ranked: usize) -> Option<usize> {
     let end = offset as usize + limit as usize;
     let grown = if ranked < end { 2 * ranked } else { 0 };
@@ -250,7 +254,7 @@ impl PageCache {
             }));
             let counts = entry.book_counts.as_deref().map_or(0, book_counts_bytes);
             entry.count_bytes(counts);
-            trim(&mut cache);
+            trim(&mut cache, &key);
         }
     }
 
@@ -271,7 +275,7 @@ impl PageCache {
         let entry = cache.get_or_insert_mut(key, Entry::default);
         entry.book_counts = Some(counts);
         entry.count_bytes(bytes);
-        trim(&mut cache);
+        trim(&mut cache, &key);
     }
 
     /// Drops the searches of any index snapshot but `snapshot`, which no searcher
@@ -305,9 +309,13 @@ impl PageCache {
     }
 }
 
-/// Evicts the least recent searches until the rest fit [`BYTES`]; one search
-/// larger than that is not kept.
-fn trim(cache: &mut LruCache<PageKey, Entry>) {
+/// After `stored` grew: drops it alone when it exceeds [`BYTES`], or else evicts the
+/// least recent searches until the rest fit.
+fn trim(cache: &mut LruCache<PageKey, Entry>, stored: &PageKey) {
+    if cache.peek(stored).is_some_and(|entry| entry.bytes > BYTES) {
+        cache.pop(stored);
+        return;
+    }
     while cache.iter().map(|(_, entry)| entry.bytes).sum::<usize>() > BYTES
         && cache.pop_lru().is_some()
     {}
@@ -434,6 +442,31 @@ mod tests {
         cache.store_book_counts(key, Arc::new(counts));
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.bytes(), 0);
+    }
+
+    #[test]
+    fn a_search_larger_than_the_budget_evicts_no_other() {
+        let cache = PageCache::default();
+        let keys: Vec<PageKey> = (0..8)
+            .map(|snapshot| PageKey::new(snapshot, 0, &AllQuery).unwrap())
+            .collect();
+        for key in &keys {
+            cache.store_ranked(*key, 0, addresses(100), 400);
+        }
+        let bytes = cache.bytes();
+        let huge = PageKey::new(99, 0, &AllQuery).unwrap();
+        let counts: HashMap<String, u32> = (0..200_000)
+            .map(|book| {
+                (
+                    format!("/a very long library path to one book/{book:0>40}"),
+                    1,
+                )
+            })
+            .collect();
+        cache.store_book_counts(huge, Arc::new(counts));
+        assert_eq!(cache.len(), 8);
+        assert_eq!(cache.bytes(), bytes);
+        assert!(cache.page(&keys[0], 0, 0, 10).is_some());
     }
 
     #[test]
