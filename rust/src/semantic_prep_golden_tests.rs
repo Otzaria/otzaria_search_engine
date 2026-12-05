@@ -372,3 +372,120 @@ fn semantic_projection_is_byte_identical_to_the_recorded_golden() {
         printed.join("\n")
     );
 }
+
+fn bench_book() -> String {
+    let books = fixture_books();
+    let mut lines = Vec::new();
+    for round in 0..40 {
+        lines.push(format!("<h1>סבב {round}</h1>"));
+        for (_, text) in &books {
+            lines.extend(text.split('\n').map(str::to_owned));
+        }
+    }
+    lines.join("\n")
+}
+
+fn least_micros(runs: usize, mut f: impl FnMut()) -> u128 {
+    (0..runs)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            f();
+            started.elapsed().as_micros()
+        })
+        .min()
+        .unwrap()
+}
+
+/// Whole-book preparation, and the recipe-v4 line projection on this thread.
+#[test]
+#[ignore = "timing; run alone with --release"]
+fn measure_preparation_copies() {
+    let text = bench_book();
+    let directory = tempfile::TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(directory.path().to_str().unwrap());
+    engine.open_index_writer().unwrap();
+    let meta = TextBookMeta {
+        title: "בדיקה".to_string(),
+        topics: "/בדיקה".to_string(),
+        file_path: "bench.txt".to_string(),
+        extra_facets: Vec::new(),
+        source_hash: 0,
+    };
+    for streaming in [false, true] {
+        let mut keys = 0;
+        let micros = least_micros(7, || {
+            let mut buffer = TextBuffer::new(16);
+            buffer.push_str(&text).unwrap();
+            let prepared = engine
+                .prepare_text_book_buffer(
+                    &meta,
+                    &mut buffer,
+                    TextStorage::InIndex,
+                    &mut OrdinalBuffer::default(),
+                    PreparationPolicy {
+                        window_lines: 512,
+                        ..policy(&engine, streaming)
+                    },
+                    &|| false,
+                )
+                .unwrap();
+            keys = prepared.keys_time.as_micros();
+        });
+        println!(
+            "prepare streaming={streaming} lines={} bytes={} least_us={micros} keys_us={keys}",
+            text.split('\n').count(),
+            text.len()
+        );
+    }
+    let notes_dir = tempfile::TempDir::new().unwrap();
+    let mut notes = BookNotes::new(notes_dir.path());
+    notes.push_text(&text).unwrap();
+    let mut reader = notes.reader().unwrap();
+    let mut offset = 0;
+    let lines: Vec<_> = text
+        .split('\n')
+        .map(|raw| {
+            let (plain, vocalized) = crate::hebrew_query::normalize_line_for_indexing(raw);
+            let ranges = reader.line(offset, raw.len()).unwrap();
+            offset += raw.len() + 1;
+            let spans = ranges.normalize(raw, &plain, vocalized.as_deref());
+            (raw, plain, ranges, spans)
+        })
+        .collect();
+    // The fast path at bfd9ff9: normalize again, project, then clone the notes for the keys.
+    let head = || {
+        let mut sink = 0;
+        for (raw, plain, ranges, _) in &lines {
+            let (main, notes) = ranges.normalize(raw, plain, None).semantic_parts(plain);
+            sink += main.len() + notes.clone().len();
+        }
+        sink
+    };
+    let (_, bytes, calls) = crate::allocation_counter::allocations(head);
+    let micros = least_micros(7, || {
+        std::hint::black_box(head());
+    });
+    println!(
+        "v4 projection (normalize + semantic_parts + clone): lines={} allocs={calls} bytes={bytes} least_us={micros}",
+        lines.len()
+    );
+    // Now: the spans of the parallel pass, projected once, notes borrowed by the keys.
+    let reused = || {
+        let mut sink = 0;
+        for (_, plain, _, spans) in &lines {
+            let (main, notes) = spans.semantic_main(plain);
+            let borrowed: &[String] = &notes;
+            sink += main.map_or(plain.len(), |main| main.len()) + borrowed.len();
+        }
+        sink
+    };
+    assert_eq!(head(), reused());
+    let (_, bytes, calls) = crate::allocation_counter::allocations(reused);
+    let micros = least_micros(7, || {
+        std::hint::black_box(reused());
+    });
+    println!(
+        "v4 projection (reused spans + semantic_main): lines={} allocs={calls} bytes={bytes} least_us={micros}",
+        lines.len()
+    );
+}

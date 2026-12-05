@@ -11649,61 +11649,72 @@ impl SearchEngine {
                 notes
             })
             .collect::<Result<Vec<_>>>()?;
-        let normalized: Vec<Prepared> =
+        // Recipe 4 keys read the same spans as the pass below, which keeps them per line.
+        let semantic_prep = chunk_key_f.is_some()
+            && semantic_keys::production_chunking().embedding_text_version == 4;
+        type Semantic = (Option<String>, Vec<String>);
+        let (normalized, semantic): (Vec<Prepared>, Vec<Semantic>) =
             crate::indexing_buffers::preparation_cpu(policy.cpu_threads, || {
-                lines
-                    .par_iter()
-                    .enumerate()
-                    .map_init(
-                        || {
-                            (
-                                edge_analyzer.clone(),
-                                bold_indexer.clone(),
-                                note_indexer.clone(),
-                            )
-                        },
-                        |(analyzer, bold, positions), (segment, raw_line)| {
-                            let (plain, vocalized) =
-                                hebrew_query::normalize_line_for_indexing(raw_line);
-                            let line_hash = line_dedup_hash(&plain);
-                            let line_check = (!stores_text(segment))
-                                .then(|| crate::line_source::line_check(raw_line));
-                            // A heading interrupts the text: no phrase continues into or out of it.
-                            let spans = Some(line_notes[segment].normalize(
+                let prepared = lines.par_iter().enumerate().map_init(
+                    || {
+                        (
+                            edge_analyzer.clone(),
+                            bold_indexer.clone(),
+                            note_indexer.clone(),
+                        )
+                    },
+                    |(analyzer, bold, positions), (segment, raw_line)| {
+                        let (plain, vocalized) =
+                            hebrew_query::normalize_line_for_indexing(raw_line);
+                        let line_hash = line_dedup_hash(&plain);
+                        let line_check = (!stores_text(segment))
+                            .then(|| crate::line_source::line_check(raw_line));
+                        // A heading interrupts the text: no phrase continues into or out of it.
+                        let spans = Some(line_notes[segment].normalize(
+                            raw_line,
+                            &plain,
+                            vocalized.as_deref(),
+                        ));
+                        let positioned = spans.as_ref().map_or_else(Default::default, |spans| {
+                            positions.prepare(spans, &plain, vocalized.as_deref())
+                        });
+                        let edges = (!raw_line.starts_with("<h"))
+                            .then(|| {
+                                let body = note_positions::body_text(&plain, spans.as_ref());
+                                cross_line::line_edges(analyzer, &body)
+                            })
+                            .flatten();
+                        let semantic: Semantic = match &spans {
+                            Some(spans) if semantic_prep => spans.semantic_main(&plain),
+                            _ => (None, Vec::new()),
+                        };
+                        let notes = spans
+                            .filter(|_| note_field.is_some() && stores_text(segment))
+                            .and_then(|spans| spans.encode());
+                        let bold = bold.as_mut().and_then(|indexer| {
+                            let mut prepared = indexer.prepare_source_line(
                                 raw_line,
+                                &bold_ranges[segment],
                                 &plain,
                                 vocalized.as_deref(),
-                            ));
-                            let positioned =
-                                spans.as_ref().map_or_else(Default::default, |spans| {
-                                    positions.prepare(spans, &plain, vocalized.as_deref())
-                                });
-                            let edges = (!raw_line.starts_with("<h"))
-                                .then(|| {
-                                    let body = note_positions::body_text(&plain, spans.as_ref());
-                                    cross_line::line_edges(analyzer, &body)
-                                })
-                                .flatten();
-                            let notes = spans
-                                .filter(|_| note_field.is_some() && stores_text(segment))
-                                .and_then(|spans| spans.encode());
-                            let bold = bold.as_mut().and_then(|indexer| {
-                                let mut prepared = indexer.prepare_source_line(
-                                    raw_line,
-                                    &bold_ranges[segment],
-                                    &plain,
-                                    vocalized.as_deref(),
-                                )?;
-                                prepared.reposition(&positioned);
-                                Some(prepared)
-                            });
+                            )?;
+                            prepared.reposition(&positioned);
+                            Some(prepared)
+                        });
+                        (
                             (
                                 plain, vocalized, line_hash, line_check, edges, notes, bold,
                                 positioned,
-                            )
-                        },
-                    )
-                    .collect()
+                            ),
+                            semantic,
+                        )
+                    },
+                );
+                if semantic_prep {
+                    prepared.unzip()
+                } else {
+                    (prepared.map(|(line, _)| line).collect(), Vec::new())
+                }
             })?;
         let prepare_time = prepare_started.elapsed();
 
@@ -11727,29 +11738,20 @@ impl SearchEngine {
                     semantic_keys::column_values(&lines)
                 }
                 Some(_) => {
-                    let semantic: Vec<_> = normalized
-                        .iter()
-                        .enumerate()
-                        .map(|(index, (plain, _, _, _, _, _, _, _))| {
-                            if semantic_keys::production_chunking().embedding_text_version == 4 {
-                                line_notes[index]
-                                    .normalize(lines[index], plain, None)
-                                    .semantic_parts(plain)
-                            } else {
-                                (plain.clone(), Vec::new())
-                            }
-                        })
-                        .collect();
                     let lines: Vec<LineRef<'_>> = semantic
                         .iter()
+                        .zip(&normalized)
                         .zip(&reference_of_line)
-                        .map(|((main, _), section)| LineRef {
-                            text: main,
-                            section: u64::from(*section),
-                        })
+                        .map(
+                            |(((main, _), (plain, _, _, _, _, _, _, _)), section)| LineRef {
+                                text: main.as_deref().unwrap_or(plain),
+                                section: u64::from(*section),
+                            },
+                        )
                         .collect();
-                    let notes: Vec<_> = semantic.iter().map(|(_, notes)| notes.clone()).collect();
-                    semantic_keys::column_values_with_notes(&lines, &notes)
+                    let notes: Vec<&[String]> =
+                        semantic.iter().map(|(_, notes)| notes.as_slice()).collect();
+                    semantic_keys::column_values_with_note_slices(&lines, &notes)
                 }
                 None => Vec::new(),
             })?;
@@ -11949,6 +11951,9 @@ impl SearchEngine {
         let mut finished = false;
         let mut keys_time = std::time::Duration::ZERO;
         let reach = semantic_keys::production_chunking().context_window_lines;
+        // Only a written chunkKey column reads the recipe-4 projection.
+        let semantic_prep = self.chunk_key_field.is_some()
+            && semantic_keys::production_chunking().embedding_text_version == 4;
         while !finished || previous < window.len() {
             anyhow::ensure!(!stop(), "indexing preparation interrupted");
             let mut raw_lines = Vec::new();
@@ -12049,24 +12054,17 @@ impl SearchEngine {
                                     })
                                     .flatten();
                                 let notes = spans
+                                    .as_ref()
                                     .filter(|_| note_field.is_some() && *stores_text)
                                     .and_then(|spans| spans.encode());
-                                let (semantic, semantic_notes) =
-                                    if semantic_keys::production_chunking().embedding_text_version
-                                        == 4
-                                    {
-                                        let semantic_source = if semantic_notes {
-                                            source_notes
-                                        } else {
-                                            &no_notes
-                                        };
-                                        let (main, notes) = semantic_source
-                                            .normalize(raw, &plain, None)
-                                            .semantic_parts(&plain);
-                                        (Some(main), notes)
-                                    } else {
-                                        (None, Vec::new())
-                                    };
+                                // `spans` read `source_notes`; vocalization does not change them.
+                                let (semantic, semantic_notes) = match &spans {
+                                    _ if !semantic_prep => (None, Vec::new()),
+                                    Some(spans) if semantic_notes => spans.semantic_main(&plain),
+                                    _ => {
+                                        no_notes.normalize(raw, &plain, None).semantic_main(&plain)
+                                    }
+                                };
                                 let bold = bold.as_mut().and_then(|indexer| {
                                     let mut prepared = indexer.prepare_source_line(
                                         raw,
@@ -12113,11 +12111,11 @@ impl SearchEngine {
                             section: u64::from(line.section),
                         })
                         .collect();
-                    let notes: Vec<_> = window
+                    let notes: Vec<&[String]> = window
                         .iter()
-                        .map(|line| line.semantic_notes.clone())
+                        .map(|line| line.semantic_notes.as_slice())
                         .collect();
-                    semantic_keys::column_values_with_notes(&lines, &notes)
+                    semantic_keys::column_values_with_note_slices(&lines, &notes)
                 })?
             } else {
                 Vec::new()

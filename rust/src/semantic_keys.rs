@@ -147,6 +147,14 @@ pub fn column_values(lines: &[LineRef<'_>]) -> Vec<u64> {
 }
 
 pub fn column_values_with_notes(lines: &[LineRef<'_>], notes: &[Vec<String>]) -> Vec<u64> {
+    column_values_with_note_slices(lines, notes)
+}
+
+/// [`column_values_with_notes`] over borrowed note lists.
+pub fn column_values_with_note_slices<N: AsRef<[String]> + Sync>(
+    lines: &[LineRef<'_>],
+    notes: &[N],
+) -> Vec<u64> {
     assert_eq!(lines.len(), notes.len());
     if production_chunking().embedding_text_version != 4 {
         return column_values(lines);
@@ -155,7 +163,7 @@ pub fn column_values_with_notes(lines: &[LineRef<'_>], notes: &[Vec<String>]) ->
         .into_par_iter()
         .map(|index| {
             PRODUCTION_CHUNKER
-                .embedded_windows_with_notes(lines, index, &notes[index])
+                .embedded_windows_with_notes(lines, index, notes[index].as_ref())
                 .first()
                 .map_or(0, |window| ChunkKey::of(&window.text).column_value())
         })
