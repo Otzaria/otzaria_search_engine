@@ -1455,6 +1455,9 @@ impl Global {
 
     fn invalidate_scans(&mut self) {
         self.close_scan_pool();
+        // After a suspension or a new file, books open and close their own connections
+        // again until the next batch, so the file stays free between them.
+        self.scan_pool_cap = 0;
         for valid in self
             .scan_validity
             .drain(..)
@@ -3056,26 +3059,35 @@ mod tests {
         }
         assert_eq!((scan_opens() - before, pooled()), (1, 1));
         assert_eq!(global(Source::Library).scans, 0);
+        release_memory();
+        assert_eq!(pooled(), 0);
+        scanned_text(Source::Library);
+        assert_eq!(pooled(), 1);
+        // The app's closeNow: once suspended, the batch's later books keep the file free.
         suspend();
         assert_eq!(pooled(), 0);
         assert!(begin_scan(Source::Library).is_err());
         resume().unwrap();
         let before = scan_opens();
         scanned_text(Source::Library);
-        assert_eq!((scan_opens() - before, pooled()), (1, 1));
-        release_memory();
-        assert_eq!(pooled(), 0);
         scanned_text(Source::Library);
-        // Another path closes the pool too.
+        assert_eq!((scan_opens() - before, pooled()), (2, 0));
+        // A new batch pools again; another path closes its pool too.
+        let nested = retain_scan_connections(Source::Library, 1);
+        scanned_text(Source::Library);
+        assert_eq!(pooled(), 1);
         configure(dir.path().join("other.db").to_str().unwrap()).unwrap();
         assert_eq!(pooled(), 0);
         configure(path.to_str().unwrap()).unwrap();
+        scanned_text(Source::Library);
+        assert_eq!(pooled(), 0);
         // Nested batches share the pool until the last one ends.
-        let nested = retain_scan_connections(Source::Library, 1);
+        let last = retain_scan_connections(Source::Library, 1);
         scanned_text(Source::Library);
         drop(retention);
-        assert_eq!(pooled(), 1);
         drop(nested);
+        assert_eq!(pooled(), 1);
+        drop(last);
         assert_eq!(pooled(), 0);
         reset_for_tests();
     }
