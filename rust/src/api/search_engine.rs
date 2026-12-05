@@ -16400,7 +16400,7 @@ impl SearchEngine {
             let metas = self.index.searchable_segment_metas()?;
             let sized_metas = sized_segment_metas(&self.index_path, metas)?;
             let max_docs =
-                crate::memory_budget::merge_doc_limit(crate::memory_budget::system_memory());
+                crate::memory_budget::merge_doc_limit(crate::memory_budget::merge_memory());
             let selection_limit = if self.bulk_indexing {
                 u64::MAX
             } else {
@@ -24248,7 +24248,7 @@ impl MergePolicy for SizeAwareMergePolicy {
         if sized.is_empty() {
             return Vec::new();
         }
-        let max_docs = crate::memory_budget::merge_doc_limit(crate::memory_budget::system_memory());
+        let max_docs = crate::memory_budget::merge_doc_limit(crate::memory_budget::merge_memory());
         if let Some(id) = select_deleted_to_reclaim(&sized, BACKGROUND_RECLAIM_MAX_BYTES, max_docs)
         {
             match self.claim_reclaim(metas, id) {

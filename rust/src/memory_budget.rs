@@ -77,6 +77,16 @@ pub(crate) fn merge_doc_limit(memory: Option<SystemMemory>) -> u64 {
     })
 }
 
+/// What merges are sized by. Apple ran them unbounded before its memory was read and still
+/// does: a 4GB Mac's 2GB floor or an iPhone's ~1.5GB would cap them below a full library.
+pub(crate) fn merge_memory() -> Option<SystemMemory> {
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        None
+    } else {
+        system_memory()
+    }
+}
+
 /// Preparation workers whose buffer reservations fit in a quarter of the available memory.
 pub(crate) fn preparation_workers(
     workers: usize,
@@ -606,6 +616,23 @@ mod tests {
     }
 
     #[test]
+    fn apple_merges_keep_the_size_they_had_with_memory_unknown() {
+        // A 4GB Mac at its writer floor and an iPhone's headroom, against a ~10.9M-doc library.
+        let mac = macos_writer_available(4 * GIB, apple_available(4 * GIB, 30));
+        for available in [mac, 1536 << 20] {
+            assert!(merge_doc_limit(memory(available)) < 10_900_000);
+            let writer = writer_budget(300_000_000, 8, false, memory(available)).unwrap();
+            assert_eq!(writer.merge_threads, 1);
+        }
+        if cfg!(any(target_os = "macos", target_os = "ios")) {
+            assert!(system_memory().is_some());
+            assert_eq!(merge_doc_limit(merge_memory()), u64::MAX);
+        } else {
+            assert_eq!(merge_memory().is_some(), system_memory().is_some());
+        }
+    }
+
+    #[test]
     fn preparation_workers_fit_their_reservations() {
         let reservation = 96 << 20;
         assert_eq!(preparation_workers(4, reservation, None), 4);
@@ -724,7 +751,10 @@ mod tests {
         let writer = system_memory().unwrap().available;
         assert!(writer >= memsize / 2 && writer <= memsize.max(APPLE_FLOOR));
         let preparation = preparation_memory().unwrap().available;
-        assert!(preparation >= APPLE_FLOOR && preparation <= writer);
+        assert!(preparation >= APPLE_FLOOR && preparation <= memsize.max(APPLE_FLOOR));
+        // Compared within one sample: the level moves between two reads.
+        let (memsize, available) = apple::memorystatus().unwrap();
+        assert!(available.max(APPLE_FLOOR) <= macos_writer_available(memsize, available));
     }
 
     #[test]
