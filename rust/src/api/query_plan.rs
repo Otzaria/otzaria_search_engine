@@ -453,8 +453,8 @@ impl SearchEngine {
         if let Some(plan) = self.plan_cache.get(&key) {
             return Ok(plan);
         }
-        // A plan its owner could not keep is shared with those who waited on it;
-        // once it is gone, they build beside each other rather than in turn.
+        // A plan its owner could not keep is shared with those who waited on it. Once it is
+        // gone, the next waiter rebuilds it still holding `work`, then hands it on in turn.
         let _work = match self.plan_cache.handed(&key) {
             Some(Some(plan)) => return Ok(plan),
             Some(None) => None,
