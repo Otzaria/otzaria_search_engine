@@ -86,7 +86,9 @@ pub(crate) fn build_identity() -> Value {
         },
         "rustc_on_path": command_line("rustc", &["--version"]),
         // Hashing a debug test binary whole takes seconds; release runs pay ~0.3s.
-        "binary": binary.as_deref().map(|path| file_identity(path, !cfg!(debug_assertions))),
+        "binary": binary.as_deref().map(|path| {
+            file_identity(path, if cfg!(debug_assertions) { Hashing::Edges } else { Hashing::Full })
+        }),
     })
 }
 
@@ -255,9 +257,19 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Size, mtime and a SHA-256 over the size and both 1 MiB ends; the full SHA-256 too
-/// when `full` or `OTZARIA_PERF_HASH_FULL` is set. SQLite files add their header fields.
-pub(crate) fn file_identity(path: &Path, full: bool) -> Value {
+/// How much of a file [`file_identity`] reads.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Hashing {
+    /// Size, mtime and the 100-byte SQLite header only: safe before cold measurements.
+    Metadata,
+    /// Also a SHA-256 over the size and both 1 MiB ends; the whole file under
+    /// `OTZARIA_PERF_HASH_FULL`.
+    Edges,
+    Full,
+}
+
+/// Size, mtime, SQLite header fields and the hashes `hashing` asks for.
+pub(crate) fn file_identity(path: &Path, hashing: Hashing) -> Value {
     let Ok(metadata) = std::fs::metadata(path) else {
         return json!({"path": path, "missing": true});
     };
@@ -266,15 +278,21 @@ pub(crate) fn file_identity(path: &Path, full: bool) -> Value {
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs());
-    let full = full || std::env::var_os("OTZARIA_PERF_HASH_FULL").is_some();
     let mut value = json!({
         "path": path,
         "bytes": metadata.len(),
         "modified_unix": modified,
-        "edges_sha256": edges_sha256(path, metadata.len()).ok(),
     });
     let object = value.as_object_mut().expect("object");
-    if full {
+    if hashing != Hashing::Metadata {
+        object.insert(
+            "edges_sha256".into(),
+            json!(edges_sha256(path, metadata.len()).ok()),
+        );
+    }
+    if hashing == Hashing::Full
+        || std::env::var_os("OTZARIA_PERF_HASH_FULL").is_some() && hashing == Hashing::Edges
+    {
         object.insert("sha256".into(), json!(full_sha256(path).ok()));
     }
     if let Some(header) = sqlite_header(path) {
@@ -399,7 +417,7 @@ pub(crate) fn vectors_identity(vectors: &Path, model_identity: Option<&Path>) ->
     json!({
         "path": vectors,
         "current": std::fs::read_to_string(vectors.join("CURRENT")).ok().map(|s| s.trim().to_string()),
-        "model_identity": model_identity.map(|path| file_identity(path, true)),
+        "model_identity": model_identity.map(|path| file_identity(path, Hashing::Full)),
     })
 }
 
@@ -587,7 +605,7 @@ mod tests {
         let record = manifest(
             "unit",
             index_identity(dir.path()),
-            json!({"library_db": file_identity(&db, true)}),
+            json!({"library_db": file_identity(&db, Hashing::Full), "bare": file_identity(&db, Hashing::Metadata)}),
             json!({}),
             json!([{"limit": 100}]),
         );
@@ -616,6 +634,10 @@ mod tests {
         assert_eq!(sqlite["page_size"], 4096);
         assert_eq!(sqlite["user_version"], 41);
         assert_eq!(record["sources"]["library_db"]["bytes"], 100);
+        assert!(record["sources"]["library_db"]["sha256"].is_string());
+        let bare = &record["sources"]["bare"];
+        assert!(bare.get("edges_sha256").is_none() && bare.get("sha256").is_none());
+        assert_eq!(bare["sqlite"]["user_version"], 41);
     }
 
     #[test]

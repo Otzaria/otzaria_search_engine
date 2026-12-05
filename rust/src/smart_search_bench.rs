@@ -555,16 +555,18 @@ fn open_engine(config: &Config) -> Result<SearchEngine> {
 
 /// `<OTZ_OUT stem>_<name>_manifest.json`: the build, machine, index and options of a run.
 fn write_manifest(config: &Config, engine: &SearchEngine, name: &str, options: serde_json::Value) {
-    use crate::perf_manifest::{file_identity, index_identity, manifest, vectors_identity};
+    use crate::perf_manifest::{
+        file_identity, index_identity, manifest, vectors_identity, Hashing,
+    };
     let semantic = SemanticInputs::from_env();
     let record = manifest(
         &format!("smart_search_bench::{name}"),
         index_identity(&config.index),
         serde_json::json!({
-            "library_db": config.library_db.as_deref().map(|p| file_identity(p, false)),
-            "lexical_db": config.lexical_db.as_deref().map(|p| file_identity(p, false)),
+            "library_db": config.library_db.as_deref().map(|p| file_identity(p, Hashing::Metadata)),
+            "lexical_db": config.lexical_db.as_deref().map(|p| file_identity(p, Hashing::Metadata)),
             "vectors": semantic.as_ref().map(|s| vectors_identity(&s.vectors, Some(&s.model_identity))),
-            "model": semantic.as_ref().map(|s| file_identity(&s.model, false)),
+            "model": semantic.as_ref().map(|s| file_identity(&s.model, Hashing::Metadata)),
         }),
         serde_json::json!({
             "documents": engine.get_document_count(),
