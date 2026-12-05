@@ -189,6 +189,9 @@ use otzaria_semantic_search::semantic::versioning::{ModelIdentity, ModelPackage,
 use std::sync::{PoisonError, RwLock};
 
 #[cfg(test)]
+#[path = "request_limits_tests.rs"]
+mod request_limits_tests;
+#[cfg(test)]
 #[path = "search_concurrency_tests.rs"]
 mod search_concurrency_tests;
 
@@ -16042,6 +16045,8 @@ impl SearchEngine {
         max_expansions: u32,
         ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
+        crate::request_limits::check_query_terms(&regex_terms)?;
+        let max_expansions = crate::request_limits::clamp_max_expansions(max_expansions);
         let patterns: Vec<hebrew_query::WordPattern> = regex_terms
             .iter()
             .map(|t| hebrew_query::WordPattern::parse(t))
@@ -19000,6 +19005,7 @@ impl SearchEngine {
         let chunk_size = (chunk_size.max(1)) as usize;
 
         if let Some(grouping) = grouping {
+            crate::request_limits::Page::new(limit, offset)?;
             let key = self.group_cache_key(&searcher, &*query, grouping, order);
             let cached = key.as_ref().and_then(|key| {
                 Some((
@@ -19172,6 +19178,7 @@ impl SearchEngine {
         order: &ResultsOrder,
         counts: PageCounts,
     ) -> Result<RankedPage> {
+        let bounds = crate::request_limits::Page::new(limit, offset)?;
         let slot = match order {
             ResultsOrder::Catalogue => 0,
             ResultsOrder::Generation => 1,
@@ -19180,6 +19187,10 @@ impl SearchEngine {
         let (epoch, sort) = self.order_sort(order)?;
         let key = PageKey::new(page_cache::snapshot_of(searcher), epoch, query)
             .map(|key| key.with_epoch(self.page_cache.epoch()));
+        // Tantivy cannot rank zero hits.
+        if bounds.is_empty() {
+            return self.page_counts(searcher, query, key, counts);
+        }
         if let Some(page) = key
             .as_ref()
             .and_then(|key| self.page_cache.page(key, slot, offset, limit))
@@ -19197,7 +19208,7 @@ impl SearchEngine {
         let window = key.and(page_cache::ranked_window(offset, limit));
         let (from, take) = match window {
             Some(window) => (0, window),
-            None => (offset as usize, limit as usize),
+            None => (bounds.offset, bounds.limit),
         };
         let top = TopDocs::with_limit(take).and_offset(from);
         let (mut addresses, total, book_counts) = match sort {
@@ -19214,8 +19225,8 @@ impl SearchEngine {
                 self.page_cache
                     .store_book_counts(key, Arc::new(counts.clone()));
             }
-            let start = (offset as usize).min(addresses.len());
-            let end = (offset as usize + limit as usize).min(addresses.len());
+            let start = bounds.offset.min(addresses.len());
+            let end = bounds.end.min(addresses.len());
             let page = addresses[start..end].to_vec();
             self.page_cache.store_ranked(key, slot, addresses, window);
             addresses = page;
@@ -19223,6 +19234,54 @@ impl SearchEngine {
         Ok(RankedPage {
             addresses,
             total: total.unwrap_or(0),
+            book_counts,
+        })
+    }
+
+    /// An empty page: no hits, only the counts `counts` asks for, cached under `key`.
+    fn page_counts(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        key: Option<PageKey>,
+        counts: PageCounts,
+    ) -> Result<RankedPage> {
+        let cached_total = || key.as_ref().and_then(|key| self.page_cache.total(key));
+        let (total, book_counts) = match counts {
+            PageCounts::None => (0, None),
+            PageCounts::Total => match cached_total() {
+                Some(total) => (total, None),
+                None => {
+                    let total = searcher.search(query, &Count)? as u32;
+                    if let Some(key) = key {
+                        self.page_cache.store_total(key, total);
+                    }
+                    (total, None)
+                }
+            },
+            PageCounts::TotalAndBooks => {
+                let cached_books = key
+                    .as_ref()
+                    .and_then(|key| self.page_cache.book_counts(key));
+                match (cached_total(), cached_books) {
+                    (Some(total), Some(books)) => (total, Some((*books).clone())),
+                    _ => {
+                        let (total, books) =
+                            searcher.search(query, &(Count, BookCountCollector))?;
+                        let total = total as u32;
+                        if let Some(key) = key {
+                            self.page_cache.store_total(key, total);
+                            self.page_cache
+                                .store_book_counts(key, Arc::new(books.clone()));
+                        }
+                        (total, Some(books))
+                    }
+                }
+            }
+        };
+        Ok(RankedPage {
+            addresses: Vec::new(),
+            total,
             book_counts,
         })
     }
@@ -19260,6 +19319,7 @@ impl SearchEngine {
         offset: u32,
         order: &ResultsOrder,
     ) -> Result<GroupedPage> {
+        crate::request_limits::Page::new(limit, offset)?;
         let key = self.group_cache_key(searcher, query, grouping, order);
         if let Some(page) = key.as_ref().and_then(|key| self.grouped_cache.get(key)) {
             return Ok(page.slice(limit, offset));
@@ -22175,6 +22235,7 @@ impl SearchEngine {
         ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<()> {
         let regex = Self::user_regex(raw)?;
+        crate::request_limits::Page::new(limit, offset)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
             let ctx = self.user_regex_line_search(&searcher, facets, cancel, bold_only, ranges)?;
@@ -22534,7 +22595,13 @@ impl SearchEngine {
         let (query, truncated, sets) = built?;
         let text_field =
             self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
-        let top = TopDocs::with_limit(limit.max(1) as usize).and_offset(offset as usize);
+        let page = crate::request_limits::Page::new(limit, offset)?;
+        // An empty page still counts; it ranks one hit from the start, never `offset` deep.
+        let top = TopDocs::with_limit(page.limit.max(1)).and_offset(if page.is_empty() {
+            0
+        } else {
+            page.offset
+        });
         let collected = match self.order_sort(order)?.1 {
             Some(sort) => {
                 let top = top.order_by((sort, Order::Asc));

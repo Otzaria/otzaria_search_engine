@@ -152,7 +152,8 @@ impl PageCache {
         let mut cache = self.0.lock().unwrap();
         let entry = cache.get(key)?;
         let ranked = entry.ranked[slot].as_ref()?;
-        let end = offset as usize + limit as usize;
+        // Saturating: two u32s can overflow a 32-bit usize.
+        let end = (offset as usize).saturating_add(limit as usize);
         if end > ranked.addresses.len() && !ranked.complete {
             return None;
         }
