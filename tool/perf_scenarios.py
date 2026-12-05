@@ -39,9 +39,8 @@ TEST = "measure_regression_scenarios"
 def injected(checkout, head):
     """The head's runner (adapted to the checkout's API) and manifest module in `checkout`,
     restored afterwards so a bisection can move on."""
-    engine = (checkout / "rust/src/api/search_engine.rs").read_text()
-    files = {RUNNER: MEASURE.fixture_for_revision((head / RUNNER).read_text(), engine,
-                                                  (head / "rust/src/api/search_engine.rs").read_text()),
+    files = {RUNNER: MEASURE.fixture_for_revision((head / RUNNER).read_text(), MEASURE.engine_sources(checkout),
+                                                  MEASURE.engine_sources(head)),
              MANIFEST: (head / MANIFEST).read_text()}
     saved = {name: (checkout / name).read_bytes() if (checkout / name).exists() else None for name in files}
     try:

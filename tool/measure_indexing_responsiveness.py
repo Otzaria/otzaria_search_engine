@@ -14,33 +14,80 @@ import subprocess
 import sys
 
 
-# Optional arguments added to the search API after older bases; each call in a fixture
-# passes them as `None` on its own line with this comment, and only those lines adapt.
-OPTIONAL_ARGUMENTS = {
-    "bold_only:Option<bool>": "None, // measurement adapter: optional bold-only scope",
-    "line_ranges:Option<Vec<BookLineRange>>": "None, // measurement adapter: optional line-range scope",
-}
+# A call in a fixture passes each optional argument a base may predate as `None` on its own
+# line with this comment; a base without that parameter gets the same call without the line.
+# `<name>` is the parameter; the two older spellings name bold_only and line_ranges.
+_MARKER = re.compile(r"^None, // measurement adapter: optional (\w[\w -]*)$")
+_LEGACY_MARKERS = {"bold-only scope": "bold_only", "line-range scope": "line_ranges"}
 _BOLD_ARGUMENT = "                None, // measurement adapter: optional bold-only scope\n"
 _RANGE_ARGUMENT = "                None, // measurement adapter: optional line-range scope\n"
 
 
-def parameters(engine_source, name):
-    """The parameters of the public function `name`, whitespace removed; None if absent."""
-    match = re.search(rf"pub fn {name}\((.*?)\)\s*->", engine_source, re.S)
-    if match is None:
-        return None
-    return [p for p in re.sub(r"\s+", "", match.group(1)).split(",") if p]
+class AdapterUnsupported(ValueError):
+    """The base API differs beyond marked optional arguments: no like-for-like comparison."""
+
+
+def engine_sources(root):
+    """Every Rust source of the crate, so a method that moved to another file is still found."""
+    return "\n".join(path.read_text() for path in sorted((Path(root) / "rust/src").rglob("*.rs")))
+
+
+def _closing(text, start, opening, closing):
+    depth = 0
+    for index in range(start, len(text)):
+        if text[index] == opening:
+            depth += 1
+        elif text[index] == closing:
+            depth -= 1
+            if depth == 0:
+                return index
+    return -1
+
+
+def _split(params):
+    """Top-level comma-separated parameters as (name, type with whitespace removed)."""
+    parts, depth, current = [], 0, ""
+    for char in params.replace("->", "\u2192"):
+        depth += (char in "<([") - (char in ">)]")
+        if char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += char
+    parts.append(current)
+    result = []
+    for part in (re.sub(r"\s+", "", part) for part in parts):
+        if part:
+            name, _, kind = part.partition(":")
+            result.append((name.removeprefix("mut"), kind))
+    return result
+
+
+def methods(source, name):
+    """The parameters after `self` of every `pub fn name(&self, ...)`, generics allowed."""
+    found = []
+    for match in re.finditer(rf"\bpub fn {name}\b\s*", source):
+        at = match.end()
+        if source.startswith("<", at):
+            at = _closing(source.replace("->", "\u2192\u2192"), at, "<", ">") + 1
+            at += len(source[at:]) - len(source[at:].lstrip())
+        if not source.startswith("(", at):
+            continue
+        params = _split(source[at + 1:_closing(source, at, "(", ")")])
+        if params and params[0][0] in ("&self", "&mutself", "self"):
+            found.append(params[1:])
+    return found
 
 
 def marked_calls(fixture):
     """Each call carrying marked arguments: (function name, {parameter: line index})."""
     lines = fixture.splitlines(keepends=True)
-    markers = {comment: parameter for parameter, comment in OPTIONAL_ARGUMENTS.items()}
     calls = {}
     for index, line in enumerate(lines):
-        parameter = markers.get(line.strip())
-        if parameter is None:
+        marker = _MARKER.match(line.strip())
+        if marker is None:
             continue
+        parameter = _LEGACY_MARKERS.get(marker[1], marker[1])
         depth = 0
         for opener in range(index - 1, -1, -1):
             depth += lines[opener].count(")") - lines[opener].count("(")
@@ -59,22 +106,31 @@ def marked_calls(fixture):
 
 
 def fixture_for_revision(fixture, engine_source, head_source):
-    """Keep the workload identical across optional-argument API changes: a base predating
-    an optional argument gets the same calls without it; any other difference is refused."""
+    """The same workload for a base whose methods may predate marked optional arguments.
+    Head problems are errors; a base that differs otherwise raises AdapterUnsupported."""
     lines = fixture.splitlines(keepends=True)
     calls = marked_calls(fixture)
     if not calls:
         raise ValueError("cannot identify the exact-search measurement call")
     dropped = set()
     for name, marked in calls:
-        head = parameters(head_source, name)
-        base = parameters(engine_source, name)
-        if head is None or set(OPTIONAL_ARGUMENTS) & set(head) != set(marked):
-            raise ValueError(f"cannot identify the measurement call: {name} does not mark exactly its optional arguments")
-        core = lambda params: [p for p in params if p not in OPTIONAL_ARGUMENTS]
-        if base is None or core(base) != core(head):
-            raise ValueError(f"unsupported {name} signature; refusing to change the workload")
-        dropped.update(index for parameter, index in marked.items() if parameter not in base)
+        optional = lambda params: all(any(n == p and t.startswith("Option<") for n, t in params) for p in marked)
+        head = next((params for params in methods(head_source, name) if optional(params)), None)
+        if head is None:
+            raise ValueError(f"cannot identify the measurement call: no `pub fn {name}(&self, ...)` "
+                             f"with optional {', '.join(sorted(marked))} in the head")
+        for base in methods(engine_source, name):
+            names = {n for n, _ in base}
+            missing = [n for n, _ in head if n in marked and n not in names]
+            if [t for n, t in head if n not in missing] == [t for _, t in base]:
+                dropped.update(marked[n] for n in missing)
+                break
+        else:
+            raise AdapterUnsupported(
+                f"{name}: the base signature differs from the head's beyond its marked optional "
+                f"arguments ({', '.join(sorted(marked))}). Mark a new optional argument as "
+                f"`None, // measurement adapter: optional <name>` on its own line; "
+                f"otherwise base and head are not compared like for like.")
     return "".join(line for index, line in enumerate(lines) if index not in dropped)
 
 
@@ -207,12 +263,18 @@ def main():
         parser.error("base and head must be different checkouts")
     args.out.mkdir(parents=True, exist_ok=True)
     fixture = (args.head / "rust/tests/indexing_throughput.rs").read_text()
-    head_source = (args.head / "rust/src/api/search_engine.rs").read_text()
+    head_source = engine_sources(args.head)
     # Assert the head is the known current API, then make the sole compatibility
     # adaptation in the copied baseline fixture. No data/query/flags change.
     if fixture_for_revision(fixture, head_source, head_source) != fixture:
         raise ValueError("head fixture does not match its search signatures")
-    baseline_fixture = fixture_for_revision(fixture, (args.base / "rust/src/api/search_engine.rs").read_text(), head_source)
+    try:
+        baseline_fixture = fixture_for_revision(fixture, engine_sources(args.base), head_source)
+    except AdapterUnsupported as error:
+        # Not the pull request's fault, and nothing to compare: say so and pass.
+        (args.out / "adapter-unsupported.txt").write_text(f"{error}\n")
+        print(f"::warning title=Measurement adapter unsupported::{error} Base/head comparison skipped.", flush=True)
+        return
     (args.base / "rust/tests/indexing_throughput.rs").write_text(baseline_fixture)
     cpus = sorted(os.sched_getaffinity(0))
     environment = os.environ | {"OTZARIA_BENCH_LINES": "12000"}

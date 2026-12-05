@@ -29,10 +29,13 @@ def without_optional_arguments(source):
 class CrossRevisionFixtureTest(unittest.TestCase):
     def setUp(self):
         self.fixture = (ROOT / "rust/tests/indexing_throughput.rs").read_text()
-        self.current = (ROOT / "rust/src/api/search_engine.rs").read_text()
+        self.current = MEASURE.engine_sources(ROOT)
+
+    def adapt(self, base, fixture=None):
+        return MEASURE.fixture_for_revision(fixture or self.fixture, base, self.current)
 
     def test_current_api_preserves_the_entire_fixture(self):
-        self.assertEqual(MEASURE.fixture_for_revision(self.fixture, self.current, self.current), self.fixture)
+        self.assertEqual(self.adapt(self.current), self.fixture)
 
     def test_every_marked_call_is_a_known_search_call(self):
         names = {name for name, _ in MEASURE.marked_calls(self.fixture)}
@@ -43,36 +46,51 @@ class CrossRevisionFixtureTest(unittest.TestCase):
     def test_older_api_only_omits_the_new_default_scope_arguments(self):
         # A base without the optional scopes keeps every other argument, including both
         # match flags, grouping and cancellation; None must not shift any of them.
-        adapted = MEASURE.fixture_for_revision(self.fixture, without_optional_arguments(self.current), self.current)
-        markers = set(MEASURE.OPTIONAL_ARGUMENTS.values())
-        expected = "".join(line for line in self.fixture.splitlines(keepends=True) if line.strip() not in markers)
+        adapted = self.adapt(without_optional_arguments(self.current))
+        expected = "".join(line for line in self.fixture.splitlines(keepends=True)
+                           if not MEASURE._MARKER.match(line.strip()))
         self.assertEqual(adapted, expected)
-        self.assertNotIn("measurement adapter: optional", adapted.split("\n", 3)[3])
         self.assertIn("                false,\n                false,\n                grouping,\n                None,\n            )",
                       adapted)
 
     def test_a_base_with_only_one_scope_keeps_that_argument(self):
-        bold_only = re.sub(r",\s*line_ranges: Option<Vec<BookLineRange>>", "", self.current)
-        adapted = MEASURE.fixture_for_revision(self.fixture, bold_only, self.current)
+        adapted = self.adapt(re.sub(r",\s*line_ranges: Option<Vec<BookLineRange>>", "", self.current))
         self.assertIn("optional bold-only scope", adapted)
         self.assertNotIn("None, // measurement adapter: optional line-range scope", adapted)
 
-    def test_unknown_signature_is_rejected(self):
-        with self.assertRaisesRegex(ValueError, "unsupported search_exact signature"):
-            MEASURE.fixture_for_revision(self.fixture, "pub fn search_exact(&self, query: String) -> () {", self.current)
+    def test_other_differences_are_unsupported_not_errors(self):
+        for base in ["pub fn search_exact(&self, query: String) -> () {",
+                     re.sub(r"(pub fn search_exact\(\s*&self,)", r"\1 extra: u8,", self.current)]:
+            with self.assertRaisesRegex(MEASURE.AdapterUnsupported, "search_exact: the base signature differs"):
+                self.adapt(base)
+
+    def test_signatures_are_found_by_method_not_by_text_position(self):
+        # A same-named free function first, generics, a renamed parameter and a method in
+        # another file of the crate all leave the workload unchanged.
+        decoy = "pub fn search_exact(query: String) -> u8 { 0 }\n"
+        moved = re.sub(r"pub fn search_exact\(\s*&self,\s*query: String",
+                       "pub fn search_exact<Q: Into<String>>(&self, text: String", self.current)
+        self.assertEqual(self.adapt(decoy + moved), self.fixture)
+
+    def test_a_head_only_optional_argument_is_dropped_by_name(self):
+        head = re.sub(r"(pub fn search_exact\(.*?)(\)\s*->)", r"\1 extra: Option<u8>,\2", self.current, count=1, flags=re.S)
+        fixture = self.fixture.replace(MEASURE._RANGE_ARGUMENT, MEASURE._RANGE_ARGUMENT
+                                       + "                None, // measurement adapter: optional extra\n", 1)
+        self.assertEqual(MEASURE.fixture_for_revision(fixture, head, head), fixture)
+        self.assertEqual(MEASURE.fixture_for_revision(fixture, self.current, head), self.fixture)
 
     def test_ambiguous_adaptation_is_rejected(self):
-        for fixture in [self.fixture.replace(MEASURE._BOLD_ARGUMENT, ""), self.fixture + MEASURE._BOLD_ARGUMENT,
-                        self.fixture.replace(MEASURE._BOLD_ARGUMENT, MEASURE._BOLD_ARGUMENT * 2, 1)]:
-            with self.subTest(markers=fixture.count(MEASURE._BOLD_ARGUMENT)):
+        for fixture in [self.fixture + MEASURE._BOLD_ARGUMENT,
+                        self.fixture.replace(MEASURE._BOLD_ARGUMENT, MEASURE._BOLD_ARGUMENT * 2, 1),
+                        self.fixture.replace("optional line-range scope", "optional no_such_parameter", 1)]:
+            with self.subTest():
                 with self.assertRaisesRegex(ValueError, "cannot identify"):
-                    MEASURE.fixture_for_revision(fixture, self.current, self.current)
+                    self.adapt(self.current, fixture)
 
     def test_scenario_runner_adapts_like_the_fixture(self):
         runner = (ROOT / "rust/tests/regression_scenarios.rs").read_text()
-        self.assertEqual(MEASURE.fixture_for_revision(runner, self.current, self.current), runner)
-        adapted = MEASURE.fixture_for_revision(runner, without_optional_arguments(self.current), self.current)
-        self.assertNotIn("None, // measurement adapter", adapted)
+        self.assertEqual(self.adapt(self.current, runner), runner)
+        self.assertNotIn("None, // measurement adapter", self.adapt(without_optional_arguments(self.current), runner))
 
 
 class ComparisonTest(unittest.TestCase):
