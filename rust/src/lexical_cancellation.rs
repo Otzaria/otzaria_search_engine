@@ -16,10 +16,12 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use tantivy::query::{EnableScoring, Explanation, Query, Scorer, Weight};
 use tantivy::{DocId, DocSet, Score, SegmentReader, TantivyError, TERMINATED};
 
+use crate::request_trace::Trace;
 use crate::search_cancellation::SearchCancellation;
 
 /// Documents a scorer passes between two looks at its flag.
@@ -49,9 +51,12 @@ impl fmt::Display for LexicalSearchCancelled {
 
 impl std::error::Error for LexicalSearchCancelled {}
 
+#[derive(Default)]
 struct Entry {
     flag: Arc<AtomicBool>,
     running: usize,
+    /// When the first cancel came, while tracing was on.
+    cancelled_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -80,54 +85,56 @@ pub(crate) struct LexicalCancellations(Mutex<Registry>);
 
 impl LexicalCancellations {
     /// Starts one call of request `id`; no id, no cancellation.
+    #[track_caller]
     pub(crate) fn begin(&self, id: Option<u32>) -> LexicalRequest<'_> {
+        let trace = Trace::begin(id);
         let Some(id) = id else {
             return LexicalRequest {
                 flag: None,
                 registry: self,
                 id: None,
+                trace,
             };
         };
         let mut registry = self.0.lock().unwrap();
-        let entry = registry.entries.entry(id).or_insert_with(|| Entry {
-            flag: Arc::default(),
-            running: 0,
-        });
+        let entry = registry.entries.entry(id).or_default();
         entry.running += 1;
         LexicalRequest {
             flag: Some(Arc::clone(&entry.flag)),
             registry: self,
             id: Some(id),
+            trace,
         }
     }
 
     /// Stops every call of request `id`, running or still to come.
     pub(crate) fn cancel(&self, id: u32) {
         let mut registry = self.0.lock().unwrap();
-        let entry = registry.entries.entry(id).or_insert_with(|| Entry {
-            flag: Arc::default(),
-            running: 0,
-        });
+        let entry = registry.entries.entry(id).or_default();
         let first = !entry.flag.swap(true, Ordering::Relaxed);
+        if first && crate::request_trace::enabled() {
+            entry.cancelled_at = Some(Instant::now());
+        }
         if first && entry.running == 0 {
             registry.remember(id);
         }
     }
 
-    fn end(&self, id: u32) {
+    /// Ends one call of `id`, and says when its cancel came, if traced.
+    fn end(&self, id: u32) -> Option<Instant> {
         let mut registry = self.0.lock().unwrap();
-        let Some(entry) = registry.entries.get_mut(&id) else {
-            return;
-        };
+        let entry = registry.entries.get_mut(&id)?;
         entry.running -= 1;
+        let cancelled_at = entry.cancelled_at;
         if entry.running > 0 {
-            return;
+            return cancelled_at;
         }
         if entry.flag.load(Ordering::Relaxed) {
             registry.remember(id);
         } else {
             registry.entries.remove(&id);
         }
+        cancelled_at
     }
 
     #[cfg(test)]
@@ -141,6 +148,7 @@ pub(crate) struct LexicalRequest<'a> {
     flag: Option<Arc<AtomicBool>>,
     registry: &'a LexicalCancellations,
     id: Option<u32>,
+    trace: Option<Arc<Trace>>,
 }
 
 /// What a scan watches: a request id's flag, or a semantic search's token.
@@ -164,27 +172,41 @@ thread_local! {
     static CURRENT: RefCell<Option<Signal>> = const { RefCell::new(None) };
 }
 
-/// Cancellation shared with parallel hydration workers.
+/// Cancellation shared with parallel hydration workers, with the request's trace.
 #[derive(Clone, Default)]
-pub(crate) struct LexicalFlag(Option<Signal>);
+pub(crate) struct LexicalFlag(Option<Signal>, Option<Arc<Trace>>);
 
 impl LexicalFlag {
     pub(crate) fn shared(flag: &Arc<AtomicBool>) -> Self {
-        Self(Some(Signal::Flag(Arc::clone(flag))))
+        Self(Some(Signal::Flag(Arc::clone(flag))), None)
     }
 
     /// A semantic search's token, so that its lexical work stops with it.
     pub(crate) fn from_semantic(token: &SearchCancellation) -> Self {
-        Self(Some(Signal::Semantic(token.clone())))
+        Self(Some(Signal::Semantic(token.clone())), None)
     }
 
     pub(crate) fn current() -> Self {
-        Self(CURRENT.with(|current| current.borrow().clone()))
+        Self(
+            CURRENT.with(|current| current.borrow().clone()),
+            crate::request_trace::current(),
+        )
     }
 
     /// Makes this the current thread's cancellation until the guard drops.
     pub(crate) fn enter(&self) -> impl Drop {
-        RestoreScope(CURRENT.with(|current| current.replace(self.0.clone())))
+        RestoreScope(
+            CURRENT.with(|current| current.replace(self.0.clone())),
+            crate::request_trace::enter(&self.1),
+        )
+    }
+
+    /// Counts a cache lookup for the request's trace, on whichever thread it runs.
+    #[inline]
+    pub(crate) fn note_cache(&self, cache: crate::request_trace::Cache, hit: bool) {
+        if let Some(trace) = &self.1 {
+            trace.note_cache(cache, hit);
+        }
     }
 
     pub(crate) fn is_set(&self) -> bool {
@@ -220,23 +242,27 @@ pub(crate) fn check_current() -> anyhow::Result<()> {
     LexicalFlag::current().check()
 }
 
-struct RestoreScope(Option<Signal>);
+struct RestoreScope(Option<Signal>, Option<crate::request_trace::Restore>);
 
 impl Drop for RestoreScope {
     fn drop(&mut self) {
         CURRENT.with(|current| *current.borrow_mut() = self.0.take());
+        drop(self.1.take());
     }
 }
 
 impl LexicalRequest<'_> {
     pub(crate) fn enter(&self) -> impl Drop {
-        RestoreScope(CURRENT.with(|current| current.replace(self.signal())))
+        RestoreScope(
+            CURRENT.with(|current| current.replace(self.signal())),
+            crate::request_trace::enter(&self.trace),
+        )
     }
 
     /// Carries cancellation through query preparation and restores nested callers.
     pub(crate) fn scope<T>(&self, run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
         self.check()?;
-        let _restore = RestoreScope(CURRENT.with(|current| current.replace(self.signal())));
+        let _restore = self.enter();
         self.finish(run())
     }
 
@@ -260,6 +286,9 @@ impl LexicalRequest<'_> {
     /// `result`, unless the request was cancelled while it ran: a cancelled scan
     /// may have stopped early, so its result is never handed out.
     pub(crate) fn finish<T>(&self, result: anyhow::Result<T>) -> anyhow::Result<T> {
+        if let (Some(trace), Err(_)) = (&self.trace, &result) {
+            trace.fail();
+        }
         self.check()?;
         result
     }
@@ -278,8 +307,9 @@ impl LexicalRequest<'_> {
 
 impl Drop for LexicalRequest<'_> {
     fn drop(&mut self) {
-        if let Some(id) = self.id {
-            self.registry.end(id);
+        let cancelled_at = self.id.and_then(|id| self.registry.end(id));
+        if let Some(trace) = self.trace.take() {
+            trace.finish(self.is_cancelled(), cancelled_at);
         }
     }
 }

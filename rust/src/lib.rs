@@ -66,6 +66,8 @@ mod page_cache;
 mod perf_manifest;
 // Bounds on page sizes and query budgets one request may ask for.
 mod request_limits;
+// Opt-in per-request stage timings; `api::diagnostics` turns it on and drains it.
+mod request_trace;
 // מילוני ההרחבה של החיפוש המתקדם (תרגום ארמי↔עברי, פענוח ראשי-תיבות) —
 // מחוץ ל-crate::api כדי ש-FRB לא ינסה לגזור להם bindings.
 mod lexical_cancellation;

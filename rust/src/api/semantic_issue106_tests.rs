@@ -449,3 +449,41 @@ fn deep_session_bytes_and_hydration() {
         );
     }
 }
+
+/// A traced semantic search records the timings it measures; a cancelled one, its drain.
+#[test]
+fn a_traced_semantic_search_records_its_own_timings() {
+    let _serial = serialized();
+    let (engine, _index, _semantic) = sabbath();
+    crate::request_trace::testing::with_tracing(true, || {
+        let response = served(&engine, SemanticRetrievalMode::Hybrid, None, 0);
+        let timings = response.timings.unwrap();
+        let token = SemanticCancellationToken::new();
+        token.cancel();
+        let cancelled = shabbat(
+            &engine,
+            SemanticRetrievalMode::Hybrid,
+            true,
+            None,
+            0,
+            5,
+            None,
+            &token,
+        );
+        assert_eq!(cancelled.err(), Some(SemanticError::cancelled()));
+        // One record a search: its lexical half begins no lexical request.
+        let traces = crate::request_trace::testing::traces();
+        assert_eq!(traces.len(), 2, "{traces:?}");
+        let (page, stopped) = (&traces[0], &traces[1]);
+        assert_eq!(page["outcome"], "completed");
+        assert_eq!(
+            page["stages"]["fuse"]["us"],
+            (timings.fuse_ms * 1000.0).round() as u64
+        );
+        for stage in ["semantic_lexical", "semantic", "semantic_hydrate", "page"] {
+            assert_eq!(page["stages"][stage]["calls"], 1, "{stage}: {page}");
+        }
+        assert_eq!(stopped["outcome"], "cancelled");
+        assert!(stopped["cancel_to_end_us"].is_u64());
+    });
+}

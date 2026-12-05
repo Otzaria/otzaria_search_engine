@@ -1629,6 +1629,7 @@ struct PassageQuery {
 #[frb(opaque)]
 pub struct SemanticCancellationToken {
     flag: SearchCancellation,
+    cancelled_at: crate::request_trace::CancelMark,
 }
 
 impl SemanticCancellationToken {
@@ -1637,6 +1638,7 @@ impl SemanticCancellationToken {
     pub fn new() -> Self {
         Self {
             flag: SearchCancellation::default(),
+            cancelled_at: Default::default(),
         }
     }
 
@@ -1645,6 +1647,7 @@ impl SemanticCancellationToken {
     /// Cancelling again changes nothing.
     #[frb(sync)]
     pub fn cancel(&self) {
+        self.cancelled_at.mark();
         self.flag.cancel();
     }
 
@@ -9600,6 +9603,10 @@ impl SearchEngine {
         line_ranges: Option<Vec<BookLineRange>>,
         lexical_count: bool,
     ) -> Result<SemanticSearchResponse, SemanticError> {
+        let mut trace = crate::request_trace::SemanticTrace::begin(
+            &cancellation.cancelled_at,
+            &cancellation.flag,
+        );
         search_cancellation::look(&cancellation.flag, SearchCheckpoint::Start)?;
         let ranges =
             crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
@@ -9748,6 +9755,9 @@ impl SearchEngine {
         state.signature = Some(signature);
         state.backend = Some(response.timings.is_some());
         state.touched = Some(Instant::now());
+        if let Some(trace) = &mut trace {
+            trace.completed(response.timings.as_ref());
+        }
         Ok(response)
     }
 
@@ -17339,13 +17349,16 @@ impl SearchEngine {
             entry
         };
         if let Some(entry) = self.term_cache.lock().unwrap().get(&cache_key) {
+            cancellation.note_cache(crate::request_trace::Cache::Terms, true);
             return Ok(metered(entry.clone()));
         }
 
         let work = self.term_work.enter(cache_key.clone())?;
         if let Some(entry) = self.term_cache.lock().unwrap().get(&cache_key) {
+            cancellation.note_cache(crate::request_trace::Cache::Terms, true);
             return Ok(metered(entry.clone()));
         }
+        cancellation.note_cache(crate::request_trace::Cache::Terms, false);
         #[cfg(test)]
         search_concurrency_tests::after_materialize_gate(&cache_key);
         cancellation.check()?;
@@ -19230,6 +19243,7 @@ impl SearchEngine {
     }
 
     fn run_count_by_book(&self, query: Box<dyn Query>) -> Result<HashMap<String, u32>> {
+        let _count = crate::request_trace::stage(crate::request_trace::Stage::Count);
         let searcher = self.index_reader.searcher();
         let key = PageKey::new(
             page_cache::snapshot_of(&searcher),
@@ -19253,6 +19267,7 @@ impl SearchEngine {
 
     /// The hit count of `query`, from the page cache when a search counted it.
     fn count_on(&self, searcher: &Searcher, query: &dyn Query) -> Result<u32> {
+        let _count = crate::request_trace::stage(crate::request_trace::Stage::Count);
         let key = PageKey::new(page_cache::snapshot_of(searcher), self.order_epoch(), query)
             .map(|key| key.with_epoch(self.page_cache.epoch()));
         if let Some(total) = key.as_ref().and_then(|key| self.page_cache.total(key)) {
@@ -19303,6 +19318,11 @@ impl SearchEngine {
     /// this compatibility entry point waits for the engine lock and worker queue.
     pub fn cancel_lexical_search(&self, request_id: u32) {
         self.lexical_cancellations.cancel(request_id);
+    }
+
+    /// See [`crate::api::diagnostics::engine_highlight_pattern_stats`].
+    pub(crate) fn highlight_pattern_stats(&self) -> serde_json::Value {
+        self.highlight_cache.pattern_stats()
     }
 
     /// Routes a stream-search failure into the stream itself, where the Dart
@@ -19476,6 +19496,8 @@ impl SearchEngine {
                     (page.slice(limit, offset), counts)
                 }
                 None => {
+                    let _collect =
+                        crate::request_trace::stage(crate::request_trace::Stage::Collect);
                     let sort = self.group_sort(order)?;
                     let collectors = (GroupCollector::new(grouping, sort), BookCountCollector);
                     let ((), book_counts) = searcher.search(&*query, &collectors)?;
@@ -19680,6 +19702,7 @@ impl SearchEngine {
     where
         F: FnOnce(&Searcher) -> Result<HighlightPlan>,
     {
+        let _prep = crate::request_trace::stage(crate::request_trace::Stage::HighlightPrep);
         make_highlight(searcher).unwrap_or_else(|_| HighlightPlan::none())
     }
 
@@ -19712,6 +19735,7 @@ impl SearchEngine {
         order: &ResultsOrder,
         counts: PageCounts,
     ) -> Result<Result<RankedPage, PageMiss>> {
+        let _collect = crate::request_trace::stage(crate::request_trace::Stage::Collect);
         let bounds = crate::request_limits::Page::new(limit, offset)?;
         let slot = match order {
             ResultsOrder::Catalogue => 0,
@@ -19732,6 +19756,7 @@ impl SearchEngine {
             if (counts == PageCounts::None || page.total.is_some())
                 && (counts != PageCounts::TotalAndBooks || page.book_counts.is_some())
             {
+                crate::request_trace::cache(crate::request_trace::Cache::Page, true);
                 return Ok(Ok(RankedPage {
                     addresses: page.addresses,
                     total: page.total.unwrap_or(0),
@@ -19739,6 +19764,7 @@ impl SearchEngine {
                 }));
             }
         }
+        crate::request_trace::cache(crate::request_trace::Cache::Page, false);
         Ok(Err(PageMiss {
             bounds,
             slot,
@@ -19757,6 +19783,7 @@ impl SearchEngine {
         miss: PageMiss,
         first_hit: Option<&Arc<crate::first_hit::HitGate>>,
     ) -> Result<RankedPage> {
+        let _collect = crate::request_trace::stage(crate::request_trace::Stage::Collect);
         let PageMiss {
             bounds,
             slot,
@@ -19885,6 +19912,7 @@ impl SearchEngine {
         offset: u32,
         order: &ResultsOrder,
     ) -> Result<GroupedPage> {
+        let _collect = crate::request_trace::stage(crate::request_trace::Stage::Collect);
         crate::request_limits::Page::new(limit, offset)?;
         let key = self.group_cache_key(searcher, query, grouping, order);
         if let Some((page, _)) = key.as_ref().and_then(|key| self.grouped_cache.get(key)) {
@@ -19995,6 +20023,7 @@ impl SearchEngine {
         page: &GroupedPage,
         phrase: Option<&PhraseHighlight>,
     ) -> Result<Vec<SearchResult>> {
+        let _hydrate = crate::request_trace::stage(crate::request_trace::Stage::Hydrate);
         let addresses = page.reps.iter().map(|r| r.address).collect();
         let mut results = Self::build_results_with_generator(
             schema, searcher, generator, text_field, addresses, hl, phrase,
@@ -21071,6 +21100,7 @@ impl SearchEngine {
         text_field: Field,
         hl: &HighlightConfig,
     ) -> Result<SnippetGenerator> {
+        let _prep = crate::request_trace::stage(crate::request_trace::Stage::HighlightPrep);
         let cancellation = crate::lexical_cancellation::LexicalFlag::current();
         // `SnippetGenerator::create` with the display analyzer instead of the field's:
         // a term reached through its quote-free spelling paints the quoted word.
@@ -21709,6 +21739,7 @@ impl SearchEngine {
         hl: &HighlightConfig,
         phrase: Option<&PhraseHighlight>,
     ) -> Result<Vec<SearchResult>> {
+        let _hydrate = crate::request_trace::stage(crate::request_trace::Stage::Hydrate);
         let cancellation = crate::lexical_cancellation::LexicalFlag::current();
         cancellation.check()?;
         // המסלול המנוקד מציג את העותק המנוקד; לשורה בלי עותק כזה — הטקסט הרגיל.
@@ -23664,6 +23695,7 @@ struct CallbackSink<'a, T>(&'a mut dyn FnMut(T) -> bool);
 #[cfg(any(feature = "flutter-bridge", test))]
 impl<T> CallbackSink<'_, T> {
     fn add(&mut self, update: T) -> Result<(), ()> {
+        let _emit = crate::request_trace::stage(crate::request_trace::Stage::Emit);
         if (self.0)(update) {
             Ok(())
         } else {
@@ -23723,7 +23755,9 @@ impl GroupCache {
         key: &GroupCacheKey,
     ) -> Option<(Arc<GroupedPage>, Option<Arc<HashMap<String, u32>>>)> {
         let mut cache = self.0.lock().unwrap();
-        let cached = cache.get(key)?;
+        let cached = cache.get(key);
+        crate::request_trace::cache(crate::request_trace::Cache::Groups, cached.is_some());
+        let cached = cached?;
         Some((Arc::clone(&cached.page), cached.book_counts.clone()))
     }
 

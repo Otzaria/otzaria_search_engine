@@ -543,7 +543,10 @@ fn strategy_sample(
     split: bool,
     fuzzy: bool,
 ) -> serde_json::Value {
+    // Cold for every cache that can hold a search's result or plan.
     engine.page_cache.clear();
+    engine.plan_cache.clear();
+    engine.grouped_cache.clear();
     let started = Instant::now();
     let searcher = engine.index_reader.searcher();
     let voc = SearchText::new(false, false);

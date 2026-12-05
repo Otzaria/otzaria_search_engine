@@ -218,11 +218,25 @@ impl PageCache {
     }
 
     pub(crate) fn total(&self, key: &PageKey) -> Option<u32> {
-        self.0.lock().unwrap().get(key)?.total
+        let total = self
+            .0
+            .lock()
+            .unwrap()
+            .get(key)
+            .and_then(|entry| entry.total);
+        crate::request_trace::cache(crate::request_trace::Cache::Total, total.is_some());
+        total
     }
 
     pub(crate) fn book_counts(&self, key: &PageKey) -> Option<Arc<HashMap<String, u32>>> {
-        self.0.lock().unwrap().get(key)?.book_counts.clone()
+        let counts = self
+            .0
+            .lock()
+            .unwrap()
+            .get(key)
+            .and_then(|entry| entry.book_counts.clone());
+        crate::request_trace::cache(crate::request_trace::Cache::BookCounts, counts.is_some());
+        counts
     }
 
     /// Records the best `addresses` of order `slot`, ranked with room for `window`
