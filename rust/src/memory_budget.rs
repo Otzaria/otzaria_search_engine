@@ -407,10 +407,16 @@ mod apple {
         }
     }
 
-    pub(super) fn memorystatus_available() -> Option<u64> {
+    /// `(hw.memsize, its memorystatus share)`.
+    pub(super) fn memorystatus() -> Option<(u64, u64)> {
         let memsize = sysctl(c"hw.memsize").filter(|&bytes| bytes > 0)?;
         let level = sysctl(c"kern.memorystatus_level")?;
-        Some(super::apple_available(memsize, level))
+        Some((memsize, super::apple_available(memsize, level)))
+    }
+
+    #[cfg(target_os = "ios")]
+    pub(super) fn memorystatus_available() -> Option<u64> {
+        memorystatus().map(|(_, available)| available)
     }
 
     /// `os_proc_available_memory` (iOS 13+): the headroom before jetsam. Looked up at run
@@ -433,10 +439,33 @@ mod apple {
     }
 }
 
+/// For the writer, sampled once per open: a moment of pressure must not lock a whole
+/// session into a small heap, so half the RAM is a floor. Admission uses the raw sample.
+#[cfg(any(target_os = "macos", test))]
+fn macos_writer_available(memsize: u64, available: u64) -> u64 {
+    available.max(APPLE_FLOOR).max(memsize / 2)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn system_memory() -> Option<SystemMemory> {
-    let available = apple::memorystatus_available()?.max(APPLE_FLOOR);
-    Some(SystemMemory { available })
+    let (memsize, available) = apple::memorystatus()?;
+    Some(SystemMemory {
+        available: macos_writer_available(memsize, available),
+    })
+}
+
+/// What preparation may use now; unlike the writer's reading, it follows pressure.
+#[cfg(target_os = "macos")]
+pub(crate) fn preparation_memory() -> Option<SystemMemory> {
+    let (_, available) = apple::memorystatus()?;
+    Some(SystemMemory {
+        available: available.max(APPLE_FLOOR),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn preparation_memory() -> Option<SystemMemory> {
+    system_memory()
 }
 
 /// Floored only to what keeps the writer opening as it did with no reading.
@@ -669,12 +698,33 @@ mod tests {
         assert!(streaming.limited_by(memory(WRITER_OPENS)).is_some());
     }
 
+    #[test]
+    fn a_16gb_mac_under_momentary_pressure_keeps_the_writer_it_had_unknown() {
+        let unknown = writer_budget(300_000_000, 8, false, None).unwrap();
+        for level in [0, 5, 36, 100] {
+            let available = macos_writer_available(16 * GIB, apple_available(16 * GIB, level));
+            assert_eq!(
+                writer_budget(300_000_000, 8, false, memory(available)),
+                Some(unknown)
+            );
+            assert!(merge_doc_limit(memory(available)) >= 8 * GIB / 4 / MERGE_BYTES_PER_DOC);
+        }
+        let economy = writer_budget(50_000_000, 1, true, None).unwrap();
+        let low = macos_writer_available(16 * GIB, 0);
+        assert_eq!(
+            writer_budget(50_000_000, 1, true, memory(low)),
+            Some(economy)
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn system_memory_is_known_on_macos() {
-        let available = system_memory().unwrap().available;
-        assert!(available >= APPLE_FLOOR);
-        assert!(available <= apple::sysctl(c"hw.memsize").unwrap().max(APPLE_FLOOR));
+        let memsize = apple::sysctl(c"hw.memsize").unwrap();
+        let writer = system_memory().unwrap().available;
+        assert!(writer >= memsize / 2 && writer <= memsize.max(APPLE_FLOOR));
+        let preparation = preparation_memory().unwrap().available;
+        assert!(preparation >= APPLE_FLOOR && preparation <= writer);
     }
 
     #[test]

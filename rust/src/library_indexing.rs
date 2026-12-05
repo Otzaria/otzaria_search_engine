@@ -478,7 +478,7 @@ fn memory_sampler() -> (MemorySampler, Duration) {
         return (sampler, Duration::ZERO);
     }
     (
-        Arc::new(crate::memory_budget::system_memory),
+        Arc::new(crate::memory_budget::preparation_memory),
         RESAMPLE_EVERY,
     )
 }

@@ -12668,7 +12668,7 @@ impl SearchEngine {
 
     pub(crate) fn admit_indexing_preparation(&self) -> Result<PreparationPolicy> {
         self.library_preparation_policy()
-            .limited_by(crate::memory_budget::system_memory())
+            .limited_by(crate::memory_budget::preparation_memory())
             .context("not enough available memory to prepare books for indexing")
     }
 
