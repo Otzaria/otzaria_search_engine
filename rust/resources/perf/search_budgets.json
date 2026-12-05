@@ -1,0 +1,7 @@
+{
+  "notes": [
+    "Release budgets for tool/perf_scenarios.py gate over the search matrix of rust/tests/indexing_throughput.rs (measure_search_matrix).",
+    "Form: {\"budgets\": {\"<class>\": {\"cold\"|\"warm\": {\"p95_ms\": <limit>}}}}. Set them per class from a baseline on the release machine, with margin for its noise; a class without one is only reported."
+  ],
+  "budgets": {}
+}

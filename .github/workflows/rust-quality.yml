@@ -8,6 +8,7 @@ on:
       - ".github/workflows/rust-quality.yml"
       - "rust/**"
       - "tool/measure_indexing_responsiveness.py"
+      - "tool/perf_scenarios.py"
       - "lib/**"
       - "test/**"
       - "flutter_rust_bridge.yaml"
@@ -17,11 +18,17 @@ on:
       - ".github/workflows/rust-quality.yml"
       - "rust/**"
       - "tool/measure_indexing_responsiveness.py"
+      - "tool/perf_scenarios.py"
       - "lib/**"
       - "test/**"
       - "flutter_rust_bridge.yaml"
       - "pubspec.yaml"
   workflow_dispatch:
+    inputs:
+      release_gate:
+        description: "Run the search matrix with release budgets (rust/resources/perf/search_budgets.json)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -135,12 +142,18 @@ jobs:
           python3 - <<'PYCODE'
           import os
           from pathlib import Path
-          paths = [
-              "rust/src/indexing_buffers.rs", "rust/src/indexing_diagnostics.rs",
-              "rust/src/library_indexing.rs", "rust/src/api/search_engine.rs",
-              "rust/tests/indexing_throughput.rs", "tool/measure_indexing_responsiveness.py",
-          ]
-          changed = any(not Path("base", p).exists() or Path("head", p).read_bytes() != Path("base", p).read_bytes() for p in paths)
+          # Search results can change with any engine source, dependency or the fixture.
+          watched = ["rust/src", "rust/vendor", "rust/Cargo.toml", "rust/Cargo.lock",
+                     "rust/tests/indexing_throughput.rs", "tool/measure_indexing_responsiveness.py"]
+          def files(root):
+              found = set()
+              for entry in watched:
+                  path = Path(root, entry)
+                  found |= {p.relative_to(root).as_posix() for p in ([path] if path.is_file() else path.rglob("*")) if p.is_file()}
+              return found
+          paths = files("head") | files("base")
+          changed = any(not Path("base", p).exists() or not Path("head", p).exists()
+                        or Path("head", p).read_bytes() != Path("base", p).read_bytes() for p in paths)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"run={str(changed).lower()}\n")
           PYCODE
@@ -158,11 +171,16 @@ jobs:
         run: >
           cargo test --manifest-path head/rust/Cargo.toml --locked --release
           --test indexing_throughput --no-run
-      - name: Compare identical fixtures with two-core and available-core affinity
+      # Indexing under 2/4/8-core affinity, then the search matrix. Result digests that differ
+      # from the base fail the job (label an intended change `perf-result-change`); timings
+      # only add warning annotations.
+      - name: Compare identical fixtures with constrained and available-core affinity
         if: github.event_name == 'pull_request' && steps.changed.outputs.run == 'true'
+        env:
+          ALLOW_RESULT_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'perf-result-change') && '--allow-result-change' || '' }}
         run: >
           python3 head/tool/measure_indexing_responsiveness.py
-          --base base --head head --out "${{ runner.temp }}/indexing-measurements"
+          --base base --head head --out "${{ runner.temp }}/indexing-measurements" $ALLOW_RESULT_CHANGE
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'pull_request' && steps.changed.outputs.run == 'true'
         with:
@@ -171,6 +189,69 @@ jobs:
             ${{ runner.temp }}/indexing-measurements/environment.json
             ${{ runner.temp }}/indexing-measurements/samples.jsonl
             ${{ runner.temp }}/indexing-measurements/medians.json
+            ${{ runner.temp }}/indexing-measurements/search-matrix.json
+
+  # Manual: the search matrix with enough samples for p95 (20 per class and variant, three
+  # times) against the per-class budgets, on the runner it is dispatched to. Budgets are set
+  # from a baseline on stable hardware; a class without one is only reported.
+  search-release-gate:
+    name: Search release gate (manual budgets)
+    if: github.event_name == 'workflow_dispatch' && inputs.release_gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          save-if: false
+          key: indexing-release
+      - name: Run the search matrix
+        env:
+          OTZARIA_BENCH_LINES: "12000"
+          OTZARIA_BENCH_SEARCH_RUNS: "20"
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --locked --release --test indexing_throughput --no-run
+          for repeat in 1 2 3; do
+            cargo test --manifest-path rust/Cargo.toml --locked --release --test indexing_throughput \
+              -- measure_search_matrix --ignored --exact --nocapture --test-threads=1 \
+              | grep '^OTZARIA_SEARCH_SAMPLE ' >> "$RUNNER_TEMP/search-matrix.txt"
+          done
+      - name: Apply the budgets
+        run: >
+          python3 tool/perf_scenarios.py gate
+          --samples "$RUNNER_TEMP/search-matrix.txt" --budgets rust/resources/perf/search_budgets.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: search-release-gate
+          path: ${{ runner.temp }}/search-matrix.txt
+
+  # The library type-checked for a 32-bit target: offsets, limits and sizes that do not fit
+  # a 32-bit usize. The application's configuration, with no tests or semantic backend.
+  check-32-bit:
+    name: 32-bit compile (i686)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/refactor' }}
+          key: i686
+      # The C in zstd-sys builds for i686 with the multilib compiler.
+      - name: Install the 32-bit C toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-multilib
+      - name: Check the library for i686
+        run: >
+          cargo check --manifest-path rust/Cargo.toml --locked --lib
+          --no-default-features --features sqlite-host,flutter-bridge
+          --target i686-unknown-linux-gnu
 
   headless-core:
     name: Headless shared core (${{ matrix.os }})
