@@ -7,6 +7,11 @@ use crate::note_spans::{BookNotes, LineNotes};
 use otzaria_semantic_search::semantic::chunk_key::{ChunkKey, LineRef};
 use otzaria_semantic_search::semantic::chunker::Chunker;
 
+thread_local! {
+    /// Calls of `prepare_text_book_fast` on this thread.
+    pub(crate) static FAST_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone, Copy)]
 struct Fnv(u64);
 
@@ -130,12 +135,14 @@ pub(crate) fn preparation_digests(engine: &SearchEngine) -> Vec<(String, u64, u6
                     extra_facets: vec!["/era/1".to_string()],
                     source_hash: 17,
                 };
-                let mut buffer = TextBuffer::new(16);
+                // In memory, the fast path reads the text whole; spilled, it streams.
+                let mut buffer = TextBuffer::new(if streaming { 16 } else { usize::MAX });
                 buffer.push_str(&text).unwrap();
                 let mut ordinals = OrdinalBuffer::default();
                 for &ordinal in &stored {
                     ordinals.push(ordinal).unwrap();
                 }
+                FAST_PREPARATIONS.with(|runs| runs.set(0));
                 let mut prepared = engine
                     .prepare_text_book_buffer(
                         &meta,
@@ -146,6 +153,11 @@ pub(crate) fn preparation_digests(engine: &SearchEngine) -> Vec<(String, u64, u6
                         &|| false,
                     )
                     .unwrap();
+                assert_eq!(
+                    FAST_PREPARATIONS.with(|runs| runs.replace(0)),
+                    usize::from(!streaming),
+                    "{name}: the fast path runs exactly when asked"
+                );
                 let mut documents = Fnv::new();
                 let mut keys = Fnv::new();
                 let mut count = 0u64;
@@ -239,100 +251,18 @@ pub(crate) fn semantic_digests() -> Vec<(String, u64)> {
     out
 }
 
-#[test]
-fn preparation_is_byte_identical_to_the_recorded_golden() {
+fn engine_digests() -> Vec<(String, u64, u64)> {
     let directory = tempfile::TempDir::new().unwrap();
     let mut engine = SearchEngine::new(directory.path().to_str().unwrap());
     engine.open_index_writer().unwrap();
-    let actual = preparation_digests(&engine);
-    for pair in actual.chunks(2) {
-        assert_eq!(
-            (pair[0].1, pair[0].2),
-            (pair[1].1, pair[1].2),
-            "{}",
-            pair[1].0
-        );
-    }
+    preparation_digests(&engine)
+}
+
+fn assert_digests(actual: &[(String, u64, u64)], expected: &[(&str, u64, u64)]) {
     let printed: Vec<String> = actual
         .iter()
         .map(|(name, documents, keys)| format!("(\"{name}\", 0x{documents:016x}, 0x{keys:016x}),"))
         .collect();
-    let expected: &[(&str, u64, u64)] = &[
-        (
-            "whitespace/text/fast",
-            0xac7345997b09b829,
-            0x15110e0207b67363,
-        ),
-        (
-            "whitespace/text/streaming",
-            0xac7345997b09b829,
-            0x15110e0207b67363,
-        ),
-        (
-            "whitespace/library/fast",
-            0x691f243b2c531505,
-            0x15110e0207b67363,
-        ),
-        (
-            "whitespace/library/streaming",
-            0x691f243b2c531505,
-            0x15110e0207b67363,
-        ),
-        (
-            "whitespace/library-stored/fast",
-            0x8900bc69cc56395c,
-            0x15110e0207b67363,
-        ),
-        (
-            "whitespace/library-stored/streaming",
-            0x8900bc69cc56395c,
-            0x15110e0207b67363,
-        ),
-        ("notes/text/fast", 0xe256601826934553, 0xb55a853226d0515d),
-        (
-            "notes/text/streaming",
-            0xe256601826934553,
-            0xb55a853226d0515d,
-        ),
-        ("notes/library/fast", 0x5f9ca6ab34c0e694, 0xb55a853226d0515d),
-        (
-            "notes/library/streaming",
-            0x5f9ca6ab34c0e694,
-            0xb55a853226d0515d,
-        ),
-        (
-            "notes/library-stored/fast",
-            0xf9a949e4b055f312,
-            0xb55a853226d0515d,
-        ),
-        (
-            "notes/library-stored/streaming",
-            0xf9a949e4b055f312,
-            0xb55a853226d0515d,
-        ),
-        ("long/text/fast", 0xf3394a8826cdd08d, 0x475d171283f21c52),
-        (
-            "long/text/streaming",
-            0xf3394a8826cdd08d,
-            0x475d171283f21c52,
-        ),
-        ("long/library/fast", 0x449bcb460fb435c7, 0x475d171283f21c52),
-        (
-            "long/library/streaming",
-            0x449bcb460fb435c7,
-            0x475d171283f21c52,
-        ),
-        (
-            "long/library-stored/fast",
-            0xe2ccf8425dedd943,
-            0x475d171283f21c52,
-        ),
-        (
-            "long/library-stored/streaming",
-            0xe2ccf8425dedd943,
-            0x475d171283f21c52,
-        ),
-    ];
     assert_eq!(
         actual
             .iter()
@@ -341,6 +271,98 @@ fn preparation_is_byte_identical_to_the_recorded_golden() {
         expected,
         "\n{}",
         printed.join("\n")
+    );
+}
+
+#[test]
+fn preparation_is_byte_identical_to_the_recorded_golden() {
+    let actual = engine_digests();
+    for pair in actual.chunks(2) {
+        assert_eq!(
+            (pair[0].1, pair[0].2),
+            (pair[1].1, pair[1].2),
+            "{}",
+            pair[1].0
+        );
+    }
+    assert_digests(
+        &actual,
+        &[
+            (
+                "whitespace/text/fast",
+                0xac7345997b09b829,
+                0x15110e0207b67363,
+            ),
+            (
+                "whitespace/text/streaming",
+                0xac7345997b09b829,
+                0x15110e0207b67363,
+            ),
+            (
+                "whitespace/library/fast",
+                0x691f243b2c531505,
+                0x15110e0207b67363,
+            ),
+            (
+                "whitespace/library/streaming",
+                0x691f243b2c531505,
+                0x15110e0207b67363,
+            ),
+            (
+                "whitespace/library-stored/fast",
+                0x8900bc69cc56395c,
+                0x15110e0207b67363,
+            ),
+            (
+                "whitespace/library-stored/streaming",
+                0x8900bc69cc56395c,
+                0x15110e0207b67363,
+            ),
+            ("notes/text/fast", 0xe256601826934553, 0xb55a853226d0515d),
+            (
+                "notes/text/streaming",
+                0xe256601826934553,
+                0xb55a853226d0515d,
+            ),
+            ("notes/library/fast", 0x5f9ca6ab34c0e694, 0xb55a853226d0515d),
+            (
+                "notes/library/streaming",
+                0x5f9ca6ab34c0e694,
+                0xb55a853226d0515d,
+            ),
+            (
+                "notes/library-stored/fast",
+                0xf9a949e4b055f312,
+                0xb55a853226d0515d,
+            ),
+            (
+                "notes/library-stored/streaming",
+                0xf9a949e4b055f312,
+                0xb55a853226d0515d,
+            ),
+            ("long/text/fast", 0xf3394a8826cdd08d, 0x475d171283f21c52),
+            (
+                "long/text/streaming",
+                0xf3394a8826cdd08d,
+                0x475d171283f21c52,
+            ),
+            ("long/library/fast", 0x449bcb460fb435c7, 0x475d171283f21c52),
+            (
+                "long/library/streaming",
+                0x449bcb460fb435c7,
+                0x475d171283f21c52,
+            ),
+            (
+                "long/library-stored/fast",
+                0xe2ccf8425dedd943,
+                0x475d171283f21c52,
+            ),
+            (
+                "long/library-stored/streaming",
+                0xe2ccf8425dedd943,
+                0x475d171283f21c52,
+            ),
+        ],
     );
 }
 
@@ -414,7 +436,7 @@ fn measure_preparation_copies() {
     for streaming in [false, true] {
         let mut keys = 0;
         let micros = least_micros(7, || {
-            let mut buffer = TextBuffer::new(16);
+            let mut buffer = TextBuffer::new(if streaming { 16 } else { usize::MAX });
             buffer.push_str(&text).unwrap();
             let prepared = engine
                 .prepare_text_book_buffer(

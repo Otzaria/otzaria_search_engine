@@ -11528,6 +11528,8 @@ impl SearchEngine {
         stop: &dyn Fn() -> bool,
     ) -> Result<PreparedTextBook> {
         anyhow::ensure!(!stop(), "indexing preparation interrupted");
+        #[cfg(test)]
+        crate::semantic_prep_golden_tests::FAST_PREPARATIONS.with(|runs| runs.set(runs.get() + 1));
         let TextBookMeta {
             title,
             topics,
