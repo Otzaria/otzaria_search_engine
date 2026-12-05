@@ -9,6 +9,7 @@
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::AtomicUsize;
+use std::sync::Weak;
 
 use tantivy::query::{EnableScoring, Explanation, Weight};
 use tantivy::{DocAddress, Searcher};
@@ -269,6 +270,8 @@ struct Entries {
 pub(super) struct PlanCache {
     entries: Mutex<Entries>,
     work: crate::highlight_cache::WorkGate<PlanKey>,
+    /// Plans built but not kept, for the calls that waited on their build.
+    handed: Mutex<HashMap<PlanKey, Weak<AdvancedPlan>>>,
 }
 
 impl Default for PlanCache {
@@ -279,6 +282,7 @@ impl Default for PlanCache {
                 bytes: 0,
             }),
             work: Default::default(),
+            handed: Mutex::default(),
         }
     }
 }
@@ -289,22 +293,36 @@ impl PlanCache {
         entries.lru.get(key).map(|(plan, _)| Arc::clone(plan))
     }
 
-    /// Stores `plan` unless `current_epoch` moved past its key. Plans of another
-    /// snapshot or epoch can no longer be asked for, so they go.
+    /// The plan the owner of `key`'s build could not keep: `Some(None)` once every
+    /// caller has dropped it.
+    fn handed(&self, key: &PlanKey) -> Option<Option<Arc<AdvancedPlan>>> {
+        let handed = self.handed.lock().unwrap();
+        handed.get(key).map(Weak::upgrade)
+    }
+
+    fn hand_over(&self, key: PlanKey, plan: &Arc<AdvancedPlan>) {
+        let mut handed = self.handed.lock().unwrap();
+        handed.retain(|_, plan| plan.strong_count() > 0);
+        handed.insert(key, Arc::downgrade(plan));
+    }
+
+    /// Stores `plan` unless `current_epoch` moved past its key, and says whether it
+    /// did. Plans of another snapshot or epoch can no longer be asked for, so they go.
     fn put(
         &self,
         key: PlanKey,
         plan: Arc<AdvancedPlan>,
         bytes: usize,
         current_epoch: impl Fn() -> u64,
-    ) {
+    ) -> bool {
         if bytes > MAX_PLAN_BYTES {
-            return;
+            return false;
         }
         let mut entries = self.entries.lock().unwrap();
         if key.cache_epoch != current_epoch() {
-            return;
+            return false;
         }
+        self.handed.lock().unwrap().remove(&key);
         let stale: Vec<PlanKey> = entries
             .lru
             .iter()
@@ -326,6 +344,7 @@ impl PlanCache {
             };
             entries.bytes -= freed;
         }
+        true
     }
 
     pub(super) fn clear(&self) {
@@ -333,6 +352,7 @@ impl PlanCache {
         entries.lru.clear();
         entries.bytes = 0;
         drop(entries);
+        self.handed.lock().unwrap().clear();
         self.work.clear_idle();
     }
 
@@ -375,10 +395,17 @@ impl SearchEngine {
         if let Some(plan) = self.plan_cache.get(&key) {
             return Ok(plan);
         }
-        let _work = self.plan_cache.work.enter(key.clone())?;
+        let work = self.plan_cache.work.enter(key.clone())?;
         if let Some(plan) = self.plan_cache.get(&key) {
             return Ok(plan);
         }
+        // A plan its owner could not keep is shared with those who waited on it;
+        // once it is gone, they build beside each other rather than in turn.
+        let _work = match self.plan_cache.handed(&key) {
+            Some(Some(plan)) => return Ok(plan),
+            Some(None) => None,
+            None => work,
+        };
         let meter = Arc::new(AtomicUsize::new(0));
         let built = {
             let _metering = PlanMeter::install(&meter);
@@ -388,10 +415,15 @@ impl SearchEngine {
         // error: either way it reports the cancellation.
         crate::lexical_cancellation::check_current()?;
         let plan = Arc::new(built?);
-        if page_cache::snapshot_of(&self.index_reader.searcher()) == snapshot {
-            let bytes = key.bytes() + meter.load(Ordering::Relaxed);
-            self.plan_cache
-                .put(key, Arc::clone(&plan), bytes, || self.page_cache.epoch());
+        let bytes = key.bytes() + meter.load(Ordering::Relaxed);
+        let stored = page_cache::snapshot_of(&self.index_reader.searcher()) == snapshot
+            && self
+                .plan_cache
+                .put(key.clone(), Arc::clone(&plan), bytes, || {
+                    self.page_cache.epoch()
+                });
+        if !stored {
+            self.plan_cache.hand_over(key, &plan);
         }
         Ok(plan)
     }

@@ -832,3 +832,55 @@ fn a_phrase_exactly_at_the_expansion_ceiling_keeps_the_exact_path() {
     );
     assert_eq!(fanout_ids(&engine, 19, ResultsOrder::Catalogue), all);
 }
+
+#[test]
+fn callers_waiting_on_a_plan_that_is_not_kept_share_it() {
+    let (engine, _dir, _books) = section_library();
+    let engine = Arc::new(engine);
+    let request = Advanced::section();
+    let expected = request.count(&engine, None).unwrap().count;
+    engine.release_memory();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let builds: Vec<usize> = std::thread::scope(|s| {
+        let owner = {
+            let engine = Arc::clone(&engine);
+            let request = request.clone();
+            s.spawn(move || {
+                let during = Arc::clone(&engine);
+                // Mid-build the epoch moves: the owner's plan cannot be kept.
+                super::lexical_checkpoint_tests::on_section_prepass(move || {
+                    entered_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    during.release_memory();
+                });
+                work();
+                let count = request.count(&engine, None).unwrap().count;
+                (count, work().0)
+            })
+        };
+        entered_rx.recv().unwrap();
+        let waiters: Vec<_> = (0..2)
+            .map(|_| {
+                s.spawn(|| {
+                    work();
+                    let count = request.count(&engine, None).unwrap().count;
+                    (count, work().0)
+                })
+            })
+            .collect();
+        // Both queue on the owner's build.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        go_tx.send(()).unwrap();
+        std::iter::once(owner)
+            .chain(waiters)
+            .map(|thread| {
+                let (count, builds) = thread.join().unwrap();
+                assert_eq!(count, expected);
+                builds
+            })
+            .collect()
+    });
+    assert_eq!(builds, [1, 0, 0], "one build, shared");
+    assert_eq!(engine.plan_cache.len(), 0);
+}
