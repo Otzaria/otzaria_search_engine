@@ -189,6 +189,9 @@ use otzaria_semantic_search::semantic::versioning::{ModelIdentity, ModelPackage,
 use std::sync::{PoisonError, RwLock};
 
 #[cfg(test)]
+#[path = "lexical_checkpoint_tests.rs"]
+mod lexical_checkpoint_tests;
+#[cfg(test)]
 #[path = "request_limits_tests.rs"]
 mod request_limits_tests;
 #[cfg(test)]
@@ -16683,20 +16686,25 @@ impl SearchEngine {
         }
 
         // Section scope — pass 1: the sections carrying enough of the words.
+        #[cfg(test)]
+        lexical_checkpoint_tests::before_section_prepass();
         let searcher = self.index_reader.searcher();
+        let cancellation = &expansion_scope.cancellation;
         let mut allowed: Option<HashSet<u64>> = None;
         let mut section_word_counts: HashMap<u64, usize> = HashMap::new();
         for word_query in &word_queries {
-            let sections = match facets_query {
-                Some(fq) => searcher.search(
-                    &BooleanQuery::new(vec![
-                        (Occur::Must, word_query.box_clone()),
-                        (Occur::Must, fq.box_clone()),
-                    ]),
-                    &SectionIdsCollector,
-                )?,
-                None => searcher.search(word_query.as_ref(), &SectionIdsCollector)?,
+            cancellation.check()?;
+            let word_query = match facets_query {
+                Some(fq) => Box::new(BooleanQuery::new(vec![
+                    (Occur::Must, word_query.box_clone()),
+                    (Occur::Must, fq.box_clone()),
+                ])),
+                None => word_query.box_clone(),
             };
+            let sections =
+                searcher.search(cancellation.wrap(word_query).as_ref(), &SectionIdsCollector)?;
+            // A cancelled scan may have stopped early: never intersect its sections.
+            cancellation.check()?;
             if !all_required {
                 truncated |= accumulate_section_counts(
                     &mut section_word_counts,
@@ -19610,6 +19618,8 @@ impl SearchEngine {
                     .filter_map(|t| t.value().as_str().map(str::to_string))
                     .collect(),
                 Err(e) => {
+                    // A cancelled request stops here rather than painting the query shape.
+                    crate::lexical_cancellation::check_current()?;
                     log::error!("highlight terms unavailable: {e}");
                     Vec::new()
                 }
