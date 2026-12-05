@@ -20593,6 +20593,7 @@ impl SearchEngine {
         Self::phrase_occurrences_in_scope(searcher, fragment, phrase, layout, None, &[])
     }
 
+    // Runs under `hydration::scan_scope`: nothing here may call into rayon or wait on other work.
     fn phrase_occurrences_in_scope(
         searcher: &Searcher,
         fragment: &str,
@@ -21533,6 +21534,7 @@ impl SearchEngine {
 
     /// The highlighted snippet of `text` and the byte offset in `text` where it starts,
     /// or `None` when the generator found nothing to show (the caller then shows the line as is).
+    /// Like every renderer here it runs under `hydration::scan_scope`: no rayon beneath it.
     fn snippet_html(
         searcher: &Searcher,
         snippet_generator: &SnippetGenerator,
