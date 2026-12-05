@@ -17017,3 +17017,40 @@ mod acronym_scope_additional_regressions {
         }
     }
 }
+
+#[test]
+fn phrase_without_notes_keeps_heap_use_independent_of_unmatched_tokens() {
+    let (engine, _dir) = make_engine();
+    let searcher = engine.index_reader.searcher();
+    let phrase = PhraseHighlight {
+        per_word_terms: vec![
+            HashSet::from(["first".into()]),
+            HashSet::from(["last".into()]),
+        ],
+        proximity: Proximity::Ordered(vec![u32::MAX]),
+        analyzer: DISPLAY_ANALYZER,
+        cross_line: false,
+        alternatives: Vec::new(),
+        allow_term_fallback: false,
+    };
+    let text = format!("first {}last", "unmatched ".repeat(20_000));
+    let (ranges, bytes) = crate::allocation_counter::allocated(|| {
+        SearchEngine::phrase_occurrences(&searcher, &text, &phrase, &[]).unwrap()
+    });
+    assert_eq!(ranges.len(), 2);
+    eprintln!("phrase heap bytes for 20,000 unmatched tokens: {bytes}");
+    assert!(
+        bytes < 32 * 1024,
+        "ordinary phrase cloned its unmatched tokens: {bytes} bytes"
+    );
+}
+
+#[test]
+fn crop_uses_source_extent_when_position_order_differs_from_offsets() {
+    let text = "first middle last";
+    let ranges = [(13, 17), (0, 5)];
+    let (cropped, shifted) = crop_around_first_occurrence(text, &ranges, 2, 17).unwrap();
+    assert_eq!(cropped, text);
+    assert_eq!(shifted, ranges);
+    assert!(crop_around_first_occurrence(text, &ranges, 2, 16).is_none());
+}

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod allocation_counter;
 pub mod api;
 // Source emphasis, with the original token positions retained for scoped searches.
 mod bold_text;

@@ -3281,9 +3281,12 @@ pub(crate) fn crop_around_first_occurrence<'a>(
     word_count: usize,
     budget: usize,
 ) -> Option<(&'a str, Vec<(usize, usize)>)> {
-    let occ_start = ranges.first()?.0;
-    let occ_end = ranges.get(word_count.checked_sub(1)?)?.1;
-    let extra = budget.checked_sub(occ_end - occ_start)?;
+    let occurrence = ranges
+        .get(..word_count)
+        .filter(|occurrence| !occurrence.is_empty())?;
+    let occ_start = occurrence.iter().map(|range| range.0).min()?;
+    let occ_end = occurrence.iter().map(|range| range.1).max()?;
+    let extra = budget.checked_sub(occ_end.checked_sub(occ_start)?)?;
     let mut start = occ_start.saturating_sub(extra / 2);
     let mut end = (occ_end + extra - (occ_start - start)).min(text.len());
     start = start.saturating_sub(budget.saturating_sub(end - start));
@@ -11797,15 +11800,15 @@ impl SearchEngine {
             for facet in &extra_facet_values {
                 document.add_facet(topics_f, facet.clone());
             }
+            if let Some(edges) = &edges {
+                edge_fields.add(&mut document, edges, true, true);
+            }
             positioned.add(
                 &mut document,
                 (text_f, text_vocalized_f),
                 &normalized_line,
                 vocalized_line.as_deref(),
             );
-            if let Some(edges) = &edges {
-                edge_fields.add(&mut document, edges, true, true);
-            }
             if let (Some(indexer), Some(prepared)) = (&bold_indexer, bold) {
                 indexer.add(&mut document, prepared, edges.as_ref());
             }
@@ -12143,15 +12146,15 @@ impl SearchEngine {
                 for facet in &extra_facets {
                     document.add_facet(topics_f, facet.clone());
                 }
+                if let Some(edges) = &line.edges {
+                    edge_fields.add(&mut document, edges, true, true);
+                }
                 std::mem::take(&mut line.positioned).add(
                     &mut document,
                     (text_f, text_vocalized_f),
                     &line.plain,
                     line.vocalized.as_deref(),
                 );
-                if let Some(edges) = &line.edges {
-                    edge_fields.add(&mut document, edges, true, true);
-                }
                 if let (Some(indexer), Some(prepared)) = (&bold_indexer, line.bold.take()) {
                     indexer.add(&mut document, prepared, line.edges.as_ref());
                 }
@@ -15869,6 +15872,7 @@ impl SearchEngine {
         Ok(note_positions::Indexer::new(
             analyzer("hebrew")?,
             analyzer("hebrew_vocalized")?,
+            self.schema.get_field(cross_line::LINE_LAST_FIELD)?,
         ))
     }
 
@@ -20599,16 +20603,12 @@ impl SearchEngine {
             return None;
         }
         let mut analyzer = searcher.index().tokenizers().get(phrase.analyzer)?;
-        // At the positions the index gave these words around the line's notes.
-        let tokens =
-            note_positions::note_tokens(&mut analyzer, fragment, notes).unwrap_or_else(|| {
-                let mut tokens = Vec::new();
-                let mut stream = analyzer.token_stream(fragment);
-                while let Some(token) = stream.next() {
-                    tokens.push(token.clone());
-                }
-                tokens
-            });
+        // Only notes need owned/reordered tokens. Ordinary lines retain the
+        // streaming path, including very long lines with few query candidates.
+        let positioned = note_positions::note_tokens(&mut analyzer, fragment, notes);
+        let boundaries = positioned
+            .as_ref()
+            .map_or(&[][..], |tokens| tokens.boundaries.as_slice());
 
         // Index positions count words, not emitted tokens: quote-free twins
         // and paired readings share their position and cannot fill successive
@@ -20620,11 +20620,11 @@ impl SearchEngine {
         }
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut by_word = vec![Vec::new(); word_count];
-        for token in &tokens {
+        let mut candidate = |token: &tantivy::tokenizer::Token| {
             if allowed.is_some_and(|ranges| {
                 !bold_text::contains(ranges, token.offset_from, token.offset_to)
             }) {
-                continue;
+                return;
             }
             let ci = candidates.len();
             let mut matched = false;
@@ -20640,6 +20640,16 @@ impl SearchEngine {
                     from: token.offset_from,
                     to: token.offset_to,
                 });
+            }
+        };
+        if let Some(positioned) = &positioned {
+            for token in &positioned.tokens {
+                candidate(token);
+            }
+        } else {
+            let mut stream = analyzer.token_stream(fragment);
+            while let Some(token) = stream.next() {
+                candidate(token);
             }
         }
 
@@ -20714,6 +20724,11 @@ impl SearchEngine {
                     cursor += 1;
                 }
                 let within_gap = cursor < next.len()
+                    && note_positions::same_domain(
+                        boundaries,
+                        order,
+                        candidates[next[cursor].0].order,
+                    )
                     && match &layout_positions {
                         Some(positions) => {
                             positions[next[cursor].0].content as usize

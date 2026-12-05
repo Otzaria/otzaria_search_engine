@@ -226,10 +226,6 @@ impl NoteSpans {
 pub(crate) struct LineNotes(Vec<(Range<usize>, Kind)>, Vec<(Range<usize>, Kind)>);
 
 impl LineNotes {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     pub(crate) fn normalize(&self, raw: &str, plain: &str, vocalized: Option<&str>) -> NoteSpans {
         let mut ranges = self.0.clone();
         ranges.sort_by_key(|(range, _)| range.start);

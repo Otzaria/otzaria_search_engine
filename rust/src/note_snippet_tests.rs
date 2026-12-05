@@ -1053,10 +1053,10 @@ fn assert_note_gap_contract(engine: &SearchEngine, label: &str) {
             "{label}: {words:?}"
         );
     }
-    // An unbounded window still spans the body and its notes.
-    assert_eq!(
-        within(engine, &["הודאתו", "זרזיף"], u32::MAX).len(),
-        1,
+    // Even an unbounded ordered phrase stays in one body/note domain.
+    // SameParagraph and any-order searches can still span both (covered below).
+    assert!(
+        within(engine, &["הודאתו", "זרזיף"], u32::MAX).is_empty(),
         "{label}"
     );
     // Numbers stay searchable: one in the body, and the marker's own.
@@ -1222,4 +1222,246 @@ fn note_gap_bold_phrase_reads_through_a_note() {
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert!(painted(&hits[0], "משמע"), "{}", hits[0].text);
+}
+
+// Every writer must carry the same hard domain boundaries, including the path
+// that has no cross-line anchor and the economy reader's spooled documents.
+fn regression_engine(raw: &str, mode: u8) -> (SearchEngine, TempDir) {
+    let (mut engine, dir) = engine();
+    if mode == 2 {
+        engine
+            .add_document(0, "ספר", "", "/notes", raw, 0, false, BOOK, None, None)
+            .unwrap();
+        engine.commit().unwrap();
+    } else {
+        engine.set_economy_indexing(mode == 1).unwrap();
+        add_book(&mut engine, BOOK, raw, TextStorage::InIndex);
+    }
+    (engine, dir)
+}
+
+#[test]
+fn note_gap_filtered_body_words_still_occupy_positions() {
+    let long = "a".repeat(200);
+    for mode in 0..3 {
+        for raw in [
+            format!("ראשון {long} <i class='footnote'>הערה</i> שני"),
+            format!("ראשון <i class='footnote'>הערה</i>{long}<i class='footnote'>אחרת</i> שני"),
+        ] {
+            let (engine, _dir) = regression_engine(&raw, mode);
+            assert!(exact(&engine, "ראשון שני").is_empty(), "mode {mode}");
+            assert_eq!(distance(&engine, "ראשון שני", 1).len(), 1, "mode {mode}");
+        }
+        let raw = format!("ראשון <i class='footnote'>{long}</i> שני");
+        let (engine, _dir) = regression_engine(&raw, mode);
+        assert_eq!(
+            exact(&engine, "ראשון שני").len(),
+            1,
+            "filtered note, mode {mode}"
+        );
+    }
+}
+
+#[test]
+fn note_gap_large_ordered_gaps_stay_in_one_domain() {
+    let raw = format!(
+        "<b><i class='footnote'>הערה פנימית</i> {} גוף סיום</b>",
+        "מילוי ".repeat(100)
+    );
+    for mode in 0..3 {
+        let (engine, _dir) = regression_engine(&raw, mode);
+        for gap in [note_positions::NOTE_GAP, u32::MAX] {
+            for query in ["גוף הערה", "הערה גוף"] {
+                assert!(
+                    distance(&engine, query, gap).is_empty(),
+                    "{query}, gap {gap}, mode {mode}"
+                );
+            }
+            for query in ["גוף סיום", "הערה פנימית"] {
+                assert_eq!(
+                    distance(&engine, query, gap).len(),
+                    1,
+                    "{query}, mode {mode}"
+                );
+            }
+        }
+        // Boundaries are persisted rather than inferred from stored snippets.
+        let reopened = SearchEngine::new(_dir.path().to_str().unwrap());
+        assert!(distance(&reopened, "גוף הערה", u32::MAX).is_empty());
+    }
+}
+
+#[test]
+fn note_gap_cross_line_allowance_cannot_reach_notes() {
+    for mode in 0..2 {
+        let (engine, _dir) = regression_engine("ראשון\nגוף <i class='footnote'>הערה</i>", mode);
+        for gap in [note_positions::NOTE_GAP + 10, u32::MAX] {
+            assert!(
+                distance(&engine, "ראשון הערה", gap).is_empty(),
+                "gap {gap}, mode {mode}"
+            );
+            assert_eq!(distance(&engine, "ראשון גוף", gap).len(), 1);
+        }
+    }
+}
+
+#[test]
+fn note_gap_external_lines_carry_domains_without_stored_notes() {
+    let _guard = crate::external_text_tests::guard();
+    let db_dir = TempDir::new().unwrap();
+    let _db = gap_library(&db_dir);
+    for economy in [false, true] {
+        let (engine, _dir) = gap_library_engine(economy);
+        assert!(distance(&engine, "הודאתו זרזיף", u32::MAX).is_empty());
+        assert_eq!(distance(&engine, "הודאתו משמע", u32::MAX).len(), 1);
+    }
+}
+
+#[test]
+fn note_gap_same_paragraph_and_any_order_can_still_span_domains() {
+    let (engine, _dir) = regression_engine("גוף <i class='footnote'>הערה</i> סוף", 0);
+    for (scope, any_order) in [
+        (SearchScope::SameParagraph, false),
+        (SearchScope::WordDistance, true),
+    ] {
+        let response = engine
+            .search_and_count_advanced(
+                "סוף הערה".into(),
+                String::new(),
+                vec![],
+                20,
+                0,
+                u32::MAX,
+                0,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                ResultsOrder::Catalogue,
+                false,
+                false,
+                scope,
+                SearchScope::SameParagraph,
+                None,
+                None,
+                None,
+                Some(any_order),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(response.total_count, 1);
+        assert_eq!(response.results.len(), 1);
+    }
+}
+
+#[test]
+fn note_gap_large_gaps_do_not_cap_real_body_distance() {
+    let raw = format!(
+        "ראשון {} שני <i class='footnote'>הערה</i>",
+        "מילוי ".repeat(70_000)
+    );
+    let (engine, _dir) = regression_engine(&raw, 0);
+    assert_eq!(distance(&engine, "ראשון שני", u32::MAX).len(), 1);
+}
+
+#[test]
+fn note_gap_vocalized_and_bold_queries_obey_large_gap_boundaries() {
+    let raw = "<b><i class='footnote'>הֶעָרָה פְּנִימִית</i> גּוּף סִיּוּם</b>";
+    for mode in 0..3 {
+        let (engine, _dir) = regression_engine(raw, mode);
+        for vocalized in [false, true] {
+            for bold in [false, true] {
+                let query = if vocalized {
+                    "גּוּף הֶעָרָה"
+                } else {
+                    "גוף הערה"
+                };
+                let response = engine
+                    .search_and_count_advanced(
+                        query.into(),
+                        String::new(),
+                        vec![],
+                        20,
+                        0,
+                        u32::MAX,
+                        0,
+                        HashMap::new(),
+                        HashMap::new(),
+                        HashMap::new(),
+                        HashMap::new(),
+                        HashMap::new(),
+                        HashMap::new(),
+                        ResultsOrder::Catalogue,
+                        vocalized,
+                        false,
+                        SearchScope::WordDistance,
+                        SearchScope::SameParagraph,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some(bold),
+                        None,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    response.total_count, 0,
+                    "mode {mode}, vocalized {vocalized}, bold {bold}"
+                );
+                assert!(response.results.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn note_gap_glued_notes_use_the_same_bold_and_plain_tokens() {
+    for mode in 0..3 {
+        let (engine, _dir) =
+            regression_engine("<b>ראשון <i class='footnote'>הערה</i>שני</b>", mode);
+        assert_eq!(exact(&engine, "ראשון שני").len(), 1);
+        let response = engine
+            .search_and_count_advanced(
+                "ראשון שני".into(),
+                String::new(),
+                vec![],
+                20,
+                0,
+                0,
+                0,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                ResultsOrder::Catalogue,
+                false,
+                false,
+                SearchScope::WordDistance,
+                SearchScope::SameParagraph,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+            )
+            .unwrap();
+        assert_eq!(response.total_count, 1, "mode {mode}");
+        assert!(painted(&response.results[0], "ראשון"));
+        assert!(painted(&response.results[0], "שני"));
+        // A marker and its adjacent note body retain their previous phrase behavior.
+        let (numbered, _dir) = regression_engine(
+            "גוף <sup class='footnote-marker'>12</sup><i class='footnote'>מפורשת ניכרת</i> סוף",
+            mode,
+        );
+        assert_eq!(exact(&numbered, "12 מפורשת").len(), 1);
+    }
 }
