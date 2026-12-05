@@ -48,6 +48,18 @@ class MeasurementAcceptanceTests(unittest.TestCase):
             self.fixture(root)
             self.assertEqual(len(validate(root, 'search', 1)['streams']), 16)
 
+    def test_leading_manifest_is_returned_and_others_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rows = self.fixture(root)
+            manifest = {'kind': 'manifest', 'build': {'git_sha': 'x'}}
+            self.write_rows(root, [manifest] + rows)
+            self.assertEqual(validate(root, 'search', 1)['manifest'], manifest)
+            for misplaced in (rows[:1] + [manifest] + rows[1:], [manifest, manifest] + rows):
+                self.write_rows(root, misplaced)
+                with self.assertRaises(AssertionError):
+                    validate(root, 'search', 1)
+
     def test_terminated_or_partial_stage_cannot_be_accepted(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -50,6 +50,10 @@ def validate(directory, mode, samples, witness=None, expected=None):
     assert len(re.findall(r'^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; \d+ filtered out;', text, re.M)) == 1
     assert TEST_NAME in text
     rows = read_jsonl(directory / 'records.jsonl')
+    # Engines since #106 lead with one build/machine/index manifest; older ones have none.
+    manifests = [row for row in rows if row['kind'] == 'manifest']
+    assert len(manifests) <= 1 and (not manifests or rows[0] is manifests[0])
+    rows = rows[len(manifests):]
     assert rows and rows[0]['kind'] == 'setup'
     assert sum(row['kind'] == 'setup' for row in rows) == 1
     setup = rows[0]
@@ -108,7 +112,7 @@ def validate(directory, mode, samples, witness=None, expected=None):
     if mode == 'mixed':
         assert witness is not None, 'No actual preparation-spool witness; thread lifetime alone is insufficient.'
         assert set(overlap_counts) == set(MIXED_CASES) and min(overlap_counts.values()) >= 1, 'No complete four-case overlap sample set.'
-    return {'setup': setup, 'streams': streams, 'accepted_indices': accepted,
+    return {'manifest': manifests[0] if manifests else None, 'setup': setup, 'streams': streams, 'accepted_indices': accepted,
             'diagnostics': diagnostics, 'indexing': stage_result,
             'fingerprints': actual_fingerprints,
             'overlap_counts': [{'case': list(k), 'count': v} for k, v in sorted(overlap_counts.items())]}
