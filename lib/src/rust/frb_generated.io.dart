@@ -4,10 +4,13 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/benchmark.dart';
+import 'api/build_info.dart';
 import 'api/diagnostic_test.dart';
+import 'api/diagnostics.dart';
 import 'api/focused_benchmark.dart';
 import 'api/library_indexing.dart';
 import 'api/search_engine.dart';
+import 'api/search_lexicons.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
@@ -33,6 +36,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_LexicalCancellationHandlePtr => wire
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandlePtr;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_PreparedSearchLexiconsPtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr;
 
   CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_RegexBenchmarkerPtr => wire
@@ -72,6 +79,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   LexicalCancellationHandle
   dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
+    dynamic raw,
+  );
+
+  @protected
+  PreparedSearchLexicons
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
     dynamic raw,
   );
 
@@ -136,6 +149,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PreparedSearchLexicons
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    dynamic raw,
+  );
+
+  @protected
   SearchEngine
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSearchEngine(
     dynamic raw,
@@ -193,6 +212,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   LexicalCancellationHandle
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
+    dynamic raw,
+  );
+
+  @protected
+  PreparedSearchLexicons
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
     dynamic raw,
   );
 
@@ -300,6 +325,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ResultsOrder dco_decode_box_autoadd_results_order(dynamic raw);
+
+  @protected
+  SearchLexiconInput dco_decode_box_autoadd_search_lexicon_input(dynamic raw);
 
   @protected
   SearchResult dco_decode_box_autoadd_search_result(dynamic raw);
@@ -596,6 +624,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ResultsOrder? dco_decode_opt_box_autoadd_results_order(dynamic raw);
 
   @protected
+  SearchLexiconInput? dco_decode_opt_box_autoadd_search_lexicon_input(
+    dynamic raw,
+  );
+
+  @protected
   SearchResult? dco_decode_opt_box_autoadd_search_result(dynamic raw);
 
   @protected
@@ -648,6 +681,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint32List? dco_decode_opt_list_prim_u_32_strict(dynamic raw);
 
   @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
   List<SemanticVote>? dco_decode_opt_list_semantic_vote(dynamic raw);
 
   @protected
@@ -684,6 +720,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ResultsOrder dco_decode_results_order(dynamic raw);
+
+  @protected
+  SearchLexiconInput dco_decode_search_lexicon_input(dynamic raw);
+
+  @protected
+  SearchLexiconsStatus dco_decode_search_lexicons_status(dynamic raw);
 
   @protected
   SearchPageResult dco_decode_search_page_result(dynamic raw);
@@ -906,6 +948,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PreparedSearchLexicons
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RegexBenchmarker
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRegexBenchmarker(
     SseDeserializer deserializer,
@@ -962,6 +1010,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   LexicalCancellationHandle
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PreparedSearchLexicons
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
     SseDeserializer deserializer,
   );
 
@@ -1033,6 +1087,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   LexicalCancellationHandle
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PreparedSearchLexicons
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
     SseDeserializer deserializer,
   );
 
@@ -1152,6 +1212,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ResultsOrder sse_decode_box_autoadd_results_order(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SearchLexiconInput sse_decode_box_autoadd_search_lexicon_input(
     SseDeserializer deserializer,
   );
 
@@ -1538,6 +1603,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SearchLexiconInput? sse_decode_opt_box_autoadd_search_lexicon_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SearchResult? sse_decode_opt_box_autoadd_search_result(
     SseDeserializer deserializer,
   );
@@ -1608,6 +1678,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
   List<SemanticVote>? sse_decode_opt_list_semantic_vote(
     SseDeserializer deserializer,
   );
@@ -1650,6 +1723,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ResultsOrder sse_decode_results_order(SseDeserializer deserializer);
+
+  @protected
+  SearchLexiconInput sse_decode_search_lexicon_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SearchLexiconsStatus sse_decode_search_lexicons_status(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SearchPageResult sse_decode_search_page_result(SseDeserializer deserializer);
@@ -1949,6 +2032,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    PreparedSearchLexicons self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRegexBenchmarker(
     RegexBenchmarker self,
     SseSerializer serializer,
@@ -2014,6 +2104,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
     LexicalCancellationHandle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    PreparedSearchLexicons self,
     SseSerializer serializer,
   );
 
@@ -2099,6 +2196,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
     LexicalCancellationHandle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    PreparedSearchLexicons self,
     SseSerializer serializer,
   );
 
@@ -2247,6 +2351,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_results_order(
     ResultsOrder self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_search_lexicon_input(
+    SearchLexiconInput self,
     SseSerializer serializer,
   );
 
@@ -2727,6 +2837,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_search_lexicon_input(
+    SearchLexiconInput? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_search_result(
     SearchResult? self,
     SseSerializer serializer,
@@ -2808,6 +2924,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_list_semantic_vote(
     List<SemanticVote>? self,
     SseSerializer serializer,
@@ -2866,6 +2988,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_results_order(ResultsOrder self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_lexicon_input(
+    SearchLexiconInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_search_lexicons_status(
+    SearchLexiconsStatus self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_search_page_result(
@@ -3306,6 +3440,40 @@ class RustLibWire implements BaseWire {
       );
   late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle =
       _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandlePtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_otzaria_search_engine_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_otzaria_search_engine_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void
