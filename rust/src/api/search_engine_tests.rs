@@ -12022,6 +12022,86 @@ fn bounded_groups_add_entry_evicts_worst_group() {
     assert_eq!(bounded.groups.len(), GROUP_COLLECTOR_MAX_GROUPS);
 }
 
+#[test]
+fn bounded_groups_evict_by_bests_that_improved_before_the_cap() {
+    // Below the cap no eviction heap is kept; once built it ranks each group's current best.
+    let mut bounded = BoundedGroups::new();
+    let cap = GROUP_COLLECTOR_MAX_GROUPS as u64;
+    for i in 0..cap {
+        bounded.add_entry((1u8, i), (10 + i, i, DocAddress::new(0, i as u32), i));
+    }
+    // The worst group improves, so the one before it is now the worst.
+    bounded.add_entry((1u8, cap - 1), (2, 0, DocAddress::new(1, 0), 0));
+    assert!(bounded.worst.is_empty());
+    bounded.add_entry((1u8, cap), (1, 1, DocAddress::new(2, 0), 1));
+    assert!(bounded.truncated);
+    assert!(bounded.groups.contains_key(&(1u8, cap)));
+    assert!(bounded.groups.contains_key(&(1u8, cap - 1)));
+    assert!(!bounded.groups.contains_key(&(1u8, cap - 2)));
+}
+
+#[test]
+fn bounded_groups_match_an_eagerly_indexed_reference_past_the_cap() {
+    // The reference keeps a sorted index of every best from the first group on.
+    type Best = (u64, u64, DocAddress, (u8, u64));
+    let mut ref_groups: HashMap<(u8, u64), GroupAcc> = HashMap::new();
+    let mut ref_index = std::collections::BTreeSet::<Best>::new();
+    let mut ref_truncated = false;
+    let mut bounded = BoundedGroups::new();
+    let cap = GROUP_COLLECTOR_MAX_GROUPS as u64;
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |m: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % m
+    };
+    let mut max_heap = 0;
+    for i in 0..4 * cap as u32 {
+        // Sort values fall over time, so bests keep improving past the cap; few distinct
+        // values and ids, so ties fall to the address.
+        let key = (1u8, next(cap * 3 / 2));
+        let sort_val = (4 * cap - u64::from(i)) / 4096 + next(4);
+        let entry = (sort_val, next(50), DocAddress::new(i % 7, i / 7), next(50));
+        bounded.add_entry(key, entry);
+        max_heap = max_heap.max(bounded.worst.len());
+        if let Some(acc) = ref_groups.get_mut(&key) {
+            let old = (acc.best.0, acc.best.1, acc.best.2, key);
+            acc.push(entry);
+            let new = (acc.best.0, acc.best.1, acc.best.2, key);
+            if new != old {
+                ref_index.remove(&old);
+                ref_index.insert(new);
+            }
+            continue;
+        }
+        let acc = GroupAcc::new(entry);
+        let best = (acc.best.0, acc.best.1, acc.best.2, key);
+        if ref_groups.len() >= GROUP_COLLECTOR_MAX_GROUPS {
+            ref_truncated = true;
+            let worst = *ref_index.last().unwrap();
+            if best >= worst {
+                continue;
+            }
+            ref_index.remove(&worst);
+            ref_groups.remove(&worst.3);
+        }
+        ref_index.insert(best);
+        ref_groups.insert(key, acc);
+    }
+    assert!(ref_truncated && bounded.truncated);
+    let project = |groups: &HashMap<(u8, u64), GroupAcc>| {
+        let mut all: Vec<_> = groups
+            .iter()
+            .map(|(key, acc)| (*key, acc.count, acc.best, acc.siblings.clone()))
+            .collect();
+        all.sort();
+        all
+    };
+    assert_eq!(project(&bounded.groups), project(&ref_groups));
+    // Stale entries are dropped in place, so the heap never outgrows its first allocation.
+    assert!(max_heap > GROUP_COLLECTOR_MAX_GROUPS, "{max_heap}");
+    assert!(max_heap <= GROUP_COLLECTOR_MAX_GROUPS * 5 / 4, "{max_heap}");
+}
+
 /// [`SemanticConfigKey`] and the mapping [`SearchEngine::configure_semantic`] performs.
 ///
 /// Nothing here loads a model — configuring is lazy — so every build with the

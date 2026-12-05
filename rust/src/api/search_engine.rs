@@ -23667,8 +23667,9 @@ impl GroupAcc {
 /// את חבריה המוקדמים — שניהם תחת אותו דגל `truncated`.
 struct BoundedGroups {
     groups: HashMap<(u8, u64), GroupAcc>,
-    /// אינדקס המיון: `(sort_val, id, address)` של הנציג הטוב + מפתח הקבוצה.
-    by_best: std::collections::BTreeSet<(u64, u64, DocAddress, (u8, u64))>,
+    /// ערימת-מקסימום של `(sort_val, id, address)` של הנציג הטוב + מפתח הקבוצה, לפינוי.
+    /// Built when the cap is first reached; an entry whose group's best changed since is stale.
+    worst: std::collections::BinaryHeap<(u64, u64, DocAddress, (u8, u64))>,
     truncated: bool,
 }
 
@@ -23676,7 +23677,7 @@ impl BoundedGroups {
     fn new() -> Self {
         Self {
             groups: HashMap::new(),
-            by_best: std::collections::BTreeSet::new(),
+            worst: std::collections::BinaryHeap::new(),
             truncated: false,
         }
     }
@@ -23684,12 +23685,11 @@ impl BoundedGroups {
     /// מסמך בודד (מסלול האיסוף פר-סגמנט).
     fn add_entry(&mut self, key: (u8, u64), entry: GroupEntry) {
         if let Some(acc) = self.groups.get_mut(&key) {
-            let old_best = (acc.best.0, acc.best.1, acc.best.2, key);
+            let old_best = acc.best;
             acc.push(entry);
-            let new_best = (acc.best.0, acc.best.1, acc.best.2, key);
-            if new_best != old_best {
-                self.by_best.remove(&old_best);
-                self.by_best.insert(new_best);
+            if acc.best != old_best && !self.worst.is_empty() {
+                let best = (acc.best.0, acc.best.1, acc.best.2, key);
+                self.push_worst(best);
             }
             return;
         }
@@ -23700,18 +23700,53 @@ impl BoundedGroups {
         let best = (acc.best.0, acc.best.1, acc.best.2, key);
         if self.groups.len() >= GROUP_COLLECTOR_MAX_GROUPS {
             self.truncated = true;
+            if self.worst.is_empty() {
+                // Slack for stale entries, dropped in place when it fills.
+                let mut entries = Vec::with_capacity(self.groups.len() + self.groups.len() / 4);
+                entries.extend(
+                    self.groups
+                        .iter()
+                        .map(|(key, acc)| (acc.best.0, acc.best.1, acc.best.2, *key)),
+                );
+                self.worst = entries.into();
+            }
+            while let Some(top) = self.worst.peek() {
+                if Self::is_current(&self.groups, top) {
+                    break;
+                }
+                self.worst.pop();
+            }
             let worst = *self
-                .by_best
-                .last()
+                .worst
+                .peek()
                 .expect("cap > 0, so a full map has a worst group");
             if best >= worst {
                 return;
             }
-            self.by_best.remove(&worst);
+            self.worst.pop();
             self.groups.remove(&worst.3);
+            self.push_worst(best);
         }
-        self.by_best.insert(best);
         self.groups.insert(key, acc);
+    }
+
+    fn push_worst(&mut self, best: (u64, u64, DocAddress, (u8, u64))) {
+        if self.worst.len() == self.worst.capacity() {
+            let groups = &self.groups;
+            let mut entries = std::mem::take(&mut self.worst).into_vec();
+            entries.retain(|entry| Self::is_current(groups, entry));
+            self.worst = entries.into();
+        }
+        self.worst.push(best);
+    }
+
+    fn is_current(
+        groups: &HashMap<(u8, u64), GroupAcc>,
+        entry: &(u64, u64, DocAddress, (u8, u64)),
+    ) -> bool {
+        groups
+            .get(&entry.3)
+            .is_some_and(|acc| (acc.best.0, acc.best.1, acc.best.2) == (entry.0, entry.1, entry.2))
     }
 }
 
