@@ -82,6 +82,7 @@ class InjectionTest(unittest.TestCase):
                     ["python3", str(ROOT / "tool/perf_scenarios.py"), "gate", "--samples", str(samples),
                      "--budgets", str(budgets)], capture_output=True, text=True)
                 self.assertEqual(completed.returncode, code, completed.stdout)
+                self.assertEqual("::warning title=Release gate has no budgets::" in completed.stdout, limit is None)
 
 
 if __name__ == "__main__":

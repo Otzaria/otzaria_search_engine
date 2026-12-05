@@ -196,6 +196,9 @@ def bisect_verdict(args):
 def command_gate(args):
     """Budgets: {class: {variant: {"p95_ms": limit}}}; a class without one is only reported."""
     budgets = json.loads(args.budgets.read_text()).get("budgets", {})
+    if not budgets:
+        print(f"::warning title=Release gate has no budgets::{args.budgets} sets none; every class is only "
+              "reported. Set per-class p95 budgets from a baseline on the release machine.", flush=True)
     samples = {}
     for line in args.samples.read_text().splitlines():
         if "OTZARIA_SEARCH_SAMPLE " in line:

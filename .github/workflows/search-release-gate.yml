@@ -1,0 +1,54 @@
+name: Search release gate
+
+# Manual, before a release: the search matrix of rust/tests/indexing_throughput.rs with
+# enough samples for p95 (20 per class and variant, three times) against the per-class
+# budgets in rust/resources/perf/search_budgets.json. Budgets are set from a baseline on
+# stable hardware; a class without one is only reported, and no budgets at all warns.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: search-release-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Search matrix against release budgets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: head
+      - uses: dtolnay/rust-toolchain@stable
+      # The layout and key of rust-quality.yml's measurement job, whose cache this restores.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: head/rust -> ../../target
+          save-if: false
+          shared-key: indexing-release
+      - name: Run the search matrix
+        env:
+          OTZARIA_BENCH_LINES: "12000"
+          OTZARIA_BENCH_SEARCH_RUNS: "20"
+        run: |
+          cargo test --manifest-path head/rust/Cargo.toml --locked --release --test indexing_throughput --no-run
+          for repeat in 1 2 3; do
+            cargo test --manifest-path head/rust/Cargo.toml --locked --release --test indexing_throughput \
+              -- measure_search_matrix --ignored --exact --nocapture --test-threads=1 \
+              | grep -o 'OTZARIA_SEARCH_SAMPLE .*' >> "$RUNNER_TEMP/search-matrix.txt"
+          done
+      - name: Apply the budgets
+        run: >
+          python3 head/tool/perf_scenarios.py gate
+          --samples "$RUNNER_TEMP/search-matrix.txt" --budgets head/rust/resources/perf/search_budgets.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: search-release-gate
+          path: ${{ runner.temp }}/search-matrix.txt
