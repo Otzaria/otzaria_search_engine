@@ -1006,3 +1006,30 @@ fn ranking_is_keyed_only_where_it_changes_the_query() {
     request.by_book(&engine, None).unwrap();
     assert_eq!(work().0, 1);
 }
+
+#[test]
+fn a_degraded_phrase_meters_every_position_and_its_cross_line_words() {
+    let (engine, _dir, _books) = section_library();
+    let text_field = engine.schema.get_field("text").unwrap();
+    let word = hebrew_query::WordPattern::Literal(COMMON[0].into());
+    let ((query, _), metered) = query_plan::PlanMeter::metering(|| {
+        let scope = TermExpansionScope::new(engine.index_reader.searcher(), &[], None);
+        // One allowed expansion: the repeated word overflows it and degrades.
+        engine
+            .phrase_query_with_degrade(
+                &[word.clone(), word.clone()],
+                &Proximity::Ordered(vec![0]),
+                text_field,
+                1,
+                true,
+                None,
+                &scope,
+                &Arc::default(),
+            )
+            .unwrap()
+    });
+    assert!(format!("{query:?}").contains("TermListPhraseQuery"));
+    let len = COMMON[0].len();
+    let held = 2 * (std::mem::size_of::<Term>() + len) + 2 * (std::mem::size_of::<String>() + len);
+    assert!(metered >= held, "metered {metered} < held {held}");
+}

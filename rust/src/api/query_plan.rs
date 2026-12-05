@@ -271,6 +271,17 @@ impl PlanMeter {
         }
     }
 
+    /// The bytes `run` meters on this thread.
+    #[cfg(test)]
+    pub(super) fn metering<T>(run: impl FnOnce() -> T) -> (T, usize) {
+        let meter = Arc::new(AtomicUsize::new(0));
+        let result = {
+            let _metering = Self::install(&meter);
+            run()
+        };
+        (result, meter.load(Ordering::Relaxed))
+    }
+
     /// Meters this thread's work until the guard drops.
     fn install(meter: &Arc<AtomicUsize>) -> impl Drop {
         struct Restore(Option<Arc<AtomicUsize>>);

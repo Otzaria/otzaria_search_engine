@@ -16497,6 +16497,18 @@ impl SearchEngine {
                 )
             })
             .collect();
+        // The plan holds a copy per position (each set was metered once) and the
+        // cross-line words' strings.
+        let per_position: usize = set_index.iter().map(|&i| unique_sets[i].term_bytes()).sum();
+        let once: usize = unique_sets.iter().map(CachedTermSet::term_bytes).sum();
+        let strings: usize = position_terms
+            .iter()
+            .flatten()
+            .map(|t| std::mem::size_of::<String>() + t.value().as_str().map_or(0, str::len))
+            .sum();
+        expansion_scope
+            .meter
+            .add(per_position.saturating_sub(once) + strings);
         let inline: Box<dyn Query> = Box::new(TermListPhraseQuery::new(
             text_field,
             position_terms,
