@@ -17,6 +17,8 @@ use lru::LruCache;
 use tantivy::schema::Field;
 
 use crate::highlight_matcher::PreparedHighlightMatcher;
+use crate::lexical_cancellation::LexicalSearchCancelled;
+use crate::request_trace as trace;
 
 /// Per-word term sets kept: a few words for each of the last searches.
 const TERM_SETS: usize = 64;
@@ -90,6 +92,17 @@ pub(crate) struct HighlightCache {
     epoch: AtomicU64,
     term_work: WorkGate<TermSetKey>,
     pattern_work: WorkGate<(u64, String)>,
+    counters: PatternCounters,
+}
+
+/// Display pattern requests since the engine opened.
+#[derive(Default)]
+struct PatternCounters {
+    started: AtomicU64,
+    completed: AtomicU64,
+    cancelled: AtomicU64,
+    failed: AtomicU64,
+    from_cache: AtomicU64,
 }
 
 impl Default for HighlightCache {
@@ -101,6 +114,7 @@ impl Default for HighlightCache {
             epoch: AtomicU64::default(),
             term_work: WorkGate::default(),
             pattern_work: WorkGate::default(),
+            counters: PatternCounters::default(),
         }
     }
 }
@@ -161,6 +175,11 @@ impl HighlightCache {
     ) -> Result<CachedPattern> {
         let epoch = self.epoch.load(Ordering::Acquire);
         let key = (generation, key);
+        let cached = |pattern| {
+            self.counters.from_cache.fetch_add(1, Ordering::Relaxed);
+            trace::cache(trace::Cache::HighlightPattern, true);
+            Ok(pattern)
+        };
         if let Some(pattern) = self
             .patterns
             .lock()
@@ -168,7 +187,7 @@ impl HighlightCache {
             .get(&key)
             .and_then(RetainedPattern::restore)
         {
-            return Ok(pattern);
+            return cached(pattern);
         }
         let _work = self.pattern_work.enter(key.clone())?;
         if let Some(pattern) = self
@@ -178,10 +197,30 @@ impl HighlightCache {
             .get(&key)
             .and_then(RetainedPattern::restore)
         {
-            return Ok(pattern);
+            return cached(pattern);
         }
-        let pattern = compute()?.map(Arc::new);
-        crate::lexical_cancellation::check_current()?;
+        trace::cache(trace::Cache::HighlightPattern, false);
+        self.counters.started.fetch_add(1, Ordering::Relaxed);
+        let computed = {
+            let _stage = trace::stage(trace::Stage::HighlightPattern);
+            compute().and_then(|pattern| {
+                crate::lexical_cancellation::check_current()?;
+                Ok(pattern)
+            })
+        };
+        let counter = match &computed {
+            Ok(_) => &self.counters.completed,
+            // A scan stopped by the cancel may fail with tantivy's own error.
+            Err(err)
+                if err.is::<LexicalSearchCancelled>()
+                    || crate::lexical_cancellation::check_current().is_err() =>
+            {
+                &self.counters.cancelled
+            }
+            Err(_) => &self.counters.failed,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        let pattern = computed?.map(Arc::new);
         let retained = pattern.as_deref().map(RetainedPattern::new);
         let mut cache = self.patterns.lock().unwrap();
         // Text payload only: automata are weak references owned by their consumers.
@@ -199,6 +238,29 @@ impl HighlightCache {
             }
         }
         Ok(pattern)
+    }
+
+    /// The display pattern counters and what the pattern cache holds, as JSON.
+    pub(crate) fn pattern_stats(&self) -> serde_json::Value {
+        let (entries, bytes) = {
+            let patterns = self.patterns.lock().unwrap();
+            let bytes: usize = patterns
+                .iter()
+                .map(|(key, pattern)| key.1.capacity() + RetainedPattern::bytes(pattern))
+                .sum();
+            (patterns.len(), bytes)
+        };
+        let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        serde_json::json!({
+            "started": count(&self.counters.started),
+            "completed": count(&self.counters.completed),
+            "cancelled": count(&self.counters.cancelled),
+            "failed": count(&self.counters.failed),
+            "from_cache": count(&self.counters.from_cache),
+            "cache_entries": entries,
+            "cache_bytes": bytes,
+            "term_set_entries": self.term_sets.lock().unwrap().len(),
+        })
     }
 
     pub(crate) fn clear(&self) {
@@ -525,6 +587,31 @@ mod tests {
                 Ok(Some(display_pattern()))
             })
             .unwrap();
+    }
+
+    #[test]
+    fn pattern_counters_tell_completed_cancelled_and_failed_computations_apart() {
+        let cache = HighlightCache::default();
+        let calls = crate::lexical_cancellation::LexicalCancellations::default();
+        let count = |name: &str| cache.pattern_stats()[name].as_u64().unwrap();
+        let pattern = cache.pattern(1, "a".into(), || Ok(Some(display_pattern())));
+        let kept = pattern.unwrap().unwrap();
+        assert!(cache.pattern(1, "a".into(), || unreachable!()).is_ok());
+        assert!(cache
+            .pattern(1, "b".into(), || anyhow::bail!("no terms"))
+            .is_err());
+        let request = calls.begin(Some(4));
+        let cancelled = request.scope(|| {
+            cache.pattern(1, "c".into(), || {
+                calls.cancel(4);
+                Ok(None)
+            })
+        });
+        assert!(LexicalSearchCancelled::is(&cancelled.err().unwrap()));
+        let counts = ["started", "completed", "cancelled", "failed", "from_cache"].map(count);
+        assert_eq!(counts, [3, 1, 1, 1, 1]);
+        assert_eq!(count("cache_entries"), 1);
+        drop(kept);
     }
 
     #[test]

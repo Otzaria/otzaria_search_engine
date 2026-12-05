@@ -1439,3 +1439,195 @@ fn a_closed_sink_does_not_surface_a_panicking_preparation() {
     );
     assert!(result.is_ok());
 }
+
+fn traces_of(traces: &[serde_json::Value], id: u32) -> Vec<&serde_json::Value> {
+    traces
+        .iter()
+        .filter(|trace| trace["request_id"] == id)
+        .collect()
+}
+
+fn stream_events(engine: &SearchEngine, id: u32) -> usize {
+    let mut events = 0;
+    engine
+        .exact_stream_into(
+            "שלום".into(),
+            20,
+            0,
+            ResultsOrder::Catalogue,
+            None,
+            50,
+            Some(id),
+            &mut |_| {
+                events += 1;
+                true
+            },
+        )
+        .unwrap();
+    events
+}
+
+fn highlight(engine: &SearchEngine, id: u32) -> Option<HighlightPattern> {
+    engine
+        .generate_index_highlight_pattern(
+            "שלום".into(),
+            0,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            None,
+            Some(id),
+            None,
+        )
+        .unwrap()
+}
+
+#[test]
+fn the_calls_of_one_traced_request_share_its_id_and_time_their_stages() {
+    let (engine, _dir) = fixture();
+    crate::request_trace::testing::with_tracing(true, || {
+        assert_eq!(stream_events(&engine, 31), 3);
+        let count = engine.count_exact("שלום".into(), vec![], false, false, Some(31), None, None);
+        assert_eq!(count.unwrap(), 34);
+        assert!(highlight(&engine, 31).is_some());
+        assert!(highlight(&engine, 31).is_some());
+        assert_eq!(stream_events(&engine, 32), 3);
+
+        let all = crate::request_trace::testing::traces();
+        let traces = traces_of(&all, 31);
+        assert_eq!(traces.len(), 4, "{traces:?}");
+        assert!(traces.iter().all(|trace| trace["outcome"] == "completed"
+            && trace["cancel_to_end_us"].is_null()
+            && trace["api"].as_str().unwrap().contains("search_engine.rs")));
+        let stream = traces[0];
+        for stage in ["plan", "collect", "highlight_prep", "hydrate", "emit"] {
+            assert!(stream["stages"][stage]["us"].is_u64(), "{stage}: {stream}");
+        }
+        assert_eq!(stream["stages"]["emit"]["calls"], 3);
+        assert!(stream["first_emit_us"].is_u64());
+        assert_eq!(
+            stream["caches"]["page"],
+            serde_json::json!({"hits": 0, "misses": 1})
+        );
+        // The count is the one the stream's pass stored.
+        assert!(traces[1]["stages"]["count"]["us"].is_u64());
+        assert_eq!(
+            traces[1]["caches"]["total"],
+            serde_json::json!({"hits": 1, "misses": 0})
+        );
+        assert!(traces[2]["stages"]["highlight_pattern"]["us"].is_u64());
+        assert_eq!(traces[2]["caches"]["highlight_pattern"]["misses"], 1);
+        assert!(traces[2]["caches"]["terms"]["misses"].as_u64().unwrap() > 0);
+        // The pattern cache holds its matcher weakly, so a repeat once the first is dropped
+        // computes again, its term sets usually from the cache.
+        assert_eq!(traces[3]["caches"]["highlight_pattern"]["misses"], 1);
+        assert!(traces[3]["caches"]["terms"].is_object());
+
+        let again = traces_of(&all, 32);
+        assert_eq!(again.len(), 1);
+        assert_eq!(
+            again[0]["caches"]["page"],
+            serde_json::json!({"hits": 1, "misses": 0})
+        );
+        assert!(again[0]["stages"].get("hydrate").is_some());
+    });
+}
+
+#[test]
+fn an_untraced_engine_records_nothing_and_its_probes_allocate_nothing() {
+    let (engine, _dir) = fixture();
+    crate::request_trace::testing::with_tracing(false, || {
+        assert_eq!(stream_events(&engine, 33), 3);
+        let ((), bytes) = crate::allocation_counter::allocated(|| {
+            let request = engine.lexical_cancellations.begin(None);
+            request
+                .scope(|| {
+                    let flag = crate::lexical_cancellation::LexicalFlag::current();
+                    let _entered = flag.enter();
+                    let _stage = crate::request_trace::stage(crate::request_trace::Stage::Collect);
+                    crate::request_trace::cache(crate::request_trace::Cache::Page, true);
+                    flag.note_cache(crate::request_trace::Cache::Terms, false);
+                    Ok(())
+                })
+                .unwrap();
+        });
+        assert_eq!(bytes, 0);
+        assert!(crate::request_trace::testing::traces().is_empty());
+    });
+}
+
+#[test]
+fn a_cancelled_stream_records_how_long_it_ran_after_the_cancel() {
+    let (engine, _dir) = fixture();
+    crate::request_trace::testing::with_tracing(true, || {
+        let result = engine.exact_stream_into(
+            "שלום".into(),
+            100,
+            0,
+            ResultsOrder::Catalogue,
+            None,
+            50,
+            Some(35),
+            &mut |_| {
+                engine.cancel_lexical_search(35);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                true
+            },
+        );
+        assert!(LexicalSearchCancelled::is(&result.err().unwrap()));
+        let traces = crate::request_trace::testing::traces();
+        let traces = traces_of(&traces, 35);
+        assert_eq!(traces.len(), 1);
+        let trace = traces[0];
+        assert_eq!(trace["outcome"], "cancelled");
+        let drain = trace["cancel_to_end_us"].as_u64().unwrap();
+        assert!(drain >= 2_000 && drain <= trace["total_us"].as_u64().unwrap());
+        assert!(trace["stages"].get("hydrate").is_none(), "{trace}");
+
+        // A request cancelled before it starts stops at once.
+        engine.cancel_lexical_search(36);
+        assert!(exact(&engine, 0, None, Some(36)).is_err());
+        let traces = crate::request_trace::testing::traces();
+        let early = traces_of(&traces, 36)[0];
+        assert_eq!(early["outcome"], "cancelled");
+        assert!(early["cancel_to_end_us"].as_u64().unwrap() <= early["total_us"].as_u64().unwrap());
+    });
+}
+
+#[test]
+fn highlight_pattern_counters_count_computations_and_cache_hits() {
+    let (engine, _dir) = fixture();
+    let stats = || engine.highlight_pattern_stats();
+    assert_eq!(stats()["started"], 0);
+    assert!(highlight(&engine, 1).is_some());
+    assert!(highlight(&engine, 2).is_some());
+    engine.cancel_lexical_search(3);
+    assert!(engine
+        .generate_index_highlight_pattern(
+            "עולם".into(),
+            0,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            None,
+            Some(3),
+            None,
+        )
+        .is_err());
+    let stats = stats();
+    let counts = ["started", "completed", "from_cache", "cancelled"].map(|name| &stats[name]);
+    // A repeat computes again (the cache holds the matcher weakly); a request cancelled
+    // before it starts computes nothing.
+    assert_eq!(
+        counts,
+        [2, 2, 0, 0].map(serde_json::Value::from).each_ref(),
+        "{stats}"
+    );
+    assert_eq!(stats["cache_entries"], 1);
+    assert!(stats["cache_bytes"].as_u64().unwrap() > 0);
+    let json = crate::api::diagnostics::engine_highlight_pattern_stats(&engine);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+        stats
+    );
+}

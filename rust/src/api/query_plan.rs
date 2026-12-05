@@ -14,6 +14,8 @@ use std::sync::Weak;
 use tantivy::query::{EnableScoring, Explanation, Weight};
 use tantivy::{DocAddress, Searcher};
 
+use crate::request_trace as trace;
+
 use super::*;
 
 /// Plans remembered at once, their bytes together, and the most one may hold.
@@ -446,20 +448,25 @@ impl SearchEngine {
     pub(super) fn advanced_plan(&self, request: AdvancedRequest<'_>) -> Result<Arc<AdvancedPlan>> {
         let snapshot = page_cache::snapshot_of(&self.index_reader.searcher());
         let key = PlanKey::new(&request, snapshot, self.page_cache.epoch());
+        let hit = |plan| {
+            trace::cache(trace::Cache::Plan, true);
+            Ok(plan)
+        };
         if let Some(plan) = self.plan_cache.get(&key) {
-            return Ok(plan);
+            return hit(plan);
         }
         let work = self.plan_cache.work.enter(key.clone())?;
         if let Some(plan) = self.plan_cache.get(&key) {
-            return Ok(plan);
+            return hit(plan);
         }
         // A plan its owner could not keep is shared with those who waited on it;
         // once it is gone, they build beside each other rather than in turn.
         let _work = match self.plan_cache.handed(&key) {
-            Some(Some(plan)) => return Ok(plan),
+            Some(Some(plan)) => return hit(plan),
             Some(None) => None,
             None => work,
         };
+        trace::cache(trace::Cache::Plan, false);
         let meter = Arc::new(AtomicUsize::new(0));
         let built = {
             let _metering = PlanMeter::install(&meter);
