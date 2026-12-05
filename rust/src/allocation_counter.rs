@@ -10,6 +10,8 @@ use std::sync::Mutex;
 pub(crate) struct Usage {
     /// Bytes requested by allocations and reallocations.
     pub bytes: usize,
+    /// Number of allocations and reallocations.
+    pub calls: usize,
     /// Peak of bytes held at once; frees of memory allocated before count against it.
     pub peak: usize,
     live: isize,
@@ -29,10 +31,14 @@ struct CountingAllocator;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-fn record(bytes: usize, delta: isize) {
+// `bytes` is `None` for a free.
+fn record(bytes: Option<usize>, delta: isize) {
     let _ = USAGE.try_with(|usage| {
         if let Some(mut now) = usage.get() {
-            now.bytes = now.bytes.saturating_add(bytes);
+            if let Some(bytes) = bytes {
+                now.bytes = now.bytes.saturating_add(bytes);
+                now.calls += 1;
+            }
             now.live = now.live.saturating_add(delta);
             now.peak = now.peak.max(now.live.max(0) as usize);
             usage.set(Some(now));
@@ -53,19 +59,19 @@ fn record_live(delta: isize) {
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record(layout.size(), layout.size() as isize);
+        record(Some(layout.size()), layout.size() as isize);
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record(layout.size(), layout.size() as isize);
+        record(Some(layout.size()), layout.size() as isize);
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record(new_size, new_size as isize - layout.size() as isize);
+        record(Some(new_size), new_size as isize - layout.size() as isize);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        record(0, -(layout.size() as isize));
+        record(None, -(layout.size() as isize));
         unsafe { System.dealloc(ptr, layout) }
     }
 }
