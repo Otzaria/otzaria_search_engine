@@ -130,6 +130,8 @@ mod search_cancellation;
 // release index is built by one build and opened by all of them. Public for the Rust side
 // alone: the tests and tools hold the recipe to the one a model publishes.
 pub mod semantic_keys;
+#[cfg(test)]
+mod semantic_prep_golden_tests;
 pub mod semantic_source;
 
 // Offline rebuild from a verified released index and its authoritative library DB.
