@@ -6778,6 +6778,7 @@ impl SearchEngine {
         self.dictionary_epoch = book_order::next_epoch();
         self.highlight_cache.clear();
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.grouped_cache.clear();
         #[cfg(feature = "semantic-integration")]
         let _sessions = crate::semantic_session::InvalidateOnDrop(&self.semantic_sessions);
@@ -6809,6 +6810,7 @@ impl SearchEngine {
         self.dictionary_epoch = book_order::next_epoch();
         self.highlight_cache.clear();
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.grouped_cache.clear();
         match TranslationLexicon::load(Path::new(&path)) {
             Ok(lexicon) => {
@@ -6840,6 +6842,7 @@ impl SearchEngine {
         self.dictionary_epoch = book_order::next_epoch();
         self.highlight_cache.clear();
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.grouped_cache.clear();
         match AcronymLexicon::load(Path::new(&path)) {
             Ok(lexicon) => {
@@ -12768,6 +12771,7 @@ impl SearchEngine {
         let reload_started = Instant::now();
         self.index_reader.reload()?;
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.highlight_cache.clear();
         info!(
             "commit: {commit_elapsed:?} (reader reload {:?})",
@@ -12833,6 +12837,7 @@ impl SearchEngine {
             *state = BookOrderState::of(mapping, order_file_stamp(&self.index_path));
             drop(state);
             self.page_cache.clear();
+            self.plan_cache.clear();
         }
         Ok(revision)
     }
@@ -12880,6 +12885,7 @@ impl SearchEngine {
         *state = read;
         drop(state);
         self.page_cache.clear();
+        self.plan_cache.clear();
     }
 
     /// The number of `file_path`, handed out on the book's first write. Only while this

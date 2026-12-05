@@ -1033,3 +1033,41 @@ fn a_degraded_phrase_meters_every_position_and_its_cross_line_words() {
     let held = 2 * (std::mem::size_of::<Term>() + len) + 2 * (std::mem::size_of::<String>() + len);
     assert!(metered >= held, "metered {metered} < held {held}");
 }
+
+#[test]
+fn what_invalidates_plans_also_frees_them() {
+    let (mut engine, _dir, _books) = section_library();
+    let request = Advanced::section();
+    let filled = |engine: &SearchEngine| {
+        request.count(engine, None).unwrap();
+        assert_eq!(engine.plan_cache.len(), 1);
+    };
+    filled(&engine);
+    engine.set_translation_dictionary_path("/nonexistent/translation.json".into());
+    assert_eq!(engine.plan_cache.len(), 0, "a dictionary");
+    filled(&engine);
+    engine
+        .set_book_order(vec![BookOrderEntry {
+            file_path: "/books/1.txt".into(),
+            catalogue_order: 50,
+            generation_order: 0,
+        }])
+        .unwrap();
+    assert_eq!(engine.plan_cache.len(), 0, "the book order");
+    filled(&engine);
+    engine
+        .add_text_book_placed(
+            "ספר נוסף".into(),
+            "/root".into(),
+            "/books/more.txt".into(),
+            31,
+            0,
+            format!("<h1>ספר</h1>\n{FILLER}"),
+            None,
+            TextStorage::InIndex,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    assert_eq!(engine.plan_cache.len(), 0, "a commit");
+}
