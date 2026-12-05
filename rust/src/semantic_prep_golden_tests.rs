@@ -5,7 +5,7 @@ use crate::api::search_engine::{SearchEngine, TextBookMeta, TextStorage};
 use crate::indexing_buffers::{OrdinalBuffer, PreparationPolicy, TextBuffer};
 use crate::note_spans::{BookNotes, LineNotes};
 use otzaria_semantic_search::semantic::chunk_key::{ChunkKey, LineRef};
-use otzaria_semantic_search::semantic::chunker::Chunker;
+use otzaria_semantic_search::semantic::chunker::{Chunker, ChunkerConfig};
 
 thread_local! {
     /// Calls of `prepare_text_book_fast` on this thread.
@@ -251,11 +251,16 @@ pub(crate) fn semantic_digests() -> Vec<(String, u64)> {
     out
 }
 
-fn engine_digests() -> Vec<(String, u64, u64)> {
+fn engine_digests(chunking: Option<ChunkerConfig>) -> Vec<(String, u64, u64)> {
     let directory = tempfile::TempDir::new().unwrap();
     let mut engine = SearchEngine::new(directory.path().to_str().unwrap());
     engine.open_index_writer().unwrap();
-    preparation_digests(&engine)
+    match chunking {
+        Some(chunking) => {
+            crate::semantic_keys::with_index_chunking(chunking, || preparation_digests(&engine))
+        }
+        None => preparation_digests(&engine),
+    }
 }
 
 fn assert_digests(actual: &[(String, u64, u64)], expected: &[(&str, u64, u64)]) {
@@ -276,7 +281,7 @@ fn assert_digests(actual: &[(String, u64, u64)], expected: &[(&str, u64, u64)]) 
 
 #[test]
 fn preparation_is_byte_identical_to_the_recorded_golden() {
-    let actual = engine_digests();
+    let actual = engine_digests(None);
     for pair in actual.chunks(2) {
         assert_eq!(
             (pair[0].1, pair[0].2),
@@ -361,6 +366,93 @@ fn preparation_is_byte_identical_to_the_recorded_golden() {
                 "long/library-stored/streaming",
                 0xe2ccf8425dedd943,
                 0x475d171283f21c52,
+            ),
+        ],
+    );
+}
+
+/// The recipe-4 projection the prepare paths compute, which production (recipe 2) never runs.
+#[test]
+fn recipe_4_preparation_is_byte_identical_to_the_recorded_golden() {
+    let actual = engine_digests(Some(crate::semantic_keys::next_production_chunking()));
+    // Known gap kept as it is: the fast path reads the book's notes even where streaming does
+    // not (`SearchEngine::semantic_notes`), so their LibraryDb keys differ.
+    assert_digests(
+        &actual,
+        &[
+            (
+                "whitespace/text/fast",
+                0x8222d3f3da4da1f4,
+                0xc9d265a01221e993,
+            ),
+            (
+                "whitespace/text/streaming",
+                0x8222d3f3da4da1f4,
+                0xc9d265a01221e993,
+            ),
+            (
+                "whitespace/library/fast",
+                0x4e0f96877b9aeafe,
+                0xc9d265a01221e993,
+            ),
+            (
+                "whitespace/library/streaming",
+                0x4e0f96877b9aeafe,
+                0xc9d265a01221e993,
+            ),
+            (
+                "whitespace/library-stored/fast",
+                0x4889f22a1e67ea2f,
+                0xc9d265a01221e993,
+            ),
+            (
+                "whitespace/library-stored/streaming",
+                0x4889f22a1e67ea2f,
+                0xc9d265a01221e993,
+            ),
+            ("notes/text/fast", 0xf5c69524350e2a17, 0x7d9783b846845003),
+            (
+                "notes/text/streaming",
+                0xf5c69524350e2a17,
+                0x7d9783b846845003,
+            ),
+            ("notes/library/fast", 0x11dd4af87399e5b4, 0x7d9783b846845003),
+            (
+                "notes/library/streaming",
+                0x3d1bfe1ed949647e,
+                0x0402c1cf28337d28,
+            ),
+            (
+                "notes/library-stored/fast",
+                0xfc7f2237b5738d26,
+                0x7d9783b846845003,
+            ),
+            (
+                "notes/library-stored/streaming",
+                0xfc7f2237b5738d26,
+                0x7d9783b846845003,
+            ),
+            ("long/text/fast", 0x4328f2c0f84216ac, 0x64e3d9c77d6856fa),
+            (
+                "long/text/streaming",
+                0x4328f2c0f84216ac,
+                0x64e3d9c77d6856fa,
+            ),
+            ("long/library/fast", 0xd87b227ad019af1c, 0x64e3d9c77d6856fa),
+            (
+                "long/library/streaming",
+                0xd87b227ad019af1c,
+                0x64e3d9c77d6856fa,
+            ),
+            (
+                "long/library-stored/fast",
+                0x938087c1b1f6567a,
+                0x64e3d9c77d6856fa,
+            ),
+            (
+                "long/library-stored/streaming",
+                0x938087c1b1f6567a,
+                0x64e3d9c77d6856fa,
             ),
         ],
     );

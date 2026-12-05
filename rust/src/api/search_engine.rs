@@ -11652,8 +11652,8 @@ impl SearchEngine {
             })
             .collect::<Result<Vec<_>>>()?;
         // Recipe 4 keys read the same spans as the pass below, which keeps them per line.
-        let semantic_prep = chunk_key_f.is_some()
-            && semantic_keys::production_chunking().embedding_text_version == 4;
+        let chunking = semantic_keys::index_chunking();
+        let semantic_prep = chunk_key_f.is_some() && chunking.embedding_text_version == 4;
         type Semantic = (Option<String>, Vec<String>);
         let (normalized, semantic): (Vec<Prepared>, Vec<Semantic>) =
             crate::indexing_buffers::preparation_cpu(policy.cpu_threads, || {
@@ -11728,7 +11728,7 @@ impl SearchEngine {
         let keys_started = Instant::now();
         let chunk_keys: Vec<u64> =
             crate::indexing_buffers::preparation_cpu(policy.cpu_threads, || match chunk_key_f {
-                Some(_) if semantic_keys::production_chunking().embedding_text_version != 4 => {
+                Some(_) if chunking.embedding_text_version != 4 => {
                     let lines: Vec<_> = normalized
                         .iter()
                         .zip(&reference_of_line)
@@ -11753,7 +11753,7 @@ impl SearchEngine {
                         .collect();
                     let notes: Vec<&[String]> =
                         semantic.iter().map(|(_, notes)| notes.as_slice()).collect();
-                    semantic_keys::column_values_with_note_slices(&lines, &notes)
+                    semantic_keys::column_values_under(&chunking, &lines, &notes)
                 }
                 None => Vec::new(),
             })?;
@@ -11952,10 +11952,10 @@ impl SearchEngine {
         let mut previous = 0usize;
         let mut finished = false;
         let mut keys_time = std::time::Duration::ZERO;
-        let reach = semantic_keys::production_chunking().context_window_lines;
+        let chunking = semantic_keys::index_chunking();
+        let reach = chunking.context_window_lines;
         // Only a written chunkKey column reads the recipe-4 projection.
-        let semantic_prep = self.chunk_key_field.is_some()
-            && semantic_keys::production_chunking().embedding_text_version == 4;
+        let semantic_prep = self.chunk_key_field.is_some() && chunking.embedding_text_version == 4;
         while !finished || previous < window.len() {
             anyhow::ensure!(!stop(), "indexing preparation interrupted");
             let mut raw_lines = Vec::new();
@@ -12117,7 +12117,7 @@ impl SearchEngine {
                         .iter()
                         .map(|line| line.semantic_notes.as_slice())
                         .collect();
-                    semantic_keys::column_values_with_note_slices(&lines, &notes)
+                    semantic_keys::column_values_under(&chunking, &lines, &notes)
                 })?
             } else {
                 Vec::new()
