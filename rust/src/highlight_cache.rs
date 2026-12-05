@@ -219,7 +219,7 @@ impl HighlightCache {
             }
             Err(_) => &self.counters.failed,
         };
-        counter.fetch_add(1, Ordering::Relaxed);
+        counter.fetch_add(1, Ordering::Release);
         let pattern = computed?.map(Arc::new);
         let retained = pattern.as_deref().map(RetainedPattern::new);
         let mut cache = self.patterns.lock().unwrap();
@@ -242,6 +242,12 @@ impl HighlightCache {
 
     /// The display pattern counters and what the pattern cache holds, as JSON.
     pub(crate) fn pattern_stats(&self) -> serde_json::Value {
+        let counters = &self.counters;
+        let count = |counter: &AtomicU64| counter.load(Ordering::Acquire);
+        // Outcomes, released after their start, are read first: in-flight never goes negative.
+        let [completed, cancelled, failed] =
+            [&counters.completed, &counters.cancelled, &counters.failed].map(count);
+        let started = count(&counters.started);
         let (entries, bytes) = {
             let patterns = self.patterns.lock().unwrap();
             let bytes: usize = patterns
@@ -250,13 +256,12 @@ impl HighlightCache {
                 .sum();
             (patterns.len(), bytes)
         };
-        let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         serde_json::json!({
-            "started": count(&self.counters.started),
-            "completed": count(&self.counters.completed),
-            "cancelled": count(&self.counters.cancelled),
-            "failed": count(&self.counters.failed),
-            "from_cache": count(&self.counters.from_cache),
+            "started": started,
+            "completed": completed,
+            "cancelled": cancelled,
+            "failed": failed,
+            "from_cache": count(&counters.from_cache),
             "cache_entries": entries,
             "cache_bytes": bytes,
             "term_set_entries": self.term_sets.lock().unwrap().len(),
@@ -612,6 +617,23 @@ mod tests {
         assert_eq!(counts, [3, 1, 1, 1, 1]);
         assert_eq!(count("cache_entries"), 1);
         drop(kept);
+    }
+
+    #[test]
+    fn a_tantivy_error_after_the_cancel_counts_as_cancelled() {
+        let cache = HighlightCache::default();
+        let calls = crate::lexical_cancellation::LexicalCancellations::default();
+        let request = calls.begin(Some(5));
+        let result = request.scope(|| {
+            cache.pattern(1, "d".into(), || {
+                calls.cancel(5);
+                let message = LexicalSearchCancelled::MESSAGE.to_string();
+                Err(tantivy::TantivyError::InternalError(message).into())
+            })
+        });
+        assert!(LexicalSearchCancelled::is(&result.err().unwrap()));
+        let count = |name: &str| cache.pattern_stats()[name].as_u64().unwrap();
+        assert_eq!(["started", "cancelled", "failed"].map(count), [1, 1, 0]);
     }
 
     #[test]
