@@ -2,7 +2,7 @@ name: Search release gate
 
 # Manual, before a release: the search matrix of rust/tests/indexing_throughput.rs with
 # enough samples for p95 (20 per class and variant, three times) against the per-class
-# budgets in rust/resources/perf/search_budgets.json. Budgets are set from a baseline on
+# budgets in rust/tests/perf/search_budgets.json. Budgets are set from a baseline on
 # stable hardware; a class without one is only reported, and no budgets at all warns.
 on:
   workflow_dispatch:
@@ -52,7 +52,7 @@ jobs:
       - name: Apply the budgets
         run: >
           python3 head/tool/perf_scenarios.py gate
-          --samples "$RUNNER_TEMP/search-matrix.txt" --budgets head/rust/resources/perf/search_budgets.json
+          --samples "$RUNNER_TEMP/search-matrix.txt" --budgets head/rust/tests/perf/search_budgets.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

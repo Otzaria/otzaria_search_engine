@@ -1,4 +1,4 @@
-//! Issue #106 regression scenarios (`resources/perf/regression_scenarios.json`) through the
+//! Issue #106 regression scenarios (`tests/perf/regression_scenarios.json`) through the
 //! public API, on a read-only real index or a generated synthetic one.
 //!
 //! `measure_regression_scenarios` is opt-in. `OTZ_INDEX` names the index (open a `cp -c`
@@ -179,7 +179,7 @@ impl Scenario {
 
 fn load_scenarios() -> Vec<Scenario> {
     let path = std::env::var_os("OTZ_SCENARIOS").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/perf/regression_scenarios.json"),
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/perf/regression_scenarios.json"),
         PathBuf::from,
     );
     let file: ScenarioFile =
@@ -1054,7 +1054,7 @@ fn measure_regression_scenarios() {
         .collect();
     let engine = &target.engine;
     let scenario_file = std::env::var_os("OTZ_SCENARIOS").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/perf/regression_scenarios.json"),
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/perf/regression_scenarios.json"),
         PathBuf::from,
     );
     let lexical_db = std::env::var_os("OTZ_LEXICAL_DB").map(PathBuf::from);

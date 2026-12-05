@@ -31,7 +31,7 @@ _SPEC.loader.exec_module(MEASURE)
 
 RUNNER = "rust/tests/regression_scenarios.rs"
 MANIFEST = "rust/src/perf_manifest.rs"
-SCENARIOS = "rust/resources/perf/regression_scenarios.json"
+SCENARIOS = "rust/tests/perf/regression_scenarios.json"
 TEST = "measure_regression_scenarios"
 
 
