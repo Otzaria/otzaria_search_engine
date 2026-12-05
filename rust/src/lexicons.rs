@@ -477,4 +477,127 @@ mod tests {
         file.write_all(b"not json").unwrap();
         assert!(AcronymLexicon::load(file.path()).is_err());
     }
+
+    // ── Allocation gates ────────────────────────────────────────────────────
+
+    /// A deterministic Hebrew word for `n` (base 22 over the letters).
+    fn word(mut n: usize) -> String {
+        const LETTERS: [char; 22] = [
+            'א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ז', 'ח', 'ט', 'י', 'כ', 'ל', 'מ', 'נ', 'ס', 'ע', 'פ',
+            'צ', 'ק', 'ר', 'ש', 'ת',
+        ];
+        let mut out = String::new();
+        loop {
+            out.push(LETTERS[n % 22]);
+            n /= 22;
+            if n == 0 {
+                return out;
+            }
+        }
+    }
+
+    /// The shape of the app's `dictionary.json`: 4 dictionaries, 11,356 one-key entries.
+    fn translation_shaped_json() -> String {
+        let dictionaries: serde_json::Map<String, Value> = (0..4)
+            .map(|d| {
+                let entries = (0..2839)
+                    .map(|i| {
+                        let n = d * 2839 + i;
+                        let gloss = format!(
+                            "{{{}}} {}, {}. *** {} {}",
+                            word(n + 500),
+                            word(n * 3 + 7),
+                            word(n * 5 + 11),
+                            word(n * 7 + 13),
+                            word(n + 1)
+                        );
+                        serde_json::json!({ word(n + 1000): gloss })
+                    })
+                    .collect();
+                (format!("מילון {d}"), Value::Array(entries))
+            })
+            .collect();
+        Value::Object(dictionaries).to_string()
+    }
+
+    /// The shape of the app's `search_acronyms.json`: 13,165 acronyms, ~2.2 expansions each.
+    fn acronyms_shaped_json() -> String {
+        let acronyms: serde_json::Map<String, Value> = (0..13_165)
+            .map(|i| {
+                let mut key = word(i + 484);
+                let last = key.pop().unwrap();
+                key.push('"');
+                key.push(last);
+                let expansions = (0..if i % 5 == 0 { 3 } else { 2 })
+                    .map(|e| {
+                        let words: Vec<String> = (0..2 + (i + e) % 3)
+                            .map(|w| word(i * 7 + e * 3 + w))
+                            .collect();
+                        Value::String(words.join(" "))
+                    })
+                    .collect();
+                (key, Value::Array(expansions))
+            })
+            .collect();
+        Value::Object(acronyms).to_string()
+    }
+
+    // Measured (rustc 1.97, 64-bit): translation 19.7 MB total / 14.3 MB peak, acronyms
+    // 30.3 MB / 17.3 MB.
+    const MIB: usize = 1 << 20;
+    const TRANSLATION_TOTAL_CEILING: usize = 28 * MIB;
+    const TRANSLATION_PEAK_CEILING: usize = 20 * MIB;
+    const ACRONYMS_TOTAL_CEILING: usize = 43 * MIB;
+    const ACRONYMS_PEAK_CEILING: usize = 25 * MIB;
+
+    fn measured<T>(name: &str, input: &[u8], load: impl FnOnce() -> T) -> (T, usize, usize) {
+        let (lexicon, total, peak) = crate::allocation_counter::allocated_with_peak(load);
+        println!(
+            "{name}: input {} B, allocated {total} B, peak {peak} B",
+            input.len()
+        );
+        (lexicon, total, peak)
+    }
+
+    #[test]
+    fn lexicon_loading_allocations_stay_within_budget() {
+        // About 1.5x the measured values: a second DOM or copy of the maps fails it.
+        let json = translation_shaped_json();
+        let (lexicon, total, peak) = measured("translation", json.as_bytes(), || {
+            TranslationLexicon::from_slice(json.as_bytes()).unwrap()
+        });
+        assert_eq!(lexicon.len(), 11_356);
+        assert!(total <= TRANSLATION_TOTAL_CEILING, "{total}");
+        assert!(peak <= TRANSLATION_PEAK_CEILING, "{peak}");
+
+        let json = acronyms_shaped_json();
+        let (lexicon, total, peak) = measured("acronyms", json.as_bytes(), || {
+            AcronymLexicon::from_slice(json.as_bytes()).unwrap()
+        });
+        assert_eq!(lexicon.len(), 13_165);
+        assert!(total <= ACRONYMS_TOTAL_CEILING, "{total}");
+        assert!(peak <= ACRONYMS_PEAK_CEILING, "{peak}");
+    }
+
+    /// The real app assets, when `OTZ_LEXICON_DIR` points at `otzaria/assets`; report-only.
+    #[test]
+    fn real_asset_lexicon_allocations() {
+        let Some(dir) = std::env::var_os("OTZ_LEXICON_DIR") else {
+            return;
+        };
+        let dir = Path::new(&dir);
+        let raw = fs::read(dir.join("dictionary.json")).unwrap();
+        let (translation, ..) = measured("dictionary.json", &raw, || {
+            TranslationLexicon::from_slice(&raw).unwrap()
+        });
+        let raw = fs::read(dir.join("search_acronyms.json")).unwrap();
+        let (acronyms, ..) = measured("search_acronyms.json", &raw, || {
+            AcronymLexicon::from_slice(&raw).unwrap()
+        });
+        println!(
+            "headwords {}, acronyms {}",
+            translation.len(),
+            acronyms.len()
+        );
+    }
 }
