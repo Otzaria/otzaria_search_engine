@@ -1,0 +1,71 @@
+"""The scenario comparison keeps result changes fatal and restores what it injects."""
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SPEC = importlib.util.spec_from_file_location("perf_scenarios", ROOT / "tool/perf_scenarios.py")
+PERF = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PERF)
+
+
+def summary(scenario, digest="a", cold=10.0):
+    return {"kind": "summary", "scenario": scenario, "digest": digest, "identity_digest": "i",
+            "counts_digest": "c", "total": 5, "truncated": False,
+            "variants": {"cold": {"total_ms": {"p50": cold}}, "warm": {"total_ms": {"p50": 1.0}}}}
+
+
+class CompareTest(unittest.TestCase):
+    def test_same_results_compare_timings_only(self):
+        changes, rows = PERF.compare({"base": [[summary("x")]], "head": [[summary("x", cold=20.0)]]})
+        self.assertEqual(changes, [])
+        self.assertEqual(rows[0]["cold"]["ratios"], [2.0])
+        self.assertIn("| x | cold | 10.0 | 20.0 | 2.00 |", PERF.table(rows, ["base", "head"]))
+
+    def test_a_different_digest_is_a_result_change(self):
+        changes, _ = PERF.compare({"base": [[summary("x")]], "head": [[summary("x", digest="b")]]})
+        self.assertEqual([c["scenario"] for c in changes], ["x"])
+
+    def test_report_fails_on_result_changes_unless_allowed(self):
+        runs = {"base": [[summary("x")]], "head": [[summary("x", digest="b")]]}
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(PERF.report(runs, Path(directory), False), 1)
+            self.assertEqual(PERF.report(runs, Path(directory), True), 0)
+            self.assertTrue(json.loads((Path(directory) / "comparison.json").read_text())["result_changes"])
+
+
+class InjectionTest(unittest.TestCase):
+    def test_injected_runner_is_removed_afterwards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            (checkout / "rust/src/api").mkdir(parents=True)
+            (checkout / "rust/tests").mkdir(parents=True)
+            (checkout / "rust/src/api/search_engine.rs").write_text((ROOT / "rust/src/api/search_engine.rs").read_text())
+            with PERF.injected(checkout, ROOT):
+                self.assertTrue((checkout / PERF.RUNNER).exists())
+                self.assertTrue((checkout / PERF.MANIFEST).exists())
+            self.assertFalse((checkout / PERF.RUNNER).exists())
+            self.assertFalse((checkout / PERF.MANIFEST).exists())
+
+    def test_gate_fails_only_classes_over_their_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            samples = Path(directory) / "samples.txt"
+            budgets = Path(directory) / "budgets.json"
+            values = list(range(1, 21))
+            samples.write_text("OTZARIA_SEARCH_SAMPLE " + json.dumps(
+                {"class": "a", "variant": "cold", "samples_ms": values}) + "\n")
+            for limit, code in ((None, 0), (19, 0), (18, 1)):
+                budget = {} if limit is None else {"a": {"cold": {"p95_ms": limit}}}
+                budgets.write_text(json.dumps({"budgets": budget}))
+                completed = subprocess.run(
+                    ["python3", str(ROOT / "tool/perf_scenarios.py"), "gate", "--samples", str(samples),
+                     "--budgets", str(budgets)], capture_output=True, text=True)
+                self.assertEqual(completed.returncode, code, completed.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
