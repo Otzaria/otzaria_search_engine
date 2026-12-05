@@ -20608,7 +20608,12 @@ impl SearchEngine {
         let mut analyzer = crate::hydration::analyzer(searcher, phrase.analyzer)?;
         // Only notes need owned/reordered tokens. Ordinary lines retain the
         // streaming path, including very long lines with few query candidates.
-        let positioned = note_positions::note_tokens(&mut analyzer, fragment, notes);
+        let positioned = note_positions::note_tokens_where(&mut analyzer, fragment, notes, |t| {
+            phrase
+                .per_word_terms
+                .iter()
+                .any(|set| set.contains(t.text.as_str()))
+        });
         let boundaries = positioned
             .as_ref()
             .map_or(&[][..], |tokens| tokens.boundaries.as_slice());

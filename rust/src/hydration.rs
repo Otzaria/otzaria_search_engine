@@ -159,7 +159,8 @@ impl Tokenizer for Cancellable {
         CancellableStream {
             inner: self.0.token_stream(text),
             flag: SCAN.with(|scan| scan.borrow().clone()),
-            seen: 0,
+            // Look at the first token too: a page is snippeted as many short streams.
+            seen: CHECK_EVERY - 1,
         }
     }
 }
@@ -267,6 +268,8 @@ mod tests {
                 (1_500..=1_500 + CHECK_EVERY as usize).contains(&seen),
                 "{seen}"
             );
+            // A stream started after the cancel yields nothing: pages are many short streams.
+            assert_eq!(count(&mut analyzer, None), 0);
         }
         // The scope ended: a raised flag no longer reaches new scans.
         assert_eq!(count(&mut analyzer, None), total);
