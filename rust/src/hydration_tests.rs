@@ -1,0 +1,332 @@
+//! Hydration of lines up to 100 MiB: the same results in any batching, a match at the very
+//! end still found, and token scans that stop on cancel.
+
+use super::*;
+use crate::lexical_cancellation::LexicalFlag;
+use tempfile::TempDir;
+
+const MIB: usize = 1 << 20;
+const RED: &str = "<font color=red>";
+
+fn filler(bytes: usize) -> String {
+    let word = "מילה ";
+    word.repeat(bytes / word.len())
+}
+
+/// A huge line with every snippet feature at its end, then the line its phrase continues on.
+fn huge_book(bytes: usize) -> String {
+    [
+        "פתיחה מחט".to_string(),
+        format!(
+            "{}מחט <b>מודגש</b> וְהָאָרֶץ גוף<sup class=\"footnote-marker\">1</sup><i class=\"footnote\">הערה נעלמה</i> שמע",
+            filler(bytes)
+        ),
+        "ישראל עוד".to_string(),
+    ]
+    .join("\n")
+}
+
+fn huge_engine(bytes: usize) -> (SearchEngine, TempDir) {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    engine
+        .add_text_book_placed(
+            "ספר ארוך".into(),
+            "/huge".into(),
+            "/huge.txt".into(),
+            0,
+            0,
+            huge_book(bytes),
+            None,
+            TextStorage::InIndex,
+            None,
+        )
+        .unwrap();
+    engine
+        .add_pdf_book_placed(
+            "סרוק".into(),
+            "/huge".into(),
+            "/huge.pdf".into(),
+            1,
+            0,
+            vec![
+                PdfPageInput {
+                    reference: "עמוד 1".into(),
+                    text: format!("{}\nמחט בעמוד", filler(bytes)),
+                    page_index: 0,
+                },
+                PdfPageInput {
+                    reference: "עמוד 2".into(),
+                    text: "מחט קצר".into(),
+                    page_index: 1,
+                },
+            ],
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    (engine, dir)
+}
+
+fn exact(engine: &SearchEngine, query: &str, nikud: bool, bold: Option<bool>) -> Vec<SearchResult> {
+    engine
+        .search_exact(
+            query.into(),
+            vec![],
+            100,
+            0,
+            ResultsOrder::Catalogue,
+            nikud,
+            false,
+            None,
+            None,
+            bold,
+            None,
+        )
+        .unwrap()
+}
+
+fn snap(r: &SearchResult) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}|{:?}|{}",
+        r.title,
+        r.reference,
+        r.text,
+        r.id,
+        r.segment,
+        r.is_pdf,
+        r.file_path,
+        r.text_status,
+        r.continues_to_next_line
+    )
+}
+
+/// The results of `search`, checked to be the same when every hit is its own batch.
+fn in_any_batching(search: impl Fn() -> Vec<SearchResult>) -> Vec<SearchResult> {
+    let whole = search();
+    let split = crate::hydration::with_batch_bytes(0, &search);
+    assert_eq!(
+        whole.iter().map(snap).collect::<Vec<_>>(),
+        split.iter().map(snap).collect::<Vec<_>>()
+    );
+    whole
+}
+
+/// The hit on the huge line (or page): painted at the match and no longer than a snippet.
+fn huge_hit<'a>(results: &'a [SearchResult], path: &str, segment: u64, word: &str) -> &'a str {
+    let hit = results
+        .iter()
+        .find(|r| r.file_path == path && r.segment == segment)
+        .unwrap_or_else(|| panic!("no hit on {path}:{segment} for {word}"));
+    assert_eq!(hit.text_status, TextStatus::Ok);
+    assert!(
+        hit.text.contains(&format!("{RED}{word}")),
+        "{word} unpainted: {}",
+        hit.text
+    );
+    assert!(
+        hit.text.len() < 8 * 1024,
+        "{word}: {} bytes",
+        hit.text.len()
+    );
+    &hit.text
+}
+
+fn assert_huge_line_snippets(bytes: usize) {
+    let (engine, _dir) = huge_engine(bytes);
+    let found = in_any_batching(|| exact(&engine, "מחט", false, None));
+    assert_eq!(found.len(), 4);
+    huge_hit(&found, "/huge.txt", 1, "מחט");
+    huge_hit(&found, "/huge.pdf", 0, "מחט");
+
+    let bold = in_any_batching(|| exact(&engine, "מודגש", false, Some(true)));
+    huge_hit(&bold, "/huge.txt", 1, "מודגש");
+
+    let vocalized = in_any_batching(|| exact(&engine, "וְהָאָרֶץ", true, None));
+    huge_hit(&vocalized, "/huge.txt", 1, "וְהָאָרֶץ");
+    crate::vocalized_snippet::set_enabled(true);
+    let shown_vocalized = in_any_batching(|| exact(&engine, "והארץ", false, None));
+    crate::vocalized_snippet::set_enabled(false);
+    huge_hit(&shown_vocalized, "/huge.txt", 1, "וְהָאָרֶץ");
+
+    let note = in_any_batching(|| exact(&engine, "נעלמה", false, None));
+    let html = huge_hit(&note, "/huge.txt", 1, "נעלמה");
+    assert!(html.contains("<otzaria-note>"), "{html}");
+
+    let crossing = in_any_batching(|| exact(&engine, "שמע ישראל", false, None));
+    assert_eq!(crossing.len(), 1);
+    assert!(crossing[0].continues_to_next_line);
+    assert!(crossing[0].text.contains("<br>"));
+    assert!(crossing[0].text.len() < 8 * 1024);
+}
+
+#[test]
+fn a_one_mib_line_shows_its_last_words_in_any_batching() {
+    assert_huge_line_snippets(MIB);
+}
+
+#[test]
+#[ignore = "indexing a 10 MiB line takes minutes in a debug build; run explicitly"]
+fn a_ten_mib_line_shows_its_last_words_in_any_batching() {
+    assert_huge_line_snippets(10 * MIB);
+}
+
+#[test]
+#[ignore = "indexes 200 MiB; run explicitly"]
+fn a_hundred_mib_line_shows_its_last_words_in_any_batching() {
+    assert_huge_line_snippets(100 * MIB);
+}
+
+#[test]
+fn batches_split_by_estimated_bytes_without_loading_text() {
+    let (engine, _dir) = huge_engine(MIB);
+    let searcher = engine.index_reader.searcher();
+    let text = engine.schema.get_field("text").unwrap();
+    let addresses: Vec<DocAddress> = searcher
+        .search(&AllQuery, &TopDocs::with_limit(10).order_by_score())
+        .unwrap()
+        .into_iter()
+        .map(|(_, address)| address)
+        .collect();
+    let estimates = crate::hydration::estimated_bytes(&searcher, text, &addresses, 1);
+    let mut sorted = estimates.clone();
+    sorted.sort_unstable();
+    // Three short lines and pages, two of about a MiB.
+    assert!(sorted[..3].iter().all(|&bytes| bytes < 1024), "{sorted:?}");
+    for &bytes in &sorted[3..] {
+        assert!((MIB * 3 / 4..MIB * 2).contains(&bytes), "{sorted:?}");
+    }
+    assert_eq!(crate::hydration::batches(&estimates, 16 * MIB).len(), 1);
+    assert!(crate::hydration::batches(&estimates, MIB).len() >= 2);
+}
+
+fn needle_phrase() -> PhraseHighlight {
+    PhraseHighlight {
+        per_word_terms: vec![HashSet::from(["מחט".into()]), HashSet::from(["סוף".into()])],
+        proximity: Proximity::Ordered(vec![0]),
+        analyzer: DISPLAY_ANALYZER,
+        cross_line: false,
+        alternatives: Vec::new(),
+        allow_term_fallback: true,
+    }
+}
+
+#[test]
+fn huge_line_scans_stop_once_the_search_is_cancelled() {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    engine
+        .add_text_book_placed(
+            "ספר".into(),
+            "/t".into(),
+            "/t.txt".into(),
+            0,
+            0,
+            "מחט סוף".into(),
+            None,
+            TextStorage::InIndex,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    let searcher = engine.index_reader.searcher();
+    let field = engine.schema.get_field("text").unwrap();
+    let phrase = needle_phrase();
+    let query = engine
+        .terms_query_from_word_sets(&phrase.per_word_terms, field)
+        .unwrap()
+        .unwrap();
+    let hl = HighlightConfig::default();
+    let generator =
+        SearchEngine::make_snippet_generator(&searcher, query.as_ref(), field, &hl).unwrap();
+    let line = format!("{}מחט סוף", filler(MIB));
+    let scan = || {
+        let snippet = generator.snippet(&line);
+        let phrase_found = SearchEngine::phrase_occurrences(&searcher, &line, &phrase, &[]);
+        let bold = SearchEngine::bold_snippet_html(
+            &searcher,
+            &generator,
+            &line,
+            &hl,
+            None,
+            std::slice::from_ref(&(0..line.len())),
+            &[],
+        );
+        (
+            !snippet.highlighted().is_empty(),
+            phrase_found.is_some(),
+            bold.is_some(),
+        )
+    };
+    // Bold painting needs bold terms; the plain generator has none, so it finds nothing.
+    assert_eq!(scan(), (true, true, false));
+    let raised = Arc::new(AtomicBool::new(true));
+    let (cut_short, cancelled_bytes) = crate::allocation_counter::allocated(|| {
+        let _scope = crate::hydration::scan_scope(&LexicalFlag::shared(&raised));
+        scan()
+    });
+    assert_eq!(cut_short, (false, false, false));
+    let (_, full_bytes) = crate::allocation_counter::allocated(scan);
+    assert!(
+        cancelled_bytes * 4 < full_bytes,
+        "{cancelled_bytes} vs {full_bytes}"
+    );
+    // A scope that was never raised changes nothing.
+    let lowered = Arc::new(AtomicBool::new(false));
+    let _scope = crate::hydration::scan_scope(&LexicalFlag::shared(&lowered));
+    assert_eq!(scan(), (true, true, false));
+}
+
+/// Wall time, heap peak and cancel latency of one page holding a huge line, for the PR.
+#[test]
+#[ignore = "measurement; run alone with --nocapture"]
+fn measure_huge_line_hydration() {
+    for bytes in [MIB, 10 * MIB, 100 * MIB] {
+        let (engine, _dir) = huge_engine(bytes);
+        let start = Instant::now();
+        let (found, peak) =
+            crate::allocation_counter::peak(|| exact(&engine, "מחט", false, None).len());
+        let elapsed = start.elapsed();
+        let (_, phrase_peak) =
+            crate::allocation_counter::peak(|| exact(&engine, "שמע ישראל", false, None).len());
+        let cancellations = LexicalCancellations::default();
+        let (outcome, cancelled_at) = std::thread::scope(|scope| {
+            let timer = scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                cancellations.cancel(1);
+                Instant::now()
+            });
+            let outcome = cancellations.begin(Some(1)).scope(|| {
+                let searcher = engine.index_reader.searcher();
+                let field = engine.schema.get_field("text").unwrap();
+                let query = engine
+                    .terms_query_from_word_sets(&[HashSet::from(["מחט".into()])], field)?
+                    .unwrap();
+                let addresses: Vec<DocAddress> = searcher
+                    .search(&AllQuery, &TopDocs::with_limit(10).order_by_score())?
+                    .into_iter()
+                    .map(|(_, address)| address)
+                    .collect();
+                SearchEngine::build_results(
+                    &engine.schema,
+                    &searcher,
+                    query.as_ref(),
+                    field,
+                    addresses,
+                    &HighlightConfig::default(),
+                    None,
+                )
+            });
+            (outcome, timer.join().unwrap())
+        });
+        println!(
+            "line {} MiB: {found} hits in {elapsed:?}, heap peak {} MiB, cross-line peak {} MiB, \
+             cancelled: {}, stop {:?} after the cancel",
+            bytes / MIB,
+            peak / MIB,
+            phrase_peak / MIB,
+            outcome.is_err(),
+            cancelled_at.elapsed()
+        );
+    }
+}

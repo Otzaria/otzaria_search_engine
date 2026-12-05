@@ -5,6 +5,9 @@ use crate::frb_generated::StreamSink;
 #[path = "../bold_search_tests.rs"]
 mod bold_search_tests;
 #[cfg(test)]
+#[path = "../hydration_tests.rs"]
+mod hydration_tests;
+#[cfg(test)]
 #[path = "../note_snippet_tests.rs"]
 mod note_snippet_tests;
 use anyhow::{Context, Result};
@@ -20472,10 +20475,7 @@ impl SearchEngine {
         } else {
             DISPLAY_ANALYZER
         };
-        let tokenizer = searcher
-            .index()
-            .tokenizers()
-            .get(analyzer)
+        let tokenizer = crate::hydration::analyzer(searcher, analyzer)
             .with_context(|| format!("{analyzer} is not registered"))?;
         let bold_terms = if bold_text::is_bold_field(searcher.schema(), text_field) {
             terms_text.keys().cloned().collect()
@@ -20605,7 +20605,7 @@ impl SearchEngine {
         if word_count == 0 {
             return None;
         }
-        let mut analyzer = searcher.index().tokenizers().get(phrase.analyzer)?;
+        let mut analyzer = crate::hydration::analyzer(searcher, phrase.analyzer)?;
         // Only notes need owned/reordered tokens. Ordinary lines retain the
         // streaming path, including very long lines with few query candidates.
         let positioned = note_positions::note_tokens(&mut analyzer, fragment, notes);
@@ -20784,7 +20784,7 @@ impl SearchEngine {
         text: &str,
         phrase: &PhraseHighlight,
     ) -> Option<Vec<(usize, usize)>> {
-        let mut analyzer = searcher.index().tokenizers().get(phrase.analyzer)?;
+        let mut analyzer = crate::hydration::analyzer(searcher, phrase.analyzer)?;
         let mut ranges = Vec::new();
         let mut stream = analyzer.token_stream(text);
         while let Some(token) = stream.next() {
@@ -21083,9 +21083,59 @@ impl SearchEngine {
     ) -> Result<Vec<SearchResult>> {
         let cancellation = crate::lexical_cancellation::LexicalFlag::current();
         cancellation.check()?;
+        // המסלול המנוקד מציג את העותק המנוקד; לשורה בלי עותק כזה — הטקסט הרגיל.
+        let rendering = if bold_text::is_vocalized_field(schema, text_field) {
+            HitRendering::Vocalized
+        } else if crate::vocalized_snippet::enabled() {
+            HitRendering::PlainAndVocalized
+        } else {
+            HitRendering::Plain
+        };
+        // One line can hold a whole book: load and render in batches of bounded text, in order.
+        let estimates = crate::hydration::estimated_bytes(
+            searcher,
+            schema.get_field("text")?,
+            &addresses,
+            if rendering == HitRendering::Plain {
+                1
+            } else {
+                2
+            },
+        );
+        let mut loader = DocumentLoader::new(searcher);
+        let mut results = Vec::with_capacity(addresses.len());
+        for batch in crate::hydration::batches(&estimates, crate::hydration::batch_bytes()) {
+            results.extend(Self::build_results_batch(
+                schema,
+                searcher,
+                snippet_generator,
+                text_field,
+                &addresses[batch],
+                hl,
+                phrase,
+                rendering,
+                &mut loader,
+                &cancellation,
+            )?);
+        }
+        Ok(results)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_results_batch(
+        schema: &Schema,
+        searcher: &Searcher,
+        snippet_generator: &SnippetGenerator,
+        text_field: Field,
+        addresses: &[DocAddress],
+        hl: &HighlightConfig,
+        phrase: Option<&PhraseHighlight>,
+        rendering: HitRendering,
+        loader: &mut DocumentLoader,
+        cancellation: &crate::lexical_cancellation::LexicalFlag,
+    ) -> Result<Vec<SearchResult>> {
         let title_field = schema.get_field("title")?;
         let reference_field = schema.get_field("reference")?;
-        // המסלול המנוקד מציג את העותק המנוקד; לשורה בלי עותק כזה — הטקסט הרגיל.
         let vocalized_field = bold_text::is_vocalized_field(schema, text_field);
         let bold_only = bold_text::is_bold_field(schema, text_field);
         let id_field = schema.get_field("id")?;
@@ -21093,12 +21143,18 @@ impl SearchEngine {
         let is_pdf_field = schema.get_field("isPdf")?;
         let file_path_field = schema.get_field("filePath")?;
 
+        let stored_fields = StoredTextFields::of(schema)?;
         let mut documents = Vec::with_capacity(addresses.len());
-        let mut loader = DocumentLoader::new(searcher);
-        for doc_address in addresses {
+        let mut stored = Vec::with_capacity(addresses.len());
+        for &doc_address in addresses {
             cancellation.check()?;
             match loader.load(doc_address) {
-                Ok(d) => documents.push((doc_address, d)),
+                Ok(d) => {
+                    // The stored line moves into its hit text instead of staying copied twice.
+                    let (d, text) = stored_fields.take(d);
+                    documents.push((doc_address, d));
+                    stored.push(text);
+                }
                 Err(e) => {
                     // A hit the collectors counted but the doc store cannot
                     // materialize (e.g. a corrupt store block). Skipping it
@@ -21113,21 +21169,21 @@ impl SearchEngine {
                 }
             }
         }
-        let rendering = if vocalized_field {
-            HitRendering::Vocalized
-        } else if crate::vocalized_snippet::enabled() {
-            HitRendering::PlainAndVocalized
-        } else {
-            HitRendering::Plain
-        };
-        let texts = Self::resolve_hit_texts(schema, searcher, &documents, rendering)?;
+        let texts = Self::resolve_hit_texts_into(schema, searcher, &documents, rendering, stored)?;
         cancellation.check()?;
         let next_lines = match phrase {
-            Some(pf) if pf.cross_line && !vocalized_field => {
-                Self::cross_line_next_lines(schema, searcher, &documents, &texts, pf, bold_only)?
-            }
+            Some(pf) if pf.cross_line && !vocalized_field => Self::cross_line_next_lines(
+                schema,
+                searcher,
+                &documents,
+                &texts,
+                pf,
+                bold_only,
+                cancellation,
+            )?,
             _ => Vec::new(),
         };
+        cancellation.check()?;
 
         // A snippet costs as much as its line is long, and one line can hold a whole book.
         // This byte-budget heuristic coarsens only small pages while process-local
@@ -21161,6 +21217,8 @@ impl SearchEngine {
             .map(
                 |(slot, ((_, retrieved_doc), hit_text))| -> Result<SearchResult> {
                     cancellation.check()?;
+                    // Long-line scans stop on cancel; the check below then drops the result.
+                    let _scan = crate::hydration::scan_scope(cancellation);
                     let title = retrieved_doc
                         .get_first(title_field)
                         .and_then(|v| v.as_str())
@@ -21334,6 +21392,7 @@ impl SearchEngine {
     /// The next line's text for each hit whose phrase may continue onto it: a hit
     /// without an in-line occurrence, on a line whose phrases may continue onto the
     /// next one, when that line reads back as indexed. `None` for every other hit.
+    #[allow(clippy::too_many_arguments)]
     fn cross_line_next_lines(
         schema: &Schema,
         searcher: &Searcher,
@@ -21341,6 +21400,7 @@ impl SearchEngine {
         texts: &[HitText],
         phrase: &PhraseHighlight,
         bold_only: bool,
+        cancellation: &crate::lexical_cancellation::LexicalFlag,
     ) -> Result<Vec<Option<NextLine>>> {
         let id_field = schema.get_field("id")?;
         let file_path_field = schema.get_field("filePath")?;
@@ -21348,10 +21408,35 @@ impl SearchEngine {
         let mut next_documents = Vec::new();
         let mut loader = DocumentLoader::new(searcher);
         let mut slots = Vec::new();
+        let mut columns = HashMap::new();
         for (slot, ((address, document), text)) in documents.iter().zip(texts).enumerate() {
+            if text.status != TextStatus::Ok {
+                continue;
+            }
+            let reader = searcher.segment_reader(address.segment_ord);
+            let (last, paths, ids) = match columns.entry(address.segment_ord) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    let fast = reader.fast_fields();
+                    e.insert((
+                        fast.u64(cross_line::LINE_LAST_FIELD)?,
+                        fast.str("filePath")?,
+                        fast.u64("id")?,
+                    ))
+                }
+            };
+            // The column first: the in-line scan below reads the whole line.
+            let ends_open = last.first(address.doc_id).is_some_and(|v| v > 0);
+            let Some(id) = document.get_first(id_field).and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            if !ends_open {
+                continue;
+            }
             let bold = bold_only.then(|| bold_text::BoldSpans::from_document(schema, document));
-            if text.status != TextStatus::Ok
-                || phrase.variants().any(|variant| {
+            let in_line = {
+                let _scan = crate::hydration::scan_scope(cancellation);
+                phrase.variants().any(|variant| {
                     Self::phrase_occurrences_in_scope(
                         searcher,
                         &text.plain,
@@ -21362,19 +21447,9 @@ impl SearchEngine {
                     )
                     .is_some()
                 })
-            {
-                continue;
-            }
-            let ends_open = searcher
-                .segment_reader(address.segment_ord)
-                .fast_fields()
-                .u64(cross_line::LINE_LAST_FIELD)?
-                .first(address.doc_id)
-                .is_some_and(|v| v > 0);
-            let Some(id) = document.get_first(id_field).and_then(|v| v.as_u64()) else {
-                continue;
             };
-            if !ends_open {
+            cancellation.check()?;
+            if in_line {
                 continue;
             }
             // By the book too: two books' lines can share an id (see `address_in_book`).
@@ -21382,17 +21457,10 @@ impl SearchEngine {
                 .get_first(file_path_field)
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let reader = searcher.segment_reader(address.segment_ord);
-            let paths = reader.fast_fields().str("filePath")?;
             let book_of = |doc| paths.as_ref().and_then(|p| p.term_ords(doc).next());
-            let beside = crate::id_lookup::neighbour(
-                reader,
-                &reader.fast_fields().u64("id")?,
-                address.doc_id,
-                id + 1,
-            )
-            .filter(|&doc| book_of(doc) == book_of(address.doc_id))
-            .map(|doc| DocAddress::new(address.segment_ord, doc));
+            let beside = crate::id_lookup::neighbour(reader, ids, address.doc_id, id + 1)
+                .filter(|&doc| book_of(doc) == book_of(address.doc_id))
+                .map(|doc| DocAddress::new(address.segment_ord, doc));
             let next = match beside {
                 Some(next) => next,
                 None => {
@@ -21560,7 +21628,7 @@ impl SearchEngine {
                 return None;
             }
         }
-        let mut analyzer = searcher.index().tokenizers().get(generator.analyzer)?;
+        let mut analyzer = crate::hydration::analyzer(searcher, generator.analyzer)?;
         let mut stream = analyzer.token_stream(text);
         let mut ranges = Vec::new();
         while let Some(token) = stream.next() {
@@ -21589,6 +21657,17 @@ impl SearchEngine {
         documents: &[(DocAddress, TantivyDocument)],
         rendering: HitRendering,
     ) -> Result<Vec<HitText>> {
+        Self::resolve_hit_texts_into(schema, searcher, documents, rendering, Vec::new())
+    }
+
+    /// [`Self::resolve_hit_texts`], with `known[slot]` already taken from the document.
+    fn resolve_hit_texts_into(
+        schema: &Schema,
+        searcher: &Searcher,
+        documents: &[(DocAddress, TantivyDocument)],
+        rendering: HitRendering,
+        mut known: Vec<Option<HitText>>,
+    ) -> Result<Vec<HitText>> {
         let text_stored_f = schema.get_field(TEXT_STORED_FIELD)?;
         let vocalized_stored_f = schema.get_field(TEXT_VOCALIZED_STORED_FIELD)?;
         let note_field = schema.get_field(note_spans::FIELD).ok();
@@ -21606,6 +21685,10 @@ impl SearchEngine {
         let mut pending: Vec<Pending> = Vec::new();
         let mut check_columns = HashMap::new();
         for (slot, (address, document)) in documents.iter().enumerate() {
+            if let Some(hit) = known.get_mut(slot).and_then(Option::take) {
+                out.push(hit);
+                continue;
+            }
             if let Some(stored) = document.get_first(text_stored_f).and_then(|v| v.as_str()) {
                 out.push(HitText {
                     plain: stored.to_string(),
@@ -21705,6 +21788,56 @@ enum HitRendering {
     Vocalized,
     /// Both: the snippet is built on the plain one and shown on the vocalized one.
     PlainAndVocalized,
+}
+
+/// The stored-text fields of a [`TextStorage::InIndex`] document.
+struct StoredTextFields {
+    text: Field,
+    vocalized: Field,
+    notes: Option<Field>,
+}
+
+impl StoredTextFields {
+    fn of(schema: &Schema) -> Result<Self> {
+        Ok(Self {
+            text: schema.get_field(TEXT_STORED_FIELD)?,
+            vocalized: schema.get_field(TEXT_VOCALIZED_STORED_FIELD)?,
+            notes: schema.get_field(note_spans::FIELD).ok(),
+        })
+    }
+
+    /// `document` without its stored texts, and the hit text
+    /// [`SearchEngine::resolve_hit_texts`] reads from them; `None` for a library line.
+    fn take(&self, document: TantivyDocument) -> (TantivyDocument, Option<HitText>) {
+        if document.get_first(self.text).is_none() {
+            return (document, None);
+        }
+        let vocalized = document
+            .get_first(self.vocalized)
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let notes = NoteSpans::decode(
+            self.notes
+                .and_then(|field| document.get_first(field))
+                .and_then(|value| value.as_str()),
+        );
+        let drop: Vec<Field> = [self.text, self.vocalized]
+            .into_iter()
+            .chain(self.notes)
+            .collect();
+        match crate::hydration::split_stored_text(document, self.text, &drop) {
+            (document, Some(plain)) => (
+                document,
+                Some(HitText {
+                    plain,
+                    vocalized,
+                    notes,
+                    status: TextStatus::Ok,
+                }),
+            ),
+            (document, None) => (document, None),
+        }
+    }
 }
 
 /// One hit's display text before snippeting — see [`SearchEngine::resolve_hit_texts`].

@@ -3328,3 +3328,23 @@ fn real_library_perf() {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+#[test]
+fn tiny_hydration_batches_answer_every_probe_identically() {
+    let _guard = guard();
+    let f = fixture();
+    let mut compared = 0usize;
+    for vocalized in [false, true] {
+        crate::vocalized_snippet::set_enabled(vocalized);
+        for engine in [&f.stored, &f.external] {
+            for (name, probe) in probes() {
+                let whole = snaps(&probe(engine));
+                let split = snaps(&crate::hydration::with_batch_bytes(0, || probe(engine)));
+                assert_eq!(whole, split, "{name} vocalized={vocalized}");
+                compared += whole.len();
+            }
+        }
+    }
+    crate::vocalized_snippet::set_enabled(false);
+    assert!(compared > 8000, "only {compared} results compared");
+}

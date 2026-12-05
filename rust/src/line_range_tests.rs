@@ -785,7 +785,7 @@ fn scoped_hits(
                     facets.clone(),
                     1000,
                     0,
-                    order.clone(),
+                    order,
                     false,
                     false,
                     None,
@@ -813,7 +813,7 @@ fn scoped_hits(
                     HashMap::new(),
                     HashMap::new(),
                     HashMap::new(),
-                    order.clone(),
+                    order,
                     false,
                     false,
                     scope,
@@ -837,7 +837,7 @@ fn scoped_hits(
                 1000,
                 0,
                 1,
-                order.clone(),
+                order,
                 false,
                 false,
                 None,
@@ -907,9 +907,9 @@ fn whole_book_range_scopes_one_book_under_a_parent_facet_across_segments() {
     ]);
     let whole = [range("id:1", 0, None)];
     for order in [ResultsOrder::Catalogue, ResultsOrder::Relevance] {
-        let unscoped = scoped_hits(&engine, &["/א/ספר"], &[], order.clone());
-        let with_facet = scoped_hits(&engine, &["/א/ספר"], &whole, order.clone());
-        let range_only = scoped_hits(&engine, &[], &whole, order.clone());
+        let unscoped = scoped_hits(&engine, &["/א/ספר"], &[], order);
+        let with_facet = scoped_hits(&engine, &["/א/ספר"], &whole, order);
+        let range_only = scoped_hits(&engine, &[], &whole, order);
         for (((mode, unscoped), (_, with_facet)), (_, range_only)) in
             unscoped.into_iter().zip(with_facet).zip(range_only)
         {
@@ -955,8 +955,8 @@ fn range_without_facets_matches_range_with_facets_at_line_and_cross_line_borders
         vec![range("id:1", 11, None), range("id:2", 0, Some(1))],
     ] {
         for order in [ResultsOrder::Catalogue, ResultsOrder::Relevance] {
-            let with_facet = scoped_hits(&engine, &["/א"], &ranges, order.clone());
-            let range_only = scoped_hits(&engine, &[], &ranges, order.clone());
+            let with_facet = scoped_hits(&engine, &["/א"], &ranges, order);
+            let range_only = scoped_hits(&engine, &[], &ranges, order);
             assert_eq!(with_facet, range_only, "{ranges:?} {order:?}");
         }
     }
