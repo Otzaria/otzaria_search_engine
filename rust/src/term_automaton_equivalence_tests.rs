@@ -765,6 +765,15 @@ mod collection {
     fn pool(threads: usize) -> rayon::ThreadPool {
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
+            .build()
+            .unwrap()
+    }
+
+    /// Enrolled in the peak counter; only `peak` may use it, or tests running
+    /// alongside would count toward its measurement.
+    fn measured_pool(threads: usize) -> rayon::ThreadPool {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
             .start_handler(|_| crate::allocation_counter::enroll_thread_for_peak())
             .build()
             .unwrap()
@@ -862,6 +871,115 @@ mod collection {
             }
         }
         checked
+    }
+
+    /// Accepts what `inner` does and raises `flag` on its first match.
+    struct Cancels {
+        inner: tantivy_fst::Regex,
+        flag: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl tantivy_fst::Automaton for Cancels {
+        type State = Option<usize>;
+        fn start(&self) -> Self::State {
+            self.inner.start()
+        }
+        fn is_match(&self, state: &Self::State) -> bool {
+            let matched = self.inner.is_match(state);
+            if matched {
+                self.flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            matched
+        }
+        fn can_match(&self, state: &Self::State) -> bool {
+            self.inner.can_match(state)
+        }
+        fn accept(&self, state: &Self::State, byte: u8) -> Self::State {
+            self.inner.accept(state, byte)
+        }
+    }
+
+    fn distinct_segments(count: usize, per: usize) -> Vec<Arc<InvertedIndexReader>> {
+        let batches: Vec<Vec<String>> = (0..count)
+            .map(|s| (0..per).map(|i| format!("t{s}_{i}")).collect())
+            .collect();
+        index_segments(&batches)
+    }
+
+    /// A cancellation raised inside one lane's scan fails the whole collection.
+    #[test]
+    fn cancellation_inside_a_scan_propagates_in_both_modes() {
+        let segments = distinct_segments(32, 10);
+        let all = build_uncached(&[".*".to_string()]).unwrap();
+        let pool = pool(4);
+        for mode in [ScanMode::Parallel, ScanMode::Inline] {
+            let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let extra = [Cancels {
+                inner: tantivy_fst::Regex::new("t17_.*").unwrap(),
+                flag: Arc::clone(&flag),
+            }];
+            let result = pool.install(|| {
+                collect_ranked_in_scope(
+                    &segments,
+                    &all,
+                    &extra,
+                    1_000,
+                    mode,
+                    None,
+                    &LexicalFlag::shared(&flag),
+                )
+            });
+            let err = result.expect_err("cancelled collection must fail");
+            assert!(err.to_string().contains("cancel"), "{mode:?}: {err}");
+        }
+    }
+
+    /// A flag raised before the call fails it without scanning.
+    #[test]
+    fn cancellation_before_the_call_propagates_in_both_modes() {
+        let segments = distinct_segments(4, 10);
+        let all = build_uncached(&[".*".to_string()]).unwrap();
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        for mode in [ScanMode::Parallel, ScanMode::Inline] {
+            let mut stats = CollectStats::default();
+            let result = collect_ranked_in_scope_with_stats::<tantivy_fst::Regex>(
+                &segments,
+                &all,
+                &[],
+                1_000,
+                mode,
+                None,
+                &LexicalFlag::shared(&flag),
+                &mut stats,
+            );
+            assert!(result.is_err(), "{mode:?}");
+            assert_eq!(stats.scans, 0, "{mode:?}");
+        }
+    }
+
+    /// Huge caps drop to two lanes: the result must not depend on it.
+    #[test]
+    fn lane_count_does_not_change_the_result() {
+        let vocabulary = vocabulary(160, 3);
+        let batches = overlapping_segments(16, &vocabulary, 40, 5);
+        let segments = index_segments(&batches);
+        let pool = pool(8);
+        for (name, automata) in queries() {
+            let expected =
+                reference::<tantivy_fst::Regex>(&segments, &automata, &[], usize::MAX, None);
+            let (actual, stats) = pool.install(|| {
+                run::<tantivy_fst::Regex>(
+                    &segments,
+                    &automata,
+                    &[],
+                    usize::MAX,
+                    ScanMode::Parallel,
+                    None,
+                )
+            });
+            assert_eq!(stats.lanes, 2, "{name}");
+            assert_eq!(actual, expected, "{name}");
+        }
     }
 
     #[test]
@@ -1020,7 +1138,7 @@ mod collection {
     where
         T: Send,
     {
-        let pool = pool(threads);
+        let pool = measured_pool(threads);
         let (_, peak) = crate::allocation_counter::peak_live_bytes(|| pool.install(|| drop(run())));
         peak
     }

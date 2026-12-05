@@ -616,7 +616,9 @@ where
                         fan_in.stop.store(true, Ordering::Relaxed);
                     }
                 }
-                // Capped, or stopped by another lane: the retry decides.
+                // Capped, or stopped by another lane: the retry decides. An IO
+                // error in a skipped pair goes unreported if the retry fills the
+                // cap before reaching it; intended (cancellation still propagates).
                 Ok(None) => fan_in.stop.store(true, Ordering::Relaxed),
                 Err(e) => {
                     fan_in.stop.store(true, Ordering::Relaxed);
