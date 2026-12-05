@@ -223,8 +223,11 @@ fn a_page_within_the_budget_is_one_batch_by_an_upper_bound() {
                 &searcher, text, &addresses, copies, next_lines, budget,
             )
         };
-        for budget in [0, 1024, MIB, 3 * MIB, 16 * MIB, usize::MAX] {
+        // A dense grid: a bound that drops any hit's next line fits a budget below the sum.
+        let sum = estimates.iter().sum::<usize>();
+        for budget in (0..=8 * MIB).step_by(16 << 10).chain([usize::MAX]) {
             if fits(budget) {
+                assert!(sum <= budget, "{copies} {next_lines}: {sum} > {budget}");
                 assert_eq!(crate::hydration::batches(&estimates, budget).len(), 1);
             }
         }
@@ -243,7 +246,13 @@ fn scan_analyzers_stop_on_cancel_with_the_plain_analyzers_allocations() {
         let mut stream = analyzer.token_stream(&line);
         let mut out = Vec::new();
         while let Some(token) = stream.next() {
-            out.push((token.offset_from, token.offset_to, token.text.clone()));
+            out.push((
+                token.offset_from,
+                token.offset_to,
+                token.position,
+                token.position_length,
+                token.text.clone(),
+            ));
         }
         out
     };
@@ -261,7 +270,7 @@ fn scan_analyzers_stop_on_cancel_with_the_plain_analyzers_allocations() {
         let _scope = crate::hydration::scan_scope(&LexicalFlag::shared(&raised));
         let scan = crate::hydration::analyzer(&searcher, name).unwrap();
         assert_eq!(tokens(scan.clone()), tokens(plain.clone()), "{name}");
-        // A twin registered with the filter, not a wrapper boxing every stream once more.
+        // A copy registered with the filter, not a wrapper boxing every stream once more.
         assert_eq!(calls(&scan), calls(&plain), "{name}");
         raised.store(true, Ordering::Relaxed);
         assert!(tokens(scan).is_empty(), "{name}");
@@ -284,11 +293,64 @@ fn only_long_stored_lines_move_out_of_their_documents() {
     let (kept, taken) = fields.take(document(short));
     assert!(taken.is_none());
     assert_eq!(kept.get_first(stored).and_then(|v| v.as_str()), Some(short));
-    let long = filler(crate::hydration::MOVE_TEXT_FROM + 16);
-    assert!(long.len() >= crate::hydration::MOVE_TEXT_FROM);
+    // The boundary: one byte short is copied, the threshold itself moves.
+    let sized = |bytes: usize| {
+        let mut text = filler(bytes);
+        text.push_str(&"a".repeat(bytes - text.len()));
+        text
+    };
+    let below = sized(crate::hydration::MOVE_TEXT_FROM - 1);
+    let (kept, taken) = fields.take(document(&below));
+    assert!(taken.is_none());
+    assert_eq!(
+        kept.get_first(stored).and_then(|v| v.as_str()),
+        Some(&*below)
+    );
+    let long = sized(crate::hydration::MOVE_TEXT_FROM);
     let (slim, taken) = fields.take(document(&long));
     assert_eq!(taken.unwrap().plain, long);
     assert!(slim.get_first(stored).is_none());
+}
+
+#[test]
+fn a_long_open_line_with_an_in_line_match_does_not_continue() {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    // Long enough to read `lineLast` before its in-line scan; both lines end open.
+    let long = filler(SearchEngine::CROSS_LINE_COLUMN_FIRST_BYTES + 16);
+    for (order, (path, line)) in [
+        ("/in_line.txt", format!("{long}שמע ישראל באמצע שמע")),
+        ("/seam.txt", format!("{long}שמע")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        engine
+            .add_text_book_placed(
+                "ספר".into(),
+                "/long".into(),
+                path.into(),
+                order as u32,
+                0,
+                format!("{line}\nישראל עוד"),
+                None,
+                TextStorage::InIndex,
+                None,
+            )
+            .unwrap();
+    }
+    engine.commit().unwrap();
+    let found = in_any_batching(|| exact(&engine, "שמע ישראל", false, None));
+    let continues = |path: &str| {
+        let hit = found
+            .iter()
+            .find(|r| r.file_path == path && r.segment == 0)
+            .unwrap_or_else(|| panic!("no hit on {path}"));
+        assert!(hit.text.contains(RED), "{path}: {}", hit.text);
+        hit.continues_to_next_line
+    };
+    assert!(continues("/seam.txt"));
+    assert!(!continues("/in_line.txt"));
 }
 
 fn needle_phrase() -> PhraseHighlight {
