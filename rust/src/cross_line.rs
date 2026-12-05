@@ -44,6 +44,7 @@ use crate::gap_phrase::{end_anchored_slack, start_anchored_slack, ChainSweep, Wo
 use crate::hebrew_tokenizer::{
     continues_token, is_word_char, next_token_boundaries, paired_reading_after, starts_token,
 };
+use crate::lexical_cancellation::LexicalFlag;
 use crate::pdf_layout::{self, LayoutMap, LayoutMarkers, LayoutSweep};
 use crate::quote_expansion::QuoteTransparent;
 use crate::term_automaton::{self, TermDfa};
@@ -77,6 +78,8 @@ const LOOKUP_LIMIT: usize = 4_096;
 const SCAN_CHUNK_MIN_DOCS: u32 = if cfg!(test) { 2 } else { 32_768 };
 /// Doc-frequency terms read per segment to score a pattern word.
 const SCORE_TERMS_PER_SEGMENT: usize = 256;
+/// Documents a scan passes between two looks at its request's cancellation.
+const CANCEL_CHECK_DOCS: usize = 4_096;
 
 // ── Line edges (index side) ───────────────────────────────────────────────────
 
@@ -771,6 +774,7 @@ impl CrossLineQuery {
     fn evaluate(
         &self,
         searcher: &Searcher,
+        cancellation: &LexicalFlag,
     ) -> tantivy::Result<HashMap<SegmentId, Arc<Vec<DocId>>>> {
         let segments: Vec<Segment> = searcher
             .segment_readers()
@@ -789,6 +793,7 @@ impl CrossLineQuery {
             if !self.cross_documents {
                 break;
             }
+            cancellation.check_tantivy()?;
             let allowance = self.gaps[split - 1];
             let left = Part {
                 words: &self.words[..split],
@@ -806,12 +811,19 @@ impl CrossLineQuery {
                 &right,
                 allowance,
                 filter.as_deref(),
+                cancellation,
                 &mut scratch,
             )? {
                 hits[segment].push(doc);
             }
         }
-        self.match_pdf_layouts(&segments, filter.as_deref(), &mut hits, &mut scratch)?;
+        self.match_pdf_layouts(
+            &segments,
+            filter.as_deref(),
+            &mut hits,
+            cancellation,
+            &mut scratch,
+        )?;
         Ok(segments
             .iter()
             .zip(hits)
@@ -833,10 +845,10 @@ impl CrossLineQuery {
         segments: &[Segment],
         filter: Option<&dyn Weight>,
         hits: &mut [Vec<DocId>],
+        cancellation: &LexicalFlag,
         scratch: &mut Scratch,
     ) -> tantivy::Result<()> {
         let term = Term::from_field_text(self.edge, pdf_layout::MARKER_PAGE);
-        let cancellation = crate::lexical_cancellation::LexicalFlag::current();
         for segment in segments {
             let Some(marked) = segment.edge.get_term_info(&term)? else {
                 continue;
@@ -923,16 +935,32 @@ impl CrossLineQuery {
         right: &Part,
         allowance: u32,
         filter: Option<&dyn Weight>,
+        cancellation: &LexicalFlag,
         scratch: &mut Scratch,
     ) -> tantivy::Result<Vec<(usize, DocId)>> {
         let mut out = Vec::new();
         if allowance == 0 && filter.is_none() {
-            let starts = self.scan(segments, right, 0, Candidates::Edge, Restriction::default())?;
+            let unrestricted = Restriction::default();
+            let starts = self.scan(
+                segments,
+                right,
+                0,
+                Candidates::Edge,
+                unrestricted,
+                cancellation,
+            )?;
             if starts.is_empty() {
                 return Ok(out);
             }
             let starts: HashMap<u64, u32> = starts.iter().map(|m| (m.id, m.slack)).collect();
-            for m in self.scan(segments, left, 0, Candidates::Edge, Restriction::default())? {
+            for m in self.scan(
+                segments,
+                left,
+                0,
+                Candidates::Edge,
+                unrestricted,
+                cancellation,
+            )? {
                 if starts.contains_key(&(m.id + 1)) {
                     out.push((m.segment, m.doc));
                 }
@@ -974,6 +1002,7 @@ impl CrossLineQuery {
                 filter: if neighbour == 1 { filter } else { None },
                 neighbour_ids: None,
             },
+            cancellation,
         )?;
         if first_matches.is_empty() {
             return Ok(out);
@@ -1013,6 +1042,7 @@ impl CrossLineQuery {
                         filter: if neighbour == -1 { filter } else { None },
                         neighbour_ids: None,
                     },
+                    cancellation,
                     scratch,
                 )?);
             }
@@ -1031,6 +1061,7 @@ impl CrossLineQuery {
                     filter: if neighbour == -1 { filter } else { None },
                     neighbour_ids: Some(&neighbour_ids),
                 },
+                cancellation,
             )?
         };
         let (ends, starts) = if neighbour == 1 {
@@ -1046,7 +1077,7 @@ impl CrossLineQuery {
         for m in ends {
             if starts
                 .get(&(m.id + 1))
-                .is_some_and(|&slack| slack + m.slack <= allowance)
+                .is_some_and(|&slack| u64::from(slack) + u64::from(m.slack) <= u64::from(allowance))
             {
                 out.push((m.segment, m.doc));
             }
@@ -1064,6 +1095,7 @@ impl CrossLineQuery {
         allowance: u32,
         candidates: Candidates,
         restriction: Restriction<'_>,
+        cancellation: &LexicalFlag,
     ) -> tantivy::Result<Vec<PartMatch>> {
         use rayon::prelude::*;
         let chunks = if matches!(candidates, Candidates::Driver) {
@@ -1091,6 +1123,7 @@ impl CrossLineQuery {
                     candidates.clone(),
                     range,
                     restriction,
+                    cancellation,
                     &mut Scratch::default(),
                 )
             })
@@ -1141,8 +1174,10 @@ impl CrossLineQuery {
         candidates: Candidates,
         range: std::ops::Range<DocId>,
         restriction: Restriction<'_>,
+        cancellation: &LexicalFlag,
         scratch: &mut Scratch,
     ) -> tantivy::Result<Vec<PartMatch>> {
+        cancellation.check_tantivy()?;
         let mut out = Vec::new();
         // A segment/range outside the selected facets needs no term expansion.
         let mut selected = restriction
@@ -1180,6 +1215,9 @@ impl CrossLineQuery {
                     for mut postings in postings {
                         let mut doc = postings.doc();
                         while doc != TERMINATED {
+                            if docs.len() % CANCEL_CHECK_DOCS == 0 {
+                                cancellation.check_tantivy()?;
+                            }
                             docs.push(doc);
                             doc = postings.advance();
                         }
@@ -1236,7 +1274,12 @@ impl CrossLineQuery {
             }
         }
         scratch.positions.resize_with(part.words.len(), Vec::new);
-        for doc in docs {
+        for (visited, doc) in docs.enumerate() {
+            if visited % CANCEL_CHECK_DOCS == 0 {
+                cancellation.check_tantivy()?;
+            }
+            #[cfg(test)]
+            test_hooks::visited(segment.reader.segment_id());
             if !segment.is_alive(doc) {
                 continue;
             }
@@ -1385,7 +1428,10 @@ impl Query for CrossLineQuery {
                 score: 0.0,
             }));
         };
-        let hits = self.evaluate(searcher)?;
+        // Captured here, not held by the query: its `Debug` keys the page cache.
+        let cancellation = LexicalFlag::current();
+        let hits = self.evaluate(searcher, &cancellation)?;
+        cancellation.check_tantivy()?;
         let score = if enable_scoring.is_scoring_enabled() {
             self.score(searcher)?
         } else {
@@ -1684,6 +1730,46 @@ impl Iterator for DocUnion {
     }
 }
 
+/// A callback per document a scan visits, for the segments a test registered.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tantivy::index::SegmentId;
+
+    type Hook = Arc<dyn Fn() + Send + Sync>;
+
+    static HOOKS: Mutex<Vec<(SegmentId, Hook)>> = Mutex::new(Vec::new());
+    // Spares other tests' scans the lock while no hook is registered.
+    static ANY: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn on_visit(segment: SegmentId, hook: Hook) {
+        HOOKS.lock().unwrap().push((segment, hook));
+        ANY.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn clear(segment: SegmentId) {
+        let mut hooks = HOOKS.lock().unwrap();
+        hooks.retain(|(id, _)| *id != segment);
+        ANY.store(!hooks.is_empty(), Ordering::Release);
+    }
+
+    pub(super) fn visited(segment: SegmentId) {
+        if !ANY.load(Ordering::Acquire) {
+            return;
+        }
+        let hook = HOOKS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(id, _)| *id == segment)
+            .map(|(_, hook)| Arc::clone(hook));
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1800,7 +1886,7 @@ mod tests {
                     .with_filter(Some(filter()));
                 let expected = if allowance == 0 { 0 } else { left_count - 3 };
                 assert_eq!(searcher.search(&query, &Count).unwrap(), expected);
-                let hits = query.evaluate(&searcher).unwrap();
+                let hits = query.evaluate(&searcher, &LexicalFlag::default()).unwrap();
                 // No second-line docs, despite their matching word positions.
                 for segment in searcher.segment_readers() {
                     let ids = segment.fast_fields().u64("id").unwrap();
