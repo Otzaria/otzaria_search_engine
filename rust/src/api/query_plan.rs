@@ -274,6 +274,8 @@ thread_local! {
     static METER: RefCell<Option<Arc<Meter>>> = const { RefCell::new(None) };
 }
 
+// FRB scans generated Default implementations even on private structs in crate::api.
+#[frb(ignore)]
 #[derive(Default)]
 struct Meter {
     bytes: AtomicUsize,
