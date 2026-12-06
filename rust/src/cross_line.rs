@@ -716,6 +716,31 @@ pub(crate) struct CrossLineQuery {
 }
 
 impl CrossLineQuery {
+    /// Owned query buffers, visiting shared DFAs separately so a plan can charge each once.
+    pub(crate) fn memory_usage(&self, mut dfa: impl FnMut(&Arc<TermDfa>)) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            + self.words.capacity() * std::mem::size_of::<CompiledWord>()
+            + self.gaps.capacity() * std::mem::size_of::<u32>();
+        for word in &self.words {
+            for source in [&word.text, &word.starts, &word.ends] {
+                match source {
+                    WordSource::Terms(terms) => {
+                        bytes += terms.capacity() * std::mem::size_of::<Term>()
+                            + terms
+                                .iter()
+                                .map(|term| term.serialized_value_bytes().len() + 4)
+                                .sum::<usize>();
+                    }
+                    WordSource::Regex(regex) => {
+                        bytes += std::mem::size_of::<QuoteTransparent<TermDfa>>();
+                        dfa(regex.inner());
+                    }
+                }
+            }
+        }
+        bytes
+    }
+
     /// `None` for fewer than two words, or when a word matches no term.
     pub(crate) fn new(
         schema: &Schema,

@@ -182,6 +182,7 @@ impl PlanKey {
         std::mem::size_of::<Self>()
             + self.query.len()
             + self.negative_query.len()
+            + self.ranges.payload_bytes()
             + strings(&self.facets)
             + [&self.custom_spacing, &self.negative_custom_spacing]
                 .into_iter()
@@ -213,6 +214,22 @@ pub(super) struct AdvancedPlan {
 }
 
 impl AdvancedPlan {
+    /// Owned highlight inputs beyond the query payload metered during construction.
+    fn highlight_bytes(&self) -> usize {
+        let strings = |v: &Vec<String>| {
+            v.capacity() * std::mem::size_of::<String>()
+                + v.iter().map(String::capacity).sum::<usize>()
+        };
+        std::mem::size_of::<Self>()
+            + strings(&self.regex_terms)
+            + match &self.proximity {
+                Proximity::Ordered(gaps) => gaps.capacity() * std::mem::size_of::<u32>(),
+                Proximity::AnyOrder { .. } => 0,
+            }
+            + self.acronym_alts.capacity() * std::mem::size_of::<Vec<String>>()
+            + self.acronym_alts.iter().map(strings).sum::<usize>()
+    }
+
     pub(super) fn query(&self) -> Box<dyn Query> {
         Box::new(PlannedQuery {
             inner: Arc::clone(&self.query),
@@ -254,40 +271,66 @@ impl Query for PlannedQuery {
 }
 
 thread_local! {
-    static METER: RefCell<Option<Arc<AtomicUsize>>> = const { RefCell::new(None) };
+    static METER: RefCell<Option<Arc<Meter>>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Meter {
+    bytes: AtomicUsize,
+    // A plan may share one DFA between its inline phrase, cross-line words and tiers.
+    // Charge it once per plan even when the process-wide DFA cache also owns it.
+    // Weak references keep allocation identities unique until the build ends, even
+    // if an intermediate query is discarded and its DFA leaves the global cache.
+    automata: Mutex<HashMap<usize, Weak<TermDfa>>>,
 }
 
 /// The bytes a plan being built holds. Captured by [`TermExpansionScope`] on the
 /// request thread, like its cancellation; a no-op outside a plan build.
 #[frb(ignore)]
 #[derive(Clone, Default)]
-pub(super) struct PlanMeter(Option<Arc<AtomicUsize>>);
+pub(super) struct PlanMeter(Option<Arc<Meter>>);
 
 impl PlanMeter {
     pub(super) fn current() -> Self {
         Self(METER.with(|meter| meter.borrow().clone()))
     }
 
+    pub(super) fn is_active(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(super) fn add(&self, bytes: usize) {
         if let Some(meter) = &self.0 {
-            meter.fetch_add(bytes, Ordering::Relaxed);
+            meter.bytes.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn retain_dfa(&self, dfa: &Arc<TermDfa>) {
+        if let Some(meter) = &self.0 {
+            let mut automata = meter.automata.lock().unwrap();
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                automata.entry(Arc::as_ptr(dfa) as usize)
+            {
+                entry.insert(Arc::downgrade(dfa));
+                self.add(dfa.memory_usage() + std::mem::size_of::<TermDfa>());
+            }
         }
     }
 
     /// The bytes `run` meters on this thread.
     #[cfg(test)]
     pub(super) fn metering<T>(run: impl FnOnce() -> T) -> (T, usize) {
-        let meter = Arc::new(AtomicUsize::new(0));
+        let meter = Arc::new(Meter::default());
         let result = {
             let _metering = Self::install(&meter);
             run()
         };
-        (result, meter.load(Ordering::Relaxed))
+        (result, meter.bytes.load(Ordering::Relaxed))
     }
 
     /// Meters this thread's work until the guard drops.
-    fn install(meter: &Arc<AtomicUsize>) -> impl Drop {
-        struct Restore(Option<Arc<AtomicUsize>>);
+    fn install(meter: &Arc<Meter>) -> impl Drop {
+        struct Restore(Option<Arc<Meter>>);
         impl Drop for Restore {
             fn drop(&mut self) {
                 METER.with(|meter| *meter.borrow_mut() = self.0.take());
@@ -329,11 +372,14 @@ impl PlanCache {
         entries.lru.get(key).map(|(plan, _)| Arc::clone(plan))
     }
 
-    /// The plan the owner of `key`'s build could not keep: `Some(None)` once every
-    /// caller has dropped it.
-    fn handed(&self, key: &PlanKey) -> Option<Option<Arc<AdvancedPlan>>> {
-        let handed = self.handed.lock().unwrap();
-        handed.get(key).map(Weak::upgrade)
+    /// The plan the owner of `key`'s build could not keep, while a caller still owns it.
+    fn handed(&self, key: &PlanKey) -> Option<Arc<AdvancedPlan>> {
+        let mut handed = self.handed.lock().unwrap();
+        let plan = handed.get(key)?.upgrade();
+        if plan.is_none() {
+            handed.remove(key);
+        }
+        plan
     }
 
     fn hand_over(&self, key: PlanKey, plan: &Arc<AdvancedPlan>) {
@@ -457,19 +503,17 @@ impl SearchEngine {
         if let Some(plan) = self.plan_cache.get(&key) {
             return hit(plan);
         }
-        let work = self.plan_cache.work.enter(key.clone())?;
+        let _work = self.plan_cache.work.enter(key.clone())?;
         if let Some(plan) = self.plan_cache.get(&key) {
             return hit(plan);
         }
         // A plan its owner could not keep is shared with those who waited on it. Once it is
-        // gone, the next waiter rebuilds it still holding `work`, then hands it on in turn.
-        let _work = match self.plan_cache.handed(&key) {
-            Some(Some(plan)) => return hit(plan),
-            Some(None) => None,
-            None => work,
-        };
+        // gone, the next waiter rebuilds it still holding `_work`, then hands it on in turn.
+        if let Some(plan) = self.plan_cache.handed(&key) {
+            return hit(plan);
+        }
         trace::cache(trace::Cache::Plan, false);
-        let meter = Arc::new(AtomicUsize::new(0));
+        let meter = Arc::new(Meter::default());
         let built = {
             let _metering = PlanMeter::install(&meter);
             self.build_advanced_plan(&request, key.fingerprint())
@@ -478,7 +522,7 @@ impl SearchEngine {
         // error: either way it reports the cancellation.
         crate::lexical_cancellation::check_current()?;
         let plan = Arc::new(built?);
-        let bytes = key.bytes() + meter.load(Ordering::Relaxed);
+        let bytes = key.bytes() + plan.highlight_bytes() + meter.bytes.load(Ordering::Relaxed);
         let stored = page_cache::snapshot_of(&self.index_reader.searcher()) == snapshot
             && self
                 .plan_cache
@@ -562,6 +606,96 @@ impl SearchEngine {
 mod tests {
     use super::*;
 
+    /// Large exact phrases retain their compiled DFAs even after the global DFA cache
+    /// evicts them. The plan budget must reject one larger than its per-plan cap.
+    #[test]
+    fn exact_phrase_automata_are_charged_and_oversized_plans_are_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = SearchEngine::new(dir.path().to_str().unwrap());
+        let words: Vec<String> = (0..4)
+            .map(|i| {
+                format!(
+                    "{}{}",
+                    "אב".repeat(8192),
+                    char::from_u32('ג' as u32 + i).unwrap()
+                )
+            })
+            .collect();
+        let query = words.join(" ");
+        let empty = HashMap::new();
+        let alts = HashMap::new();
+        let options = HashMap::new();
+        let ranges = Arc::default();
+        let request = || AdvancedRequest {
+            query: &query,
+            negative_query: "",
+            facets: &[],
+            distance: 0,
+            negative_distance: 0,
+            custom_spacing: &empty,
+            negative_custom_spacing: &empty,
+            alternative_words: &alts,
+            negative_alternative_words: &alts,
+            search_options: &options,
+            negative_search_options: &options,
+            voc: SearchText::new(false, false),
+            scope: &SearchScope::WordDistance,
+            negative_scope: &SearchScope::WordDistance,
+            match_mode: &WordMatch::All,
+            any_order: false,
+            rank: false,
+            ranges: &ranges,
+        };
+        let (plan, charged) =
+            PlanMeter::metering(|| engine.build_advanced_plan(&request(), 0).unwrap());
+        let held: usize = plan
+            .regex_terms
+            .iter()
+            .flat_map(|pattern| {
+                [
+                    pattern.clone(),
+                    format!("<(?:{pattern})"),
+                    format!(">(?:{pattern})"),
+                ]
+            })
+            .map(|pattern| {
+                term_automaton::compile_pattern(&pattern)
+                    .unwrap()
+                    .memory_usage()
+            })
+            .sum();
+        assert!(
+            held > MAX_PLAN_BYTES,
+            "fixture no longer exceeds the cap: {held}"
+        );
+        assert!(
+            charged >= held,
+            "charged {charged}, retained DFAs alone {held}"
+        );
+        let first = engine.advanced_plan(request()).unwrap();
+        assert_eq!(engine.plan_cache.len(), 0);
+        let second = engine.advanced_plan(request()).unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "active callers share an uncached plan"
+        );
+        drop((first, second));
+        let third = engine.advanced_plan(request()).unwrap();
+        assert_eq!(engine.plan_cache.len(), 0);
+        assert_eq!(third.regex_terms, plan.regex_terms);
+    }
+
+    #[test]
+    fn a_shared_automaton_is_charged_once_per_plan() {
+        let dfa = term_automaton::compile_pattern("plan_meter_shared_dfa").unwrap();
+        let (_, charged) = PlanMeter::metering(|| {
+            let meter = PlanMeter::current();
+            meter.retain_dfa(&dfa);
+            meter.retain_dfa(&Arc::clone(&dfa));
+        });
+        assert_eq!(charged, dfa.memory_usage() + std::mem::size_of::<TermDfa>());
+    }
+
     struct Owned {
         query: String,
         negative_query: String,
@@ -610,31 +744,31 @@ mod tests {
             }
         }
 
+        fn request(&self) -> AdvancedRequest<'_> {
+            AdvancedRequest {
+                query: &self.query,
+                negative_query: &self.negative_query,
+                facets: &self.facets,
+                distance: self.distance,
+                negative_distance: self.negative_distance,
+                custom_spacing: &self.custom_spacing,
+                negative_custom_spacing: &self.negative_custom_spacing,
+                alternative_words: &self.alternative_words,
+                negative_alternative_words: &self.negative_alternative_words,
+                search_options: &self.search_options,
+                negative_search_options: &self.negative_search_options,
+                voc: self.voc,
+                scope: &self.scope,
+                negative_scope: &self.negative_scope,
+                match_mode: &self.match_mode,
+                any_order: self.any_order,
+                rank: self.rank,
+                ranges: &self.ranges,
+            }
+        }
+
         fn key(&self, snapshot: u64, epoch: u64) -> PlanKey {
-            PlanKey::new(
-                &AdvancedRequest {
-                    query: &self.query,
-                    negative_query: &self.negative_query,
-                    facets: &self.facets,
-                    distance: self.distance,
-                    negative_distance: self.negative_distance,
-                    custom_spacing: &self.custom_spacing,
-                    negative_custom_spacing: &self.negative_custom_spacing,
-                    alternative_words: &self.alternative_words,
-                    negative_alternative_words: &self.negative_alternative_words,
-                    search_options: &self.search_options,
-                    negative_search_options: &self.negative_search_options,
-                    voc: self.voc,
-                    scope: &self.scope,
-                    negative_scope: &self.negative_scope,
-                    match_mode: &self.match_mode,
-                    any_order: self.any_order,
-                    rank: self.rank,
-                    ranges: &self.ranges,
-                },
-                snapshot,
-                epoch,
-            )
+            PlanKey::new(&self.request(), snapshot, epoch)
         }
     }
 
@@ -645,6 +779,52 @@ mod tests {
             end: Some(start + 5),
         }])
         .unwrap()
+    }
+
+    #[test]
+    fn rebuilding_an_expired_handoff_keeps_single_flight_ownership() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let engine = SearchEngine::new(dir.path().to_str().unwrap());
+        let mut request = Owned::base();
+        request.scope = SearchScope::SameSection;
+        // A previous uncached caller dropped its plan. The next owner must keep
+        // its work guard while rebuilding, just as on a completely cold key.
+        let key = request.key(
+            page_cache::snapshot_of(&engine.index_reader.searcher()),
+            engine.page_cache.epoch(),
+        );
+        engine
+            .plan_cache
+            .handed
+            .lock()
+            .unwrap()
+            .insert(key, Weak::new());
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let owner = scope.spawn(|| {
+                super::super::lexical_checkpoint_tests::on_section_prepass(move || {
+                    entered_tx.send(()).unwrap();
+                    go_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                });
+                engine.advanced_plan(request.request()).unwrap()
+            });
+            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let waiter = scope.spawn(|| {
+                let plan = engine.advanced_plan(request.request()).unwrap();
+                done_tx.send(()).unwrap();
+                plan
+            });
+            let completed_early = done_rx.recv_timeout(Duration::from_millis(100)).is_ok();
+            go_tx.send(()).unwrap();
+            let first = owner.join().unwrap();
+            let second = waiter.join().unwrap();
+            assert!(!completed_early, "the waiter bypassed the owner's guard");
+            assert!(Arc::ptr_eq(&first, &second));
+        });
     }
 
     /// Every parameter, the snapshot and the epoch each give another plan.

@@ -1,6 +1,8 @@
 """The scenario comparison keeps result changes fatal and restores what it injects."""
 import importlib.util
 import json
+import contextlib
+import io
 from pathlib import Path
 import subprocess
 import tempfile
@@ -83,6 +85,44 @@ class InjectionTest(unittest.TestCase):
                      "--budgets", str(budgets)], capture_output=True, text=True)
                 self.assertEqual(completed.returncode, code, completed.stdout)
                 self.assertEqual("::warning title=Release gate has no budgets::" in completed.stdout, limit is None)
+
+
+class GateCoverageTest(unittest.TestCase):
+    def gate(self, records, budget):
+        with tempfile.TemporaryDirectory() as directory:
+            samples = Path(directory) / "samples.txt"
+            budgets = Path(directory) / "budgets.json"
+            samples.write_text("".join("OTZARIA_SEARCH_SAMPLE " + json.dumps(record) + "\n" for record in records))
+            budgets.write_text(json.dumps({"budgets": budget}))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = PERF.command_gate(PERF.argparse.Namespace(samples=samples, budgets=budgets))
+            return code, output.getvalue()
+
+    def sample(self, cls="exact", variant="cold", values=None):
+        return {"class": cls, "variant": variant, "samples_ms": [1] * 20 if values is None else values}
+
+    def test_every_budgeted_class_and_variant_needs_measurements(self):
+        budget = {"exact": {"cold": {"p95_ms": 2}, "warm": {"p95_ms": 2}}}
+        for records in ([], [self.sample("fuzzy")], [self.sample()], [self.sample(values=[])],
+                        [self.sample(), self.sample(variant="warm", values=[1] * 19)]):
+            with self.subTest(records=records):
+                self.assertEqual(self.gate(records, budget)[0], 1)
+        self.assertEqual(self.gate([self.sample(), self.sample(variant="warm")], budget)[0], 0)
+
+    def test_report_only_classes_are_allowed_but_an_empty_run_is_not(self):
+        self.assertEqual(self.gate([self.sample()], {})[0], 0)
+        self.assertEqual(self.gate([], {})[0], 1)
+        budget = {"exact": {"cold": {"p95_ms": 2}}}
+        self.assertEqual(self.gate([self.sample(), self.sample("fuzzy")], budget)[0], 0)
+
+    def test_invalid_samples_and_budgets_cannot_pass(self):
+        budget = {"exact": {"cold": {"p95_ms": 2}}}
+        for invalid in (float("nan"), float("inf"), -1, True, None, "1"):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.gate([self.sample(values=[invalid] + [1] * 20)], budget)[0], 1)
+                if invalid is not None:  # A null budget deliberately leaves a class report-only.
+                    self.assertEqual(self.gate([self.sample()], {"exact": {"cold": {"p95_ms": invalid}}})[0], 1)
 
 
 if __name__ == "__main__":

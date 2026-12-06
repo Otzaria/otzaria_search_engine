@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import statistics
@@ -204,10 +205,31 @@ def command_gate(args):
         if "OTZARIA_SEARCH_SAMPLE " in line:
             record = json.loads(line.partition("OTZARIA_SEARCH_SAMPLE ")[2])
             samples.setdefault((record["class"], record["variant"]), []).extend(record["samples_ms"])
+    # Walk required budgets too: a removed/skipped class is missing evidence, not a pass.
+    required = {(cls, variant) for cls, variants in budgets.items() for variant, limits in variants.items()
+                if limits.get("p95_ms") is not None}
     failures = 0
-    for (cls, variant), values in sorted(samples.items()):
-        stats = MEASURE.describe(values)
+    if not samples:
+        print("::error title=Missing search measurements::No search samples were recorded.")
+        failures += 1
+    for cls, variant in sorted(set(samples) | required):
+        values = samples.get((cls, variant), [])
         limit = budgets.get(cls, {}).get(variant, {}).get("p95_ms")
+        valid_number = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool) \
+            and math.isfinite(value) and value >= 0
+        if limit is not None and not valid_number(limit):
+            print(f"::error title=Invalid search budget::{cls}/{variant}: p95_ms must be finite and nonnegative.")
+            failures += 1
+            continue
+        if not all(valid_number(value) for value in values):
+            print(f"::error title=Invalid search measurements::{cls}/{variant}: samples must be finite and nonnegative.")
+            failures += 1
+            continue
+        if not values:
+            print(f"::error title=Missing search measurements::{cls}/{variant}: no samples for budget {limit}.")
+            failures += 1
+            continue
+        stats = MEASURE.describe(values)
         verdict = "no budget" if limit is None else ("no p95 (too few samples)" if stats["p95"] is None
                                                      else "ok" if stats["p95"] <= limit else "OVER")
         failures += verdict in ("OVER", "no p95 (too few samples)") and limit is not None

@@ -9622,6 +9622,12 @@ impl SearchEngine {
             &cancellation.cancelled_at,
             &cancellation.flag,
         );
+        // A queued call belongs to the list as it was when the call started. Taking this
+        // after acquire would let an end while waiting resurrect the ended session.
+        #[cfg(feature = "semantic-integration")]
+        let session_ticket = self.semantic_sessions.ticket();
+        #[cfg(not(feature = "semantic-integration"))]
+        let session_ticket = 0;
         search_cancellation::look(&cancellation.flag, SearchCheckpoint::Start)?;
         let ranges =
             crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
@@ -9752,6 +9758,7 @@ impl SearchEngine {
                 cancellation,
                 &ranges,
                 lexical_count,
+                session_ticket,
             )
         };
         let mut response = run(if restart { 0 } else { offset })?;
@@ -9797,9 +9804,10 @@ impl SearchEngine {
         cancellation: &SemanticCancellationToken,
         ranges: &Arc<crate::line_ranges::LineRanges>,
         lexical_count: bool,
+        session_ticket: u64,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         #[cfg(not(feature = "semantic-integration"))]
-        let _ = (votes, pagination_session_id);
+        let _ = (votes, pagination_session_id, session_ticket);
         let started = Instant::now();
         let cancel = &cancellation.flag;
         #[cfg(feature = "semantic-integration")]
@@ -9899,8 +9907,6 @@ impl SearchEngine {
                 key.options
                     .push_str(&format!(" order_epoch={epoch} votes={votes:?}"));
             }
-            // Taken before the lookup: a session ended after it is not kept again.
-            let ticket = self.semantic_sessions.ticket();
             // A search whose semantic half failed is searched again, but its pages still page;
             // a first page with marks other than its session's is ranked by them afresh.
             let kept = self.semantic_sessions.get(&key).filter(|kept| {
@@ -10320,7 +10326,7 @@ impl SearchEngine {
             guard.show(offset, limit);
             let bytes = guard.heap_bytes(session_entry_bytes) + session_state_bytes(&guard.state);
             self.semantic_sessions
-                .put(key, Arc::clone(&shared), bytes, ticket);
+                .put(key, Arc::clone(&shared), bytes, session_ticket);
             Ok(response)
         }
 
@@ -16564,7 +16570,7 @@ impl SearchEngine {
             if sections.is_empty() {
                 return Ok((positive_query, positive_truncated || negative_truncated));
             }
-            query_plan::PlanMeter::current().add(sections.len() * std::mem::size_of::<u64>());
+            query_plan::PlanMeter::current().add(sections.heap_bytes());
             Box::new(SectionFilteredQuery::new(
                 Box::new(AllQuery),
                 Arc::new(sections),
@@ -16850,6 +16856,19 @@ impl SearchEngine {
             None => false,
         };
         if let (Some(automata), false) = (automata, exceeds) {
+            let meter = query_plan::PlanMeter::current();
+            if meter.is_active() {
+                for automaton in &automata {
+                    meter.retain_dfa(automaton.inner());
+                }
+                meter.add(
+                    automata.capacity()
+                        * (std::mem::size_of::<Arc<QuoteTransparent<TermDfa>>>()
+                            + std::mem::size_of::<QuoteTransparent<TermDfa>>())
+                        + joined.capacity() * std::mem::size_of::<(usize, String)>()
+                        + joined.iter().map(String::capacity).sum::<usize>(),
+                );
+            }
             let terms = joined
                 .into_iter()
                 .zip(automata)
@@ -16974,18 +16993,12 @@ impl SearchEngine {
                 )
             })
             .collect();
-        // The plan holds a copy per position (each set was metered once) and the
-        // cross-line words' strings.
+        // The inline phrase holds a copy per position (each set was metered once).
+        // with_cross_line/with_pdf_layout charge the compiled edge terms, not these
+        // temporary word strings.
         let per_position: usize = set_index.iter().map(|&i| unique_sets[i].term_bytes()).sum();
         let once: usize = unique_sets.iter().map(CachedTermSet::term_bytes).sum();
-        let strings: usize = position_terms
-            .iter()
-            .flatten()
-            .map(|t| std::mem::size_of::<String>() + t.value().as_str().map_or(0, str::len))
-            .sum();
-        expansion_scope
-            .meter
-            .add(per_position.saturating_sub(once) + strings);
+        expansion_scope.meter.add(per_position.saturating_sub(once));
         let inline: Box<dyn Query> = Box::new(TermListPhraseQuery::new(
             text_field,
             position_terms,
@@ -17184,9 +17197,7 @@ impl SearchEngine {
         if allowed.is_empty() {
             return Ok((Box::new(EmptyQuery), truncated));
         }
-        expansion_scope
-            .meter
-            .add(allowed.len() * std::mem::size_of::<u64>());
+        expansion_scope.meter.add(allowed.heap_bytes());
 
         // Pass 2: the lines that carry any query word, gated to the
         // intersected sections.
@@ -17801,17 +17812,23 @@ impl SearchEngine {
         }
         Ok(
             match cross_line::CrossLineQuery::new(&self.schema, text_field, words, gaps)? {
-                Some(cross) => Box::new(BooleanQuery::new(vec![
-                    (Occur::Should, inline),
-                    (
-                        Occur::Should,
-                        Box::new(
-                            cross
-                                .with_line_ranges(ranges)
-                                .with_filter(facets_query.map(|query| query.box_clone())),
+                Some(cross) => {
+                    let meter = query_plan::PlanMeter::current();
+                    if meter.is_active() {
+                        meter.add(cross.memory_usage(|dfa| meter.retain_dfa(dfa)));
+                    }
+                    Box::new(BooleanQuery::new(vec![
+                        (Occur::Should, inline),
+                        (
+                            Occur::Should,
+                            Box::new(
+                                cross
+                                    .with_line_ranges(ranges)
+                                    .with_filter(facets_query.map(|query| query.box_clone())),
+                            ),
                         ),
-                    ),
-                ])),
+                    ]))
+                }
                 None => inline,
             },
         )
@@ -17841,18 +17858,24 @@ impl SearchEngine {
         }
         Ok(
             match cross_line::CrossLineQuery::new(&self.schema, text_field, words, gaps)? {
-                Some(query) => Box::new(BooleanQuery::new(vec![
-                    (Occur::Should, inline),
-                    (
-                        Occur::Should,
-                        Box::new(
-                            query
-                                .with_line_ranges(ranges)
-                                .only_pdf_layouts()
-                                .with_filter(facets_query.map(|query| query.box_clone())),
+                Some(query) => {
+                    let meter = query_plan::PlanMeter::current();
+                    if meter.is_active() {
+                        meter.add(query.memory_usage(|dfa| meter.retain_dfa(dfa)));
+                    }
+                    Box::new(BooleanQuery::new(vec![
+                        (Occur::Should, inline),
+                        (
+                            Occur::Should,
+                            Box::new(
+                                query
+                                    .with_line_ranges(ranges)
+                                    .only_pdf_layouts()
+                                    .with_filter(facets_query.map(|query| query.box_clone())),
+                            ),
                         ),
-                    ),
-                ])),
+                    ]))
+                }
                 None => inline,
             },
         )

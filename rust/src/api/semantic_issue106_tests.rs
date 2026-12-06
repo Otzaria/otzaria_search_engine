@@ -9,6 +9,45 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// An end covers calls that already started, including ones queued behind a page of the
+/// same list. A fresh call after the end may start and retain a new session normally.
+#[test]
+fn an_ended_session_is_not_restored_by_a_previously_queued_page() {
+    let _serial = serialized();
+    let (engine, _index, _semantic) = sabbath();
+    let id = "queued-before-end";
+    let identity = paging_fingerprint(format_args!("id={id:?}"));
+    let slot = Arc::new(SemanticPagingSlot::default());
+    engine
+        .paging_identities
+        .lock()
+        .unwrap()
+        .put(identity, Arc::clone(&slot));
+    let lease = slot
+        .acquire(&SearchCancellation::default(), &engine.paging_identities)
+        .unwrap();
+    std::thread::scope(|scope| {
+        let engine = &engine;
+        let pending =
+            scope.spawn(move || served(engine, SemanticRetrievalMode::Hybrid, Some(id), 0));
+        let deadline = Instant::now() + WAIT;
+        // Local handle, identity cache and lease own three references. The fourth proves
+        // the request has entered acquire, where the lease keeps it queued.
+        while Arc::strong_count(&slot) < 4 {
+            assert!(Instant::now() < deadline, "the request never queued");
+            std::thread::yield_now();
+        }
+        engine.end_semantic_session(id.into());
+        drop(lease);
+        assert!(!pending.join().unwrap().results.is_empty());
+    });
+    assert_eq!(engine.semantic_sessions.len(), 0);
+    let fresh = served(&engine, SemanticRetrievalMode::Hybrid, Some(id), 5);
+    assert!(fresh.session_restarted);
+    assert_eq!(engine.semantic_sessions.len(), 1);
+    assert!(!served(&engine, SemanticRetrievalMode::Hybrid, Some(id), 5).session_restarted);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shabbat(
     engine: &SearchEngine,

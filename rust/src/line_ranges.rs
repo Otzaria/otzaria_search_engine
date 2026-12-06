@@ -49,6 +49,18 @@ impl LineRanges {
         self.0.is_empty()
     }
 
+    /// Retained range payloads; shared by the plan key and its query wrappers.
+    pub(crate) fn payload_bytes(&self) -> usize {
+        self.0
+            .iter()
+            .map(|(book, ranges)| {
+                std::mem::size_of::<(String, Vec<Range<u64>>)>()
+                    + book.capacity()
+                    + ranges.capacity() * std::mem::size_of::<Range<u64>>()
+            })
+            .sum()
+    }
+
     #[cfg(feature = "semantic-integration")]
     pub(crate) fn sidecar_ranges(
         &self,

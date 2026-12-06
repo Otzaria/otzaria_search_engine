@@ -57,6 +57,13 @@
 
 ### Fixed
 
+- Advanced-plan cache budgets include retained phrase and cross-line DFAs, highlight
+  inputs, range payloads and section allocation capacities. Shared DFAs are charged once
+  per plan; oversized plans remain shareable by active callers without being cached.
+- Ending a semantic session also prevents an already-queued page from retaining it
+  again; a search started after the end may retain a fresh session normally.
+- The search release gate fails on missing budgeted classes or variants, empty runs,
+  and invalid samples or budgets instead of treating missing evidence as a pass.
 - `limit = 0` on a cold page cache no longer panics in Tantivy on the ungrouped
   search, stream and stream-with-counts paths; it returns counts only. On
   32-bit targets a large `offset + limit` no longer wraps into a slice panic.
