@@ -21,10 +21,14 @@ use tantivy::{DocAddress, Searcher};
 
 /// Searches remembered at once.
 const ENTRIES: usize = 16;
+/// Bytes the remembered rankings and per-book counts may hold together: 16 broad
+/// searches (a 7k-book count map is ~0.5 MiB) with room for long rankings.
+const BYTES: usize = 32 << 20;
 /// Pages ranked ahead of the one asked for, so the next ones come from the cache.
 const PREFETCH_PAGES: usize = 3;
-/// The longest ranking kept per order (8 bytes a hit); deeper pages run the search.
-const MAX_RANKED: usize = 20_000;
+/// The longest ranking kept per order (8 bytes a hit), the depth of the app's export;
+/// deeper pages run the search.
+const MAX_RANKED: usize = 50_000;
 /// Beyond this much `Debug` text a query is not worth fingerprinting.
 const MAX_FINGERPRINT_BYTES: usize = 4 << 20;
 
@@ -94,11 +98,28 @@ impl fmt::Write for FingerprintWriter {
 }
 
 /// How many hits to rank for a page at `offset` of `limit` hits, so the following
-/// pages are cached too; `None` when that is deeper than the cache keeps.
-pub(crate) fn ranked_window(offset: u32, limit: u32) -> Option<usize> {
+/// pages are cached too; `None` when that is deeper than the cache keeps. A page past
+/// a cached prefix of `ranked` hits at least doubles it, so walking every page ranks
+/// the prefix a logarithmic number of times.
+///
+/// A longer window ranks the same prefix only while a hit's score does not depend on
+/// the pruning threshold: true of every ranked query today, but a block-WAND union of
+/// bare term queries sums its scores in a threshold-dependent order.
+pub(crate) fn ranked_window(offset: u32, limit: u32, ranked: usize) -> Option<usize> {
     let end = offset as usize + limit as usize;
-    (limit > 0 && end <= MAX_RANKED)
-        .then(|| (end + PREFETCH_PAGES * limit as usize).min(MAX_RANKED))
+    let grown = if ranked < end { 2 * ranked } else { 0 };
+    (limit > 0 && end <= MAX_RANKED).then(|| {
+        (end + PREFETCH_PAGES * limit as usize)
+            .max(grown)
+            .min(MAX_RANKED)
+    })
+}
+
+/// Heap bytes of a per-book count map, as the cache budgets it.
+pub(crate) fn book_counts_bytes(counts: &HashMap<String, u32>) -> usize {
+    size_of::<HashMap<String, u32>>()
+        + counts.capacity() * (size_of::<(String, u32)>() + 1)
+        + counts.keys().map(String::capacity).sum::<usize>()
 }
 
 /// The best hits of one order, in order: every hit when `complete`.
@@ -113,6 +134,21 @@ struct Entry {
     book_counts: Option<Arc<HashMap<String, u32>>>,
     /// Indexed by the caller's order slot.
     ranked: [Option<Arc<Ranked>>; 3],
+    /// What `book_counts` and `ranked` hold, counted when stored.
+    bytes: usize,
+}
+
+impl Entry {
+    fn count_bytes(&mut self, book_counts: usize) {
+        self.bytes = size_of::<(PageKey, Entry)>()
+            + book_counts
+            + self
+                .ranked
+                .iter()
+                .flatten()
+                .map(|ranked| size_of::<Ranked>() + ranked.addresses.capacity() * 8)
+                .sum::<usize>();
+    }
 }
 
 /// What a cached search answers for one page.
@@ -152,7 +188,8 @@ impl PageCache {
         let mut cache = self.0.lock().unwrap();
         let entry = cache.get(key)?;
         let ranked = entry.ranked[slot].as_ref()?;
-        let end = offset as usize + limit as usize;
+        // Saturating: two u32s can overflow a 32-bit usize.
+        let end = (offset as usize).saturating_add(limit as usize);
         if end > ranked.addresses.len() && !ranked.complete {
             return None;
         }
@@ -164,12 +201,42 @@ impl PageCache {
         })
     }
 
+    /// How many hits to rank for this page: see [`ranked_window`].
+    pub(crate) fn window(
+        &self,
+        key: &PageKey,
+        slot: usize,
+        offset: u32,
+        limit: u32,
+    ) -> Option<usize> {
+        let cache = self.0.lock().unwrap();
+        let ranked = cache
+            .peek(key)
+            .and_then(|entry| entry.ranked[slot].as_ref())
+            .map_or(0, |ranked| ranked.addresses.len());
+        ranked_window(offset, limit, ranked)
+    }
+
     pub(crate) fn total(&self, key: &PageKey) -> Option<u32> {
-        self.0.lock().unwrap().get(key)?.total
+        let total = self
+            .0
+            .lock()
+            .unwrap()
+            .get(key)
+            .and_then(|entry| entry.total);
+        crate::request_trace::cache(crate::request_trace::Cache::Total, total.is_some());
+        total
     }
 
     pub(crate) fn book_counts(&self, key: &PageKey) -> Option<Arc<HashMap<String, u32>>> {
-        self.0.lock().unwrap().get(key)?.book_counts.clone()
+        let counts = self
+            .0
+            .lock()
+            .unwrap()
+            .get(key)
+            .and_then(|entry| entry.book_counts.clone());
+        crate::request_trace::cache(crate::request_trace::Cache::BookCounts, counts.is_some());
+        counts
     }
 
     /// Records the best `addresses` of order `slot`, ranked with room for `window`
@@ -178,10 +245,11 @@ impl PageCache {
         &self,
         key: PageKey,
         slot: usize,
-        addresses: Vec<DocAddress>,
+        mut addresses: Vec<DocAddress>,
         window: usize,
     ) {
         let complete = addresses.len() < window;
+        addresses.shrink_to_fit();
         let mut cache = self.0.lock().unwrap();
         if key.cache_epoch != self.epoch() {
             return;
@@ -198,6 +266,9 @@ impl PageCache {
                 addresses,
                 complete,
             }));
+            let counts = entry.book_counts.as_deref().map_or(0, book_counts_bytes);
+            entry.count_bytes(counts);
+            trim(&mut cache, &key);
         }
     }
 
@@ -214,7 +285,25 @@ impl PageCache {
         if key.cache_epoch != self.epoch() {
             return;
         }
-        cache.get_or_insert_mut(key, Entry::default).book_counts = Some(counts);
+        let bytes = book_counts_bytes(&counts);
+        let entry = cache.get_or_insert_mut(key, Entry::default);
+        entry.book_counts = Some(counts);
+        entry.count_bytes(bytes);
+        trim(&mut cache, &key);
+    }
+
+    /// Drops the searches of any index snapshot but `snapshot`, which no searcher
+    /// of this engine reads any more.
+    pub(crate) fn retain_snapshot(&self, snapshot: u64) {
+        let mut cache = self.0.lock().unwrap();
+        let stale: Vec<PageKey> = cache
+            .iter()
+            .filter(|(key, _)| key.snapshot != snapshot)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            cache.pop(&key);
+        }
     }
 
     pub(crate) fn clear(&self) {
@@ -226,6 +315,29 @@ impl PageCache {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.0.lock().unwrap().len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.lock().unwrap().iter().map(|(_, e)| e.bytes).sum()
+    }
+}
+
+/// After `stored` grew: drops it alone when it exceeds [`BYTES`], or else evicts the
+/// least recent searches until the rest fit.
+fn trim(cache: &mut LruCache<PageKey, Entry>, stored: &PageKey) {
+    if cache.peek(stored).is_some_and(|entry| entry.bytes > BYTES) {
+        cache.pop(stored);
+        return;
+    }
+    while cache.iter().map(|(_, entry)| entry.bytes).sum::<usize>() > BYTES
+        && cache.pop_lru().is_some()
+    {}
+}
+
+impl PageKey {
+    pub(crate) fn snapshot(&self) -> u64 {
+        self.snapshot
     }
 }
 
@@ -263,11 +375,127 @@ mod tests {
 
     #[test]
     fn window_ranks_ahead_and_stops_at_the_cap() {
-        assert_eq!(ranked_window(0, 100), Some(400));
-        assert_eq!(ranked_window(100, 100), Some(500));
-        assert_eq!(ranked_window(0, 0), None);
-        assert_eq!(ranked_window(19_950, 100), None);
-        assert_eq!(ranked_window(19_900, 100), Some(MAX_RANKED));
+        assert_eq!(ranked_window(0, 100, 0), Some(400));
+        assert_eq!(ranked_window(100, 100, 0), Some(500));
+        assert_eq!(ranked_window(0, 0, 0), None);
+        assert_eq!(ranked_window(49_950, 100, 0), None);
+        assert_eq!(ranked_window(49_900, 100, 0), Some(MAX_RANKED));
+        // Past a cached prefix the window at least doubles it.
+        assert_eq!(ranked_window(400, 200, 400), Some(1_200));
+        assert_eq!(ranked_window(1_200, 200, 1_200), Some(2_400));
+        assert_eq!(ranked_window(40_000, 200, 30_000), Some(MAX_RANKED));
+        // A prefix that holds the page (its counts were missing) grows nothing.
+        assert_eq!(ranked_window(100, 100, 4_000), Some(500));
+    }
+
+    #[test]
+    fn walking_every_page_ranks_the_prefix_a_logarithmic_number_of_times() {
+        let cache = PageCache::default();
+        let key = PageKey::new(1, 0, &AllQuery).unwrap();
+        let hits = 60_000;
+        let mut rankings = Vec::new();
+        for offset in (0..MAX_RANKED as u32).step_by(200) {
+            if cache.page(&key, 0, offset, 200).is_some() {
+                continue;
+            }
+            let window = cache.window(&key, 0, offset, 200).unwrap();
+            cache.store_ranked(key, 0, addresses(window.min(hits) as u32), window);
+            rankings.push(window);
+        }
+        assert_eq!(
+            rankings,
+            [800, 1_600, 3_200, 6_400, 12_800, 25_600, MAX_RANKED]
+        );
+        let page = cache.page(&key, 0, 49_800, 200).unwrap();
+        assert_eq!(page.addresses, addresses(50_000)[49_800..].to_vec());
+        assert!(cache.window(&key, 0, 49_900, 200).is_none());
+    }
+
+    #[test]
+    fn the_cache_keeps_to_its_byte_budget_evicting_the_least_recent() {
+        let cache = PageCache::default();
+        let counts: HashMap<String, u32> = (0..20_000)
+            .map(|book| (format!("/library/a long book path/{book}.txt"), 1))
+            .collect();
+        let counts = Arc::new(counts);
+        let per_entry = book_counts_bytes(&counts) + 3 * MAX_RANKED * 8;
+        assert!(per_entry > BYTES / ENTRIES);
+        let keys: Vec<PageKey> = (0..ENTRIES as u64)
+            .map(|snapshot| PageKey::new(snapshot, 0, &AllQuery).unwrap())
+            .collect();
+        for key in &keys {
+            cache.store_book_counts(*key, Arc::clone(&counts));
+            for slot in 0..3 {
+                cache.store_ranked(*key, slot, addresses(MAX_RANKED as u32), MAX_RANKED);
+            }
+            assert!(cache.bytes() <= BYTES);
+        }
+        let kept = cache.len();
+        assert!(kept < ENTRIES && kept >= BYTES / per_entry, "{kept}");
+        // The most recent searches stay; the oldest went first.
+        assert!(cache.total(&keys[ENTRIES - 1]).is_none());
+        assert!(cache.page(&keys[ENTRIES - 1], 2, 0, 10).is_some());
+        assert!(cache.page(&keys[0], 0, 0, 10).is_none());
+        // The shared map is counted per entry but held once.
+        assert_eq!(Arc::strong_count(&counts), kept + 1);
+    }
+
+    #[test]
+    fn a_search_larger_than_the_budget_is_not_kept() {
+        let cache = PageCache::default();
+        let key = PageKey::new(1, 0, &AllQuery).unwrap();
+        let counts: HashMap<String, u32> = (0..200_000)
+            .map(|book| {
+                (
+                    format!("/a very long library path to one book/{book:0>40}"),
+                    1,
+                )
+            })
+            .collect();
+        assert!(book_counts_bytes(&counts) > BYTES);
+        cache.store_book_counts(key, Arc::new(counts));
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.bytes(), 0);
+    }
+
+    #[test]
+    fn a_search_larger_than_the_budget_evicts_no_other() {
+        let cache = PageCache::default();
+        let keys: Vec<PageKey> = (0..8)
+            .map(|snapshot| PageKey::new(snapshot, 0, &AllQuery).unwrap())
+            .collect();
+        for key in &keys {
+            cache.store_ranked(*key, 0, addresses(100), 400);
+        }
+        let bytes = cache.bytes();
+        let huge = PageKey::new(99, 0, &AllQuery).unwrap();
+        let counts: HashMap<String, u32> = (0..200_000)
+            .map(|book| {
+                (
+                    format!("/a very long library path to one book/{book:0>40}"),
+                    1,
+                )
+            })
+            .collect();
+        cache.store_book_counts(huge, Arc::new(counts));
+        assert_eq!(cache.len(), 8);
+        assert_eq!(cache.bytes(), bytes);
+        assert!(cache.page(&keys[0], 0, 0, 10).is_some());
+    }
+
+    #[test]
+    fn retaining_a_snapshot_drops_only_the_searches_of_others() {
+        let cache = PageCache::default();
+        let old = PageKey::new(1, 0, &AllQuery).unwrap();
+        let current = PageKey::new(2, 0, &AllQuery).unwrap();
+        cache.store_ranked(old, 0, addresses(10), 40);
+        cache.store_ranked(current, 0, addresses(10), 40);
+        let epoch = cache.epoch();
+        cache.retain_snapshot(2);
+        assert_eq!(cache.len(), 1);
+        assert!(cache.page(&current, 0, 0, 10).is_some());
+        assert!(cache.page(&old, 0, 0, 10).is_none());
+        assert_eq!(cache.epoch(), epoch);
     }
 
     #[test]

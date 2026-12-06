@@ -8,6 +8,7 @@ use crate::hebrew_query::{
     fold_presentation_form, for_each_html_stripped_piece_at, is_attached_mark,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::ops::{Deref, Range};
 
 pub(crate) const FIELD: &str = "noteSpans";
@@ -61,8 +62,16 @@ struct Rendering {
 
 impl Rendering {
     fn checked(self, text: &str) -> Vec<Span> {
+        if self.checked_spans(text).is_empty() {
+            Vec::new()
+        } else {
+            self.spans
+        }
+    }
+
+    fn checked_spans(&self, text: &str) -> &[Span] {
         if self.spans.is_empty() {
-            return Vec::new();
+            return &[];
         }
         let mut end = 0;
         let valid = self.crc == crc32fast::hash(text.as_bytes())
@@ -76,9 +85,9 @@ impl Rendering {
                 valid
             });
         if valid {
-            self.spans
+            &self.spans
         } else {
-            Vec::new()
+            &[]
         }
     }
 }
@@ -150,18 +159,28 @@ impl NoteSpans {
     }
 
     pub(crate) fn semantic_parts(self, text: &str) -> (String, Vec<String>) {
-        if let Some(rendering) = self.semantic_nested {
+        let (main, notes) = self.semantic_main(text);
+        (main.unwrap_or_else(|| text.to_owned()), notes)
+    }
+
+    /// [`Self::semantic_parts`] without copying a main text that is `text` unchanged (`None`).
+    pub(crate) fn semantic_main(&self, text: &str) -> (Option<String>, Vec<String>) {
+        if let Some(rendering) = &self.semantic_nested {
             if let Some(parts) = nested_semantic_parts(rendering, text) {
                 return parts;
             }
         }
-        let spans = self.plain.checked(text);
-        let mut main = String::new();
+        let spans = self.plain.checked_spans(text);
+        if spans.is_empty() {
+            return (changed(semantic_whitespace_cow(text)), Vec::new());
+        }
+        let removed: usize = spans.iter().map(|span| span.end - span.start).sum();
+        let mut main = Canonical::with_capacity(text.len() - removed + spans.len());
         let mut notes = Vec::new();
         let mut at = 0;
         for span in spans {
-            main.push_str(&text[at..span.start]);
-            main.push(' ');
+            main.push(&text[at..span.start]);
+            main.pending = true;
             if span.kind == Kind::Note {
                 let body = semantic_whitespace(&text[span.start..span.end]);
                 if !body.is_empty() {
@@ -170,8 +189,8 @@ impl NoteSpans {
             }
             at = span.end;
         }
-        main.push_str(&text[at..]);
-        (semantic_whitespace(&main), notes)
+        main.push(&text[at..]);
+        (Some(main.text), notes)
     }
 
     pub(crate) fn encode(&self) -> Option<String> {
@@ -694,14 +713,17 @@ fn mapped_nested(
     })
 }
 
-fn nested_semantic_parts(rendering: Rendering, text: &str) -> Option<(String, Vec<String>)> {
+fn nested_semantic_parts(
+    rendering: &Rendering,
+    text: &str,
+) -> Option<(Option<String>, Vec<String>)> {
     if rendering.crc != crc32fast::hash(text.as_bytes()) {
         return None;
     }
-    let spans = rendering.spans;
+    let spans = &rendering.spans;
     let mut previous = 0;
     let mut parents = Vec::new();
-    for span in &spans {
+    for span in spans {
         if span.start < previous
             || span.start >= span.end
             || span.end > text.len()
@@ -719,14 +741,41 @@ fn nested_semantic_parts(rendering: Rendering, text: &str) -> Option<(String, Ve
         parents.push(span.end);
         previous = span.start;
     }
+    if spans.is_empty() {
+        return Some((changed(semantic_whitespace_cow(text)), Vec::new()));
+    }
     let mut boundaries = vec![0, text.len()];
-    for span in &spans {
+    for span in spans {
         boundaries.extend([span.start, span.end]);
     }
     boundaries.sort_unstable();
     boundaries.dedup();
-    let mut main = String::new();
-    let mut notes = vec![String::new(); spans.len()];
+    // Two walks: the first sizes each output, so the second allocates each once.
+    let mut capacities = vec![0; spans.len() + 1];
+    for_each_owned_piece(spans, &boundaries, |owner, piece| {
+        capacities[owner.map_or(0, |index| index + 1)] += piece.len() + 1;
+    });
+    let mut outputs: Vec<Canonical> = capacities
+        .into_iter()
+        .map(Canonical::with_capacity)
+        .collect();
+    for_each_owned_piece(spans, &boundaries, |owner, piece| {
+        let output = &mut outputs[owner.map_or(0, |index| index + 1)];
+        output.push(&text[piece]);
+        output.pending = true;
+    });
+    let mut outputs = outputs.into_iter().map(|output| output.text);
+    let main = outputs.next();
+    Some((main, outputs.filter(|note| !note.is_empty()).collect()))
+}
+
+/// Each piece between span boundaries, with the innermost note that owns it (`None`: the
+/// main text). Pieces inside a marker belong to nothing.
+fn for_each_owned_piece(
+    spans: &[Span],
+    boundaries: &[usize],
+    mut visit: impl FnMut(Option<usize>, Range<usize>),
+) {
     let mut active: Vec<usize> = Vec::new();
     let mut next = 0;
     for window in boundaries.windows(2) {
@@ -755,27 +804,111 @@ fn nested_semantic_parts(rendering: Rendering, text: &str) -> Option<(String, Ve
             .rev()
             .copied()
             .find(|&index| spans[index].kind == Kind::Note);
-        let output = owner.map_or(&mut main, |index| &mut notes[index]);
-        output.push_str(&text[start..end]);
-        output.push(' ');
+        visit(owner, start..end);
     }
-    Some((
-        semantic_whitespace(&main),
-        notes
-            .into_iter()
-            .map(|note| semantic_whitespace(&note))
-            .filter(|note| !note.is_empty())
-            .collect(),
-    ))
+}
+
+/// Text with BOMs dropped and whitespace collapsed to single inner spaces, built in one pass.
+struct Canonical {
+    text: String,
+    /// A space is due before the next kept character, if any text precedes it.
+    pending: bool,
+}
+
+impl Canonical {
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            text: String::with_capacity(capacity),
+            pending: false,
+        }
+    }
+
+    fn push(&mut self, piece: &str) {
+        let mut run = 0;
+        let mut at = 0;
+        while at < piece.len() {
+            match blank_at(piece, at) {
+                Some((whitespace, len)) => {
+                    self.push_run(&piece[run..at]);
+                    at += len;
+                    run = at;
+                    self.pending |= whitespace;
+                }
+                None => at += 1,
+            }
+        }
+        self.push_run(&piece[run..]);
+    }
+
+    fn push_run(&mut self, run: &str) {
+        if run.is_empty() {
+            return;
+        }
+        if self.pending && !self.text.is_empty() {
+            self.text.push(' ');
+        }
+        self.pending = false;
+        self.text.push_str(run);
+    }
+}
+
+/// The whitespace (`true`) or U+FEFF (`false`) at byte `at`, with its length. Only the lead
+/// bytes those characters can start with are decoded; continuation bytes never match.
+#[inline]
+fn blank_at(text: &str, at: usize) -> Option<(bool, usize)> {
+    match text.as_bytes()[at] {
+        b'\t'..=b'\r' | b' ' => Some((true, 1)),
+        0xC2 | 0xE1 | 0xE2 | 0xE3 | 0xEF => {
+            let c = text[at..].chars().next()?;
+            if c == '\u{FEFF}' {
+                Some((false, c.len_utf8()))
+            } else {
+                c.is_whitespace().then_some((true, c.len_utf8()))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn changed(text: Cow<'_, str>) -> Option<String> {
+    match text {
+        Cow::Borrowed(_) => None,
+        Cow::Owned(text) => Some(text),
+    }
 }
 
 fn semantic_whitespace(text: &str) -> String {
-    text.chars()
-        .filter(|&c| c != '\u{FEFF}')
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    semantic_whitespace_cow(text).into_owned()
+}
+
+/// `text` without U+FEFF, split on Unicode whitespace and joined by single spaces. Borrowed
+/// when that is `text` itself; otherwise one allocation that never grows.
+pub(crate) fn semantic_whitespace_cow(text: &str) -> Cow<'_, str> {
+    // Whether the previous character was a space; at the start one would be leading.
+    let mut space = true;
+    for at in 0..text.len() {
+        let canonical = if text.as_bytes()[at] == b' ' {
+            !std::mem::replace(&mut space, true)
+        } else if blank_at(text, at).is_some() {
+            false
+        } else {
+            space = false;
+            true
+        };
+        if !canonical {
+            // The prefix is canonical; its last space, if any, is still pending.
+            let trailing = space && at > 0;
+            let mut out = Canonical::with_capacity(text.len());
+            out.text.push_str(&text[..at - usize::from(trailing)]);
+            out.pending = trailing;
+            out.push(&text[at..]);
+            return Cow::Owned(out.text);
+        }
+    }
+    if space && !text.is_empty() {
+        return Cow::Owned(text[..text.len() - 1].to_owned());
+    }
+    Cow::Borrowed(text)
 }
 
 fn is_hebrew_numeral(text: &str) -> bool {
@@ -1518,5 +1651,394 @@ mod tests {
             joined.annotate(htmlescape::encode_minimal(&joined), 0, "", ""),
             "<otzaria-note>הערה אחת</otzaria-note> גוף <otzaria-note>הערה שתיים</otzaria-note>"
         );
+    }
+
+    // The implementation before issue #106 (22), kept as the oracle of the one-pass rewrite.
+    fn old_semantic_whitespace(text: &str) -> String {
+        text.chars()
+            .filter(|&c| c != '\u{FEFF}')
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn old_semantic_parts(spans: NoteSpans, text: &str) -> (String, Vec<String>) {
+        if let Some(rendering) = spans.semantic_nested {
+            if let Some(parts) = old_nested_semantic_parts(rendering, text) {
+                return parts;
+            }
+        }
+        let spans = spans.plain.checked(text);
+        let mut main = String::new();
+        let mut notes = Vec::new();
+        let mut at = 0;
+        for span in spans {
+            main.push_str(&text[at..span.start]);
+            main.push(' ');
+            if span.kind == Kind::Note {
+                let body = old_semantic_whitespace(&text[span.start..span.end]);
+                if !body.is_empty() {
+                    notes.push(body);
+                }
+            }
+            at = span.end;
+        }
+        main.push_str(&text[at..]);
+        (old_semantic_whitespace(&main), notes)
+    }
+
+    fn old_nested_semantic_parts(
+        rendering: Rendering,
+        text: &str,
+    ) -> Option<(String, Vec<String>)> {
+        if rendering.crc != crc32fast::hash(text.as_bytes()) {
+            return None;
+        }
+        let spans = rendering.spans;
+        let mut previous = 0;
+        let mut parents = Vec::new();
+        for span in &spans {
+            if span.start < previous
+                || span.start >= span.end
+                || span.end > text.len()
+                || !text.is_char_boundary(span.start)
+                || !text.is_char_boundary(span.end)
+            {
+                return None;
+            }
+            while parents.last().is_some_and(|&end| end <= span.start) {
+                parents.pop();
+            }
+            if parents.last().is_some_and(|&end| span.end > end) {
+                return None;
+            }
+            parents.push(span.end);
+            previous = span.start;
+        }
+        let mut boundaries = vec![0, text.len()];
+        for span in &spans {
+            boundaries.extend([span.start, span.end]);
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        let mut main = String::new();
+        let mut notes = vec![String::new(); spans.len()];
+        let mut active: Vec<usize> = Vec::new();
+        let mut next = 0;
+        for window in boundaries.windows(2) {
+            let start = window[0];
+            let end = window[1];
+            while active
+                .last()
+                .is_some_and(|&index| spans[index].end <= start)
+            {
+                active.pop();
+            }
+            while next < spans.len() && spans[next].start <= start {
+                if spans[next].end > start {
+                    active.push(next);
+                }
+                next += 1;
+            }
+            if active
+                .iter()
+                .any(|&index| spans[index].kind == Kind::Marker)
+            {
+                continue;
+            }
+            let owner = active
+                .iter()
+                .rev()
+                .copied()
+                .find(|&index| spans[index].kind == Kind::Note);
+            let output = owner.map_or(&mut main, |index| &mut notes[index]);
+            output.push_str(&text[start..end]);
+            output.push(' ');
+        }
+        Some((
+            old_semantic_whitespace(&main),
+            notes
+                .into_iter()
+                .map(|note| old_semantic_whitespace(&note))
+                .filter(|note| !note.is_empty())
+                .collect(),
+        ))
+    }
+
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, bound: usize) -> usize {
+            (self.next() % bound as u64) as usize
+        }
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+    }
+
+    // Whitespace and look-alikes that are not (ZWSP, ZWJ, U+180E, BOM).
+    const ALPHABET: &[char] = &[
+        'א', 'ב', 'ש', '\u{05B0}', '\u{05BC}', '\u{0591}', ' ', ' ', ' ', '\u{FEFF}', '\u{00A0}',
+        '\u{2028}', '\u{2029}', '\u{3000}', '\t', '\r', '\n', '\u{000B}', '\u{000C}', '\u{0085}',
+        '\u{1680}', '\u{2003}', '\u{200A}', '\u{202F}', '\u{205F}', '\u{200B}', '\u{200D}',
+        '\u{180E}', 'a', 'Z', '1', '"', '🙂', '©', '\u{3001}', '\u{FB2A}', '\u{2019}',
+    ];
+
+    fn random_text(random: &mut XorShift, max: usize) -> String {
+        let len = random.below(max + 1);
+        (0..len).map(|_| *random.pick(ALPHABET)).collect()
+    }
+
+    #[test]
+    fn one_pass_semantic_whitespace_matches_the_old_three_pass_one() {
+        let mut random = XorShift(0x9E37_79B9_7F4A_7C15);
+        for case in 0..100_000 {
+            let text = random_text(&mut random, 24);
+            let expected = old_semantic_whitespace(&text);
+            let actual = semantic_whitespace_cow(&text);
+            assert_eq!(actual, expected, "case {case}: {text:?}");
+            assert_eq!(
+                matches!(actual, Cow::Borrowed(_)),
+                expected == text,
+                "case {case}: {text:?}"
+            );
+        }
+        for text in [
+            "",
+            " ",
+            "\u{FEFF}",
+            "א",
+            " א",
+            "א ",
+            "א  ב",
+            "א\u{FEFF}ב",
+            "א \u{FEFF} ב",
+        ] {
+            assert_eq!(semantic_whitespace_cow(text), old_semantic_whitespace(text));
+        }
+    }
+
+    fn random_rendering(random: &mut XorShift, text: &str) -> Rendering {
+        let mut cuts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+        cuts.push(text.len());
+        let mut spans: Vec<Span> = (0..random.below(5))
+            .map(|_| Span {
+                start: *random.pick(&cuts),
+                end: *random.pick(&cuts),
+                kind: if random.below(3) == 0 {
+                    Kind::Marker
+                } else {
+                    Kind::Note
+                },
+            })
+            .collect();
+        if random.below(5) != 0 {
+            spans.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
+        }
+        Rendering {
+            crc: if random.below(10) == 0 {
+                random.next() as u32
+            } else {
+                crc32fast::hash(text.as_bytes())
+            },
+            spans,
+        }
+    }
+
+    #[test]
+    fn semantic_parts_and_main_match_the_old_projection_on_random_spans() {
+        let mut random = XorShift(0xD1B5_4A32_D192_ED03);
+        for case in 0..50_000 {
+            let text = random_text(&mut random, 20);
+            let spans = NoteSpans {
+                plain: random_rendering(&mut random, &text),
+                semantic_nested: (random.below(2) == 0)
+                    .then(|| random_rendering(&mut random, &text)),
+                vocalized: None,
+            };
+            let expected = old_semantic_parts(spans.clone(), &text);
+            let (main, notes) = spans.semantic_main(&text);
+            assert_eq!(
+                (main.as_deref().unwrap_or(&text), &notes),
+                (expected.0.as_str(), &expected.1),
+                "case {case}: {text:?} {spans:?}"
+            );
+            assert_eq!(spans.semantic_parts(&text), expected, "case {case}");
+        }
+    }
+
+    #[test]
+    fn book_spans_project_like_the_old_code_and_need_no_second_normalization() {
+        const PIECES: &[&str] = &[
+            "תורה",
+            "וַיֹּאמֶר",
+            " ",
+            "  ",
+            "\u{FEFF}",
+            "\u{00A0}",
+            "\t",
+            "\u{3000}",
+            "\u{2028}",
+            "\n",
+            "<i class=\"footnote\">",
+            "<i class='footnote'>",
+            "</i>",
+            "<sup>12</sup>",
+            "<sup class=\"footnote-marker\">א</sup>",
+            "<sup>",
+            "</sup>",
+            "<b>",
+            "</b>",
+            "&nbsp;",
+            "<h2>",
+            "</h2>",
+            "🙂",
+            "<i class=\"footnote\">הערה \u{00A0} קצרה</i>",
+            "<i class='footnote'>חיצון <i class='footnote'>פנימי</i>\u{FEFF} עוד</i>",
+        ];
+        let directory = tempfile::TempDir::new().unwrap();
+        let mut random = XorShift(0x2545_F491_4F6C_DD1D);
+        let mut notes_seen = 0;
+        for case in 0..1_500 {
+            let text: String = (0..random.below(40))
+                .map(|_| *random.pick(PIECES))
+                .collect();
+            let mut book = BookNotes::new(directory.path());
+            book.push_text(&text).unwrap();
+            let mut reader = book.reader().unwrap();
+            let mut offset = 0;
+            for raw in text.split('\n') {
+                let (plain, vocalized) = normalize_line_for_indexing(raw);
+                let ranges = reader.line(offset, raw.len()).unwrap();
+                offset += raw.len() + 1;
+                let expected = old_semantic_parts(ranges.normalize(raw, &plain, None), &plain);
+                notes_seen += expected.1.len();
+                // The indexing passes reuse the spans normalized with the vocalized text.
+                let spans = ranges.normalize(raw, &plain, vocalized.as_deref());
+                let (main, notes) = spans.semantic_main(&plain);
+                assert_eq!(
+                    (main.as_deref().unwrap_or(&plain), &notes),
+                    (expected.0.as_str(), &expected.1),
+                    "case {case}: {raw:?}"
+                );
+                let empty = LineNotes::default().normalize(raw, &plain, None);
+                assert_eq!(
+                    empty.clone().semantic_parts(&plain),
+                    old_semantic_parts(empty, &plain)
+                );
+                let html = NoteSpans::from_html(raw, &plain, None);
+                assert_eq!(
+                    html.clone().semantic_parts(&plain),
+                    old_semantic_parts(html, &plain)
+                );
+            }
+        }
+        assert!(notes_seen > 1_000, "{notes_seen}");
+    }
+
+    #[test]
+    fn canonical_text_is_borrowed_and_other_text_takes_one_allocation() {
+        use crate::allocation_counter::{measure, Usage};
+        let canonical = vec!["תורה"; 120].join(" ");
+        let (projected, Usage { bytes, calls, .. }) =
+            measure(|| semantic_whitespace_cow(&canonical));
+        assert!(matches!(projected, Cow::Borrowed(_)));
+        assert_eq!((bytes, calls), (0, 0));
+        let (parts, Usage { bytes, calls, .. }) =
+            measure(|| NoteSpans::default().semantic_main(&canonical));
+        assert_eq!(parts, (None, Vec::new()));
+        assert_eq!((bytes, calls), (0, 0));
+        for messy in [
+            format!(" {canonical}"),
+            format!("{canonical} "),
+            canonical.replacen(' ', "  ", 7),
+            canonical.replacen(' ', "\u{00A0}", 1),
+            format!("\u{FEFF}{canonical}"),
+        ] {
+            let (projected, Usage { bytes, calls, .. }) =
+                measure(|| semantic_whitespace_cow(&messy));
+            assert_eq!(projected, old_semantic_whitespace(&messy));
+            assert_eq!(calls, 1, "{messy:?}");
+            assert!(bytes <= messy.len(), "{messy:?}");
+        }
+        // A note: one main text, one body, and the list that holds it.
+        let text = format!("{canonical} הערה  שוליים {canonical}");
+        let start = canonical.len() + 1;
+        let spans = NoteSpans {
+            plain: Rendering {
+                crc: crc32fast::hash(text.as_bytes()),
+                spans: vec![Span {
+                    start,
+                    end: start + "הערה  שוליים".len(),
+                    kind: Kind::Note,
+                }],
+            },
+            ..NoteSpans::default()
+        };
+        let ((main, notes), Usage { bytes, calls, .. }) = measure(|| spans.semantic_main(&text));
+        assert_eq!(notes, ["הערה שוליים"]);
+        assert_eq!(
+            main.as_deref(),
+            Some(format!("{canonical} {canonical}").as_str())
+        );
+        assert_eq!(calls, 3);
+        assert!(
+            bytes <= text.len() + 1 + 4 * std::mem::size_of::<String>(),
+            "{bytes}"
+        );
+    }
+
+    /// Allocations, bytes and time per call, old against new: issue #106's micro-benchmark.
+    #[test]
+    #[ignore = "timing; run alone with --release"]
+    fn measure_semantic_whitespace() {
+        use crate::allocation_counter::{measure, Usage};
+        const CALLS: usize = 10_000;
+        let per_call = |f: &dyn Fn() -> usize| {
+            let (_, Usage { bytes, calls, .. }) = measure(f);
+            let started = std::time::Instant::now();
+            for _ in 0..CALLS {
+                std::hint::black_box(f());
+            }
+            let nanos = started.elapsed().as_nanos() as f64 / CALLS as f64;
+            (calls, bytes, nanos)
+        };
+        for words in [12, 120, 1_200] {
+            let canonical = vec!["תורה"; words].join(" ");
+            let messy = canonical.replace(' ', "  ");
+            for (name, text) in [("canonical", &canonical), ("double-spaced", &messy)] {
+                let old = per_call(&|| old_semantic_whitespace(std::hint::black_box(text)).len());
+                let new = per_call(&|| semantic_whitespace_cow(std::hint::black_box(text)).len());
+                println!(
+                    "semantic_whitespace {name} words={words} bytes={}: old allocs={} bytes={} ns={:.0} | new allocs={} bytes={} ns={:.0}",
+                    text.len(), old.0, old.1, old.2, new.0, new.1, new.2
+                );
+            }
+            let note = format!("{canonical}<i class=\"footnote\">{canonical}</i> סוף");
+            let (plain, _) = normalize_line_for_indexing(&note);
+            let directory = tempfile::TempDir::new().unwrap();
+            let mut book = BookNotes::new(directory.path());
+            book.push_text(&note).unwrap();
+            let spans = book
+                .reader()
+                .unwrap()
+                .line(0, note.len())
+                .unwrap()
+                .normalize(&note, &plain, None);
+            let old = per_call(&|| old_semantic_parts(spans.clone(), &plain).0.len());
+            let new = per_call(&|| spans.clone().semantic_parts(&plain).0.len());
+            let main = per_call(&|| spans.semantic_main(&plain).0.map_or(0, |main| main.len()));
+            println!(
+                "semantic_parts with a note words={words}: old allocs={} bytes={} ns={:.0} | new allocs={} bytes={} ns={:.0} | semantic_main allocs={} bytes={} ns={:.0}",
+                old.0, old.1, old.2, new.0, new.1, new.2, main.0, main.1, main.2
+            );
+        }
     }
 }

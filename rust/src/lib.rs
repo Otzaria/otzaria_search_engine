@@ -16,10 +16,13 @@ mod cross_line_tests;
 mod derived_columns;
 mod display_highlight;
 mod doc_store;
+mod first_hit;
 #[cfg(feature = "flutter-bridge")]
 mod frb_generated;
 mod highlight_cache;
 mod highlight_matcher;
+// Byte-budgeted, cancellable hydration of result pages.
+mod hydration;
 mod id_lookup;
 mod pdf_layout;
 #[cfg(test)]
@@ -58,6 +61,13 @@ mod indexing_parity_tests;
 mod magic;
 mod negative_query;
 mod page_cache;
+// The identity of a benchmark run; `rust/tests` include it too, through `#[path]`.
+#[cfg(test)]
+mod perf_manifest;
+// Bounds on page sizes and query budgets one request may ask for.
+mod request_limits;
+// Opt-in per-request stage timings; `api::diagnostics` turns it on and drains it.
+mod request_trace;
 // מילוני ההרחבה של החיפוש המתקדם (תרגום ארמי↔עברי, פענוח ראשי-תיבות) —
 // מחוץ ל-crate::api כדי ש-FRB לא ינסה לגזור להם bindings.
 mod lexical_cancellation;
@@ -130,6 +140,8 @@ mod search_cancellation;
 // release index is built by one build and opened by all of them. Public for the Rust side
 // alone: the tests and tools hold the recipe to the one a model publishes.
 pub mod semantic_keys;
+#[cfg(test)]
+mod semantic_prep_golden_tests;
 pub mod semantic_source;
 
 // Offline rebuild from a verified released index and its authoritative library DB.

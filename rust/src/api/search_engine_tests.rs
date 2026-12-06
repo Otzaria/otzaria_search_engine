@@ -11975,17 +11975,21 @@ fn bounded_groups_keep_the_best_groups_in_any_arrival_order() {
 }
 
 #[test]
-fn accumulate_section_counts_respects_the_budget() {
-    let mut counts: HashMap<u64, usize> = HashMap::new();
+fn section_pre_pass_respects_the_budget() {
     // המילה הראשונה ממלאה את התקציב; סעיף חדש מהמילה השנייה נשמט עם
     // דגל, אבל סעיף שכבר נספר ממשיך להצטבר.
-    let truncated = accumulate_section_counts(&mut counts, (0..3u64).collect(), 3);
-    assert!(!truncated);
-    let truncated = accumulate_section_counts(&mut counts, HashSet::from([1u64, 99]), 3);
+    let words: [Vec<u64>; 3] = [vec![0, 1, 2], vec![1, 99], vec![]];
+    let (allowed, truncated) =
+        crate::section_scope::sections_reaching(&[0, 1, 2], 2, 3, |word, allowed| {
+            Ok(words[word]
+                .iter()
+                .copied()
+                .filter(|&s| allowed.as_ref().is_none_or(|a| a.contains(s)))
+                .collect())
+        })
+        .unwrap();
     assert!(truncated);
-    assert_eq!(counts.len(), 3);
-    assert_eq!(counts[&1], 2);
-    assert!(!counts.contains_key(&99));
+    assert_eq!(allowed.as_slice(), &[1]);
 }
 
 #[test]
@@ -12016,6 +12020,144 @@ fn bounded_groups_add_entry_evicts_worst_group() {
     );
     assert!(!bounded.groups.contains_key(&(1u8, 999_999)));
     assert_eq!(bounded.groups.len(), GROUP_COLLECTOR_MAX_GROUPS);
+}
+
+#[test]
+fn bounded_groups_evict_by_bests_that_improved_before_the_cap() {
+    // Below the cap no eviction heap is kept; once built it ranks each group's current best.
+    let mut bounded = BoundedGroups::new();
+    let cap = GROUP_COLLECTOR_MAX_GROUPS as u64;
+    for i in 0..cap {
+        bounded.add_entry((1u8, i), (10 + i, i, DocAddress::new(0, i as u32), i));
+    }
+    // The worst group improves, so the one before it is now the worst.
+    bounded.add_entry((1u8, cap - 1), (2, 0, DocAddress::new(1, 0), 0));
+    assert!(bounded.worst.is_empty());
+    bounded.add_entry((1u8, cap), (1, 1, DocAddress::new(2, 0), 1));
+    assert!(bounded.truncated);
+    assert!(bounded.groups.contains_key(&(1u8, cap)));
+    assert!(bounded.groups.contains_key(&(1u8, cap - 1)));
+    assert!(!bounded.groups.contains_key(&(1u8, cap - 2)));
+}
+
+/// [`BoundedGroups`] as it was: a sorted index of every best from the first group on.
+#[derive(Default)]
+struct EagerGroups {
+    groups: HashMap<(u8, u64), GroupAcc>,
+    index: std::collections::BTreeSet<(u64, u64, DocAddress, (u8, u64))>,
+    truncated: bool,
+}
+
+impl EagerGroups {
+    fn add_entry(&mut self, key: (u8, u64), entry: GroupEntry) {
+        if let Some(acc) = self.groups.get_mut(&key) {
+            let old = (acc.best.0, acc.best.1, acc.best.2, key);
+            acc.push(entry);
+            let new = (acc.best.0, acc.best.1, acc.best.2, key);
+            if new != old {
+                self.index.remove(&old);
+                self.index.insert(new);
+            }
+            return;
+        }
+        let acc = GroupAcc::new(entry);
+        let best = (acc.best.0, acc.best.1, acc.best.2, key);
+        if self.groups.len() >= GROUP_COLLECTOR_MAX_GROUPS {
+            self.truncated = true;
+            let worst = *self.index.last().unwrap();
+            if best >= worst {
+                return;
+            }
+            self.index.remove(&worst);
+            self.groups.remove(&worst.3);
+        }
+        self.index.insert(best);
+        self.groups.insert(key, acc);
+    }
+}
+
+type GroupSnapshot = ((u8, u64), u32, GroupEntry, Vec<GroupEntry>);
+
+fn project_groups(groups: &HashMap<(u8, u64), GroupAcc>) -> Vec<GroupSnapshot> {
+    let mut all: Vec<_> = groups
+        .iter()
+        .map(|(key, acc)| (*key, acc.count, acc.best, acc.siblings.clone()))
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn bounded_groups_match_an_eagerly_indexed_reference_past_the_cap() {
+    let mut reference = EagerGroups::default();
+    let mut bounded = BoundedGroups::new();
+    let cap = GROUP_COLLECTOR_MAX_GROUPS as u64;
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |m: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % m
+    };
+    let mut max_heap = 0;
+    for i in 0..4 * cap as u32 {
+        // Sort values fall over time, so bests keep improving past the cap; few distinct
+        // values and ids, so ties fall to the address.
+        let key = (1u8, next(cap * 3 / 2));
+        let sort_val = (4 * cap - u64::from(i)) / 4096 + next(4);
+        let entry = (sort_val, next(50), DocAddress::new(i % 7, i / 7), next(50));
+        bounded.add_entry(key, entry);
+        max_heap = max_heap.max(bounded.worst.len());
+        reference.add_entry(key, entry);
+    }
+    assert!(reference.truncated && bounded.truncated);
+    assert_eq!(
+        project_groups(&bounded.groups),
+        project_groups(&reference.groups)
+    );
+    // Stale entries are dropped in place, so the heap never outgrows its first allocation.
+    assert!(max_heap > GROUP_COLLECTOR_MAX_GROUPS, "{max_heap}");
+    assert!(max_heap <= GROUP_COLLECTOR_MAX_GROUPS * 5 / 4, "{max_heap}");
+}
+
+#[test]
+fn bounded_groups_compact_stale_entries_within_the_first_allocation() {
+    let mut reference = EagerGroups::default();
+    let mut bounded = BoundedGroups::new();
+    let cap = GROUP_COLLECTOR_MAX_GROUPS as u64;
+    let mut add = |bounded: &mut BoundedGroups, key: u64, sort_val: u64| {
+        let entry = (sort_val, key, DocAddress::new(0, key as u32), key);
+        bounded.add_entry((1, key), entry);
+        reference.add_entry((1, key), entry);
+    };
+    for i in 0..cap {
+        add(&mut bounded, i, 1_000_000 + i);
+    }
+    // A new group builds the heap, with a quarter of the cap as slack.
+    add(&mut bounded, cap, 0);
+    let first = bounded.worst.capacity();
+    assert!(first >= GROUP_COLLECTOR_MAX_GROUPS * 5 / 4, "{first}");
+    // Improving the worst groups leaves stale entries at the top until the slack fills.
+    let improved = cap / 4 + 1_000;
+    let mut compacted = false;
+    for k in 0..improved {
+        let before = bounded.worst.len();
+        add(&mut bounded, cap - 2 - k, 100 + k);
+        compacted |= bounded.worst.len() <= before;
+        assert_eq!(bounded.worst.capacity(), first);
+    }
+    assert!(compacted);
+    // Evictions skip the stale top; worse groups than the worst are turned away.
+    for k in 0..2_000 {
+        add(&mut bounded, cap + 1 + k, 500_000 + k);
+    }
+    for k in 0..100 {
+        add(&mut bounded, 2 * cap + k, 2_000_000);
+    }
+    assert_eq!(bounded.worst.capacity(), first);
+    assert!(bounded.truncated && reference.truncated);
+    assert_eq!(
+        project_groups(&bounded.groups),
+        project_groups(&reference.groups)
+    );
 }
 
 /// [`SemanticConfigKey`] and the mapping [`SearchEngine::configure_semantic`] performs.
@@ -13418,6 +13560,7 @@ mod semantic_sessions {
                 ResultsOrder::Relevance,
                 token,
                 None,
+                true,
             )
         };
         let token = SemanticCancellationToken::new();
@@ -13907,6 +14050,8 @@ mod semantic_sessions {
             assert!(response.semantic_available, "{query}");
         }
     }
+
+    include!("semantic_issue106_tests.rs");
 }
 
 /// A verification that an install overtook — it read bytes the install has since

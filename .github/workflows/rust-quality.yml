@@ -8,6 +8,7 @@ on:
       - ".github/workflows/rust-quality.yml"
       - "rust/**"
       - "tool/measure_indexing_responsiveness.py"
+      - "tool/perf_scenarios.py"
       - "lib/**"
       - "test/**"
       - "flutter_rust_bridge.yaml"
@@ -17,6 +18,7 @@ on:
       - ".github/workflows/rust-quality.yml"
       - "rust/**"
       - "tool/measure_indexing_responsiveness.py"
+      - "tool/perf_scenarios.py"
       - "lib/**"
       - "test/**"
       - "flutter_rust_bridge.yaml"
@@ -27,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-semantic-quality-${{ github.ref }}
+  group: rust-semantic-quality-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 # Line tables keep file:line in panics and backtraces while making the test
@@ -115,7 +117,12 @@ jobs:
     name: Indexing/search measurements (no timing gate)
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/refactor'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Two release builds of the crate (base and head) on a cold cache, then the runs.
+    timeout-minutes: 45
+    # Labels are read at run time, so a re-run after labelling sees the label.
+    permissions:
+      contents: read
+      pull-requests: read
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
@@ -135,12 +142,20 @@ jobs:
           python3 - <<'PYCODE'
           import os
           from pathlib import Path
-          paths = [
-              "rust/src/indexing_buffers.rs", "rust/src/indexing_diagnostics.rs",
-              "rust/src/library_indexing.rs", "rust/src/api/search_engine.rs",
-              "rust/tests/indexing_throughput.rs", "tool/measure_indexing_responsiveness.py",
-          ]
-          changed = any(not Path("base", p).exists() or Path("head", p).read_bytes() != Path("base", p).read_bytes() for p in paths)
+          # Search results can change with any engine source, dependency or the fixture.
+          watched = ["rust/src", "rust/vendor", "rust/Cargo.toml", "rust/Cargo.lock",
+                     "rust/tests/indexing_throughput.rs", "tool/measure_indexing_responsiveness.py"]
+          def files(root):
+              found = set()
+              for entry in watched:
+                  path = Path(root, entry)
+                  found |= {p.relative_to(root).as_posix() for p in ([path] if path.is_file() else path.rglob("*")) if p.is_file()}
+              return found
+          # Test-only sources (every *_tests.rs is #[cfg(test)]; api/diagnostic_test.rs is not)
+          # and documents cannot change what the matrix measures.
+          paths = {p for p in files("head") | files("base") if not p.endswith(("_tests.rs", ".md"))}
+          changed = any(not Path("base", p).exists() or not Path("head", p).exists()
+                        or Path("head", p).read_bytes() != Path("base", p).read_bytes() for p in paths)
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write(f"run={str(changed).lower()}\n")
           PYCODE
@@ -151,18 +166,30 @@ jobs:
         with:
           workspaces: head/rust -> ../../target
           save-if: ${{ github.ref == 'refs/heads/refactor' }}
-          key: indexing-release
+          # Shared with search-release-gate.yml, which restores it.
+          shared-key: indexing-release
       # The same command the measurement script builds with.
       - name: Build the benchmark to save the cache
         if: github.event_name != 'pull_request'
         run: >
           cargo test --manifest-path head/rust/Cargo.toml --locked --release
           --test indexing_throughput --no-run
-      - name: Compare identical fixtures with two-core and available-core affinity
+      # Indexing under 2/4/8-core affinity, then the search matrix. Result digests that differ
+      # from the base fail the job (label an intended change `perf-result-change` and re-run);
+      # timings only add warning annotations.
+      - name: Compare identical fixtures with constrained and available-core affinity
         if: github.event_name == 'pull_request' && steps.changed.outputs.run == 'true'
-        run: >
-          python3 head/tool/measure_indexing_responsiveness.py
-          --base base --head head --out "${{ runner.temp }}/indexing-measurements"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          allow=
+          if gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name' | grep -qx perf-result-change; then
+            allow=--allow-result-change
+          fi
+          python3 head/tool/measure_indexing_responsiveness.py \
+            --base base --head head --out "${{ runner.temp }}/indexing-measurements" $allow
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name == 'pull_request' && steps.changed.outputs.run == 'true'
         with:
@@ -171,6 +198,33 @@ jobs:
             ${{ runner.temp }}/indexing-measurements/environment.json
             ${{ runner.temp }}/indexing-measurements/samples.jsonl
             ${{ runner.temp }}/indexing-measurements/medians.json
+            ${{ runner.temp }}/indexing-measurements/search-matrix.json
+            ${{ runner.temp }}/indexing-measurements/adapter-unsupported.txt
+
+  # The library type-checked for a 32-bit target: offsets, limits and sizes that do not fit
+  # a 32-bit usize. The application's configuration, with no tests or semantic backend.
+  check-32-bit:
+    name: 32-bit compile (i686)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          save-if: ${{ github.ref == 'refs/heads/refactor' }}
+          key: i686
+      # The C in zstd-sys and dart-sys (flutter-bridge) builds for i686 with the multilib compiler.
+      - name: Install the 32-bit C toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-multilib
+      - name: Check the library for i686
+        run: >
+          cargo check --manifest-path rust/Cargo.toml --locked --lib
+          --no-default-features --features sqlite-host,flutter-bridge
+          --target i686-unknown-linux-gnu
 
   headless-core:
     name: Headless shared core (${{ matrix.os }})

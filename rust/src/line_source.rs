@@ -372,6 +372,8 @@ pub(crate) struct IndexingText {
     pub data_uri_rows: crate::indexing_buffers::OrdinalBuffer,
     /// The book has `line_note` rows, put back in its text.
     pub has_notes: bool,
+    /// The longest row as pushed to `text`: no line of the text is longer.
+    pub max_row_bytes: usize,
 }
 
 /// Streams valid notes in line/note order, decoding bodies as strictly as source rows.
@@ -524,6 +526,18 @@ impl LineStore {
             at_line_index: HashMap::new(),
             data_uri_books: HashMap::new(),
         })
+    }
+
+    fn clear_book_caches(&mut self) {
+        self.books.clear();
+        self.book_bytes = 0;
+        self.at_line_index = HashMap::new();
+        self.data_uri_books = HashMap::new();
+    }
+
+    /// The file this connection opened is still at its path, unchanged since.
+    fn is_unchanged(&self) -> bool {
+        self.scan_stamp.is_some() && self.scan_stamp == scan_file_stamp(&self.path)
     }
 
     /// Closes the connection now, so the file can be replaced as soon as this returns.
@@ -885,7 +899,9 @@ impl LineStore {
                     }
                 }
                 first_row_bom |= book.rows == 0 && bytes.starts_with(BOM);
-                book.text.push_str(&prepare_row(&bytes, false))?;
+                let row = prepare_row(&bytes, false);
+                book.max_row_bytes = book.max_row_bytes.max(row.len());
+                book.text.push_str(&row)?;
                 book.rows += 1;
             }
             if let Some(query) = &mut note_query {
@@ -1355,6 +1371,11 @@ struct Global {
     /// Open [`ScanSession`]s: suspending or moving the source waits for them to close.
     scans: u32,
     scan_validity: Vec<Weak<AtomicBool>>,
+    /// Idle scan connections kept between the sessions of a batch, by their generation.
+    scan_pool: Vec<(u64, LineStore)>,
+    /// Live [`ScanRetention`]s and the most connections they keep.
+    scan_retention: u32,
+    scan_pool_cap: usize,
 }
 
 impl Global {
@@ -1378,6 +1399,9 @@ impl Global {
             content_epoch: 0,
             scans: 0,
             scan_validity: Vec::new(),
+            scan_pool: Vec::new(),
+            scan_retention: 0,
+            scan_pool_cap: 0,
         }
     }
 }
@@ -1430,6 +1454,10 @@ impl Global {
     }
 
     fn invalidate_scans(&mut self) {
+        self.close_scan_pool();
+        // After a suspension or a new file, books open and close their own connections
+        // again until the next batch, so the file stays free between them.
+        self.scan_pool_cap = 0;
         for valid in self
             .scan_validity
             .drain(..)
@@ -1437,6 +1465,24 @@ impl Global {
         {
             valid.store(false, Ordering::Release);
         }
+    }
+
+    /// Closed under the source's lock, so a suspension returns with no connection open.
+    fn close_scan_pool(&mut self) {
+        for (_, store) in self.scan_pool.drain(..) {
+            store.close();
+        }
+    }
+
+    /// A pooled connection of `generation`; those of an older one are closed.
+    fn take_pooled(&mut self, generation: u64) -> Option<LineStore> {
+        while let Some((pooled, store)) = self.scan_pool.pop() {
+            if pooled == generation {
+                return Some(store);
+            }
+            store.close();
+        }
+        None
     }
 
     fn advance_generation(&mut self) {
@@ -1763,11 +1809,9 @@ pub(crate) fn release_memory() {
     for source in Source::all() {
         let mut g = global(source);
         g.scan_codec = None;
+        g.close_scan_pool();
         if let Some(store) = g.store.as_mut() {
-            store.books.clear();
-            store.book_bytes = 0;
-            store.at_line_index = HashMap::new();
-            store.data_uri_books = HashMap::new();
+            store.clear_book_caches();
             store.conn.flush_prepared_statement_cache();
             let _ = store.conn.execute_batch("PRAGMA shrink_memory");
         }
@@ -1938,29 +1982,48 @@ impl ScanSession {
         self.generation
     }
 
-    /// Runs `f` on one of the session's connections, opening one when all are busy.
+    /// Runs `f` on one of the session's connections, else on one a batch keeps, opening
+    /// one when none is free.
     pub(crate) fn read<R>(
         &self,
         f: impl FnOnce(&mut LineStore) -> Result<R>,
     ) -> std::result::Result<R, SourceUnavailable> {
-        let cached = {
-            let g = global(self.source);
+        let (cached, idle, pooled) = {
+            let mut g = global(self.source);
             if !self.is_current() || g.suspend_depth > 0 || !g.owner_ports.is_empty() {
                 return Err(SourceUnavailable::Suspended);
             }
-            g.scan_codec.clone()
+            let idle = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
+            let pooled = match idle {
+                Some(_) => None,
+                None => g.take_pooled(self.generation),
+            };
+            (g.scan_codec.clone(), idle, pooled)
         };
-        let idle = self.idle.lock().unwrap_or_else(|p| p.into_inner()).pop();
-        let mut store = match idle {
+        // A file replaced or written at the same path gets a connection of its own.
+        let pooled = pooled.and_then(|store| {
+            if store.is_unchanged() {
+                crate::indexing_diagnostics::source_reuse();
+                Some(store)
+            } else {
+                store.close();
+                None
+            }
+        });
+        let mut store = match idle.or(pooled) {
             Some(store) => store,
             None => {
-                LineStore::open_with_scan_codec(&self.path, self.mode, cached).map_err(|err| {
-                    if is_busy(&err) {
-                        return SourceUnavailable::Busy;
-                    }
-                    log::warn!("{:?} scan connection failed: {err:#}", self.source);
-                    SourceUnavailable::Failed
-                })?
+                let started = Instant::now();
+                let store = LineStore::open_with_scan_codec(&self.path, self.mode, cached)
+                    .map_err(|err| {
+                        if is_busy(&err) {
+                            return SourceUnavailable::Busy;
+                        }
+                        log::warn!("{:?} scan connection failed: {err:#}", self.source);
+                        SourceUnavailable::Failed
+                    })?;
+                crate::indexing_diagnostics::source_open(started.elapsed());
+                store
             }
         };
         let result = f(&mut store);
@@ -2010,12 +2073,27 @@ impl ScanSession {
 
 impl Drop for ScanSession {
     fn drop(&mut self) {
-        for store in self
-            .idle
-            .get_mut()
-            .unwrap_or_else(|p| p.into_inner())
-            .drain(..)
+        let mut idle = std::mem::take(self.idle.get_mut().unwrap_or_else(|p| p.into_inner()));
         {
+            let mut g = global(self.source);
+            if self.is_current()
+                && g.generation == self.generation
+                && g.suspend_depth == 0
+                && g.owner_ports.is_empty()
+                && g.scan_retention > 0
+            {
+                // Only connections outside a transaction: a pooled one must hold no lock.
+                idle.retain(|store| store.conn.is_autocommit());
+                while g.scan_pool.len() < g.scan_pool_cap {
+                    let Some(mut store) = idle.pop() else {
+                        break;
+                    };
+                    store.clear_book_caches();
+                    g.scan_pool.push((self.generation, store));
+                }
+            }
+        }
+        for store in idle {
             store.close();
         }
         let mut g = global(self.source);
@@ -2026,6 +2104,33 @@ impl Drop for ScanSession {
         drop(g);
         self.source.scans_done().notify_all();
     }
+}
+
+/// Keeps up to `cap` idle scan connections of a source between the scan sessions of a
+/// batch, so its small books do not each open one; the last guard closes them.
+pub(crate) struct ScanRetention(Source);
+
+pub(crate) fn retain_scan_connections(source: Source, cap: usize) -> ScanRetention {
+    let mut g = global(source);
+    g.scan_retention += 1;
+    g.scan_pool_cap = g.scan_pool_cap.max(cap);
+    ScanRetention(source)
+}
+
+impl Drop for ScanRetention {
+    fn drop(&mut self) {
+        let mut g = global(self.0);
+        g.scan_retention -= 1;
+        if g.scan_retention == 0 {
+            g.scan_pool_cap = 0;
+            g.close_scan_pool();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn scan_pool_len_for_tests(source: Source) -> usize {
+    global(source).scan_pool.len()
 }
 
 /// Serializes tests that touch the process-global source.
@@ -2910,6 +3015,131 @@ mod tests {
         resume().unwrap();
         crate::library_indexing::read_library_book(Source::Library, 1, None).unwrap();
         assert_eq!(CODEC_LOADS.with(|count| count.get()), before + 2);
+        reset_for_tests();
+    }
+
+    /// Book 1 of `source` as the indexing read sees it, on a fresh scan session.
+    fn scanned_text(source: Source) -> String {
+        let session = begin_scan(source).unwrap();
+        let mut book = session
+            .read(|store| store.read_book_for_indexing(1, None, false, &|| false))
+            .unwrap()
+            .unwrap();
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut book.text.reader().unwrap(), &mut text).unwrap();
+        text
+    }
+
+    fn scan_opens() -> u64 {
+        crate::indexing_diagnostics::snapshot().source_opens
+    }
+
+    #[test]
+    fn a_batch_reuses_scan_connections_until_suspension_release_or_its_end() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE line(id INTEGER PRIMARY KEY, bookId INTEGER, lineIndex INTEGER, content TEXT);
+             INSERT INTO line VALUES(1, 1, 0, 'בראשית');"
+        ).unwrap();
+        configure(path.to_str().unwrap()).unwrap();
+        let pooled = || scan_pool_len_for_tests(Source::Library);
+        // Outside a batch every session opens and closes its own connection.
+        let before = scan_opens();
+        scanned_text(Source::Library);
+        scanned_text(Source::Library);
+        assert_eq!((scan_opens() - before, pooled()), (2, 0));
+
+        let retention = retain_scan_connections(Source::Library, 2);
+        let before = scan_opens();
+        for _ in 0..3 {
+            assert_eq!(scanned_text(Source::Library), "בראשית");
+        }
+        assert_eq!((scan_opens() - before, pooled()), (1, 1));
+        assert_eq!(global(Source::Library).scans, 0);
+        release_memory();
+        assert_eq!(pooled(), 0);
+        scanned_text(Source::Library);
+        assert_eq!(pooled(), 1);
+        // The app's closeNow: once suspended, the batch's later books keep the file free.
+        suspend();
+        assert_eq!(pooled(), 0);
+        assert!(begin_scan(Source::Library).is_err());
+        resume().unwrap();
+        let before = scan_opens();
+        scanned_text(Source::Library);
+        scanned_text(Source::Library);
+        assert_eq!((scan_opens() - before, pooled()), (2, 0));
+        // A new batch pools again; another path closes its pool too.
+        let nested = retain_scan_connections(Source::Library, 1);
+        scanned_text(Source::Library);
+        assert_eq!(pooled(), 1);
+        configure(dir.path().join("other.db").to_str().unwrap()).unwrap();
+        assert_eq!(pooled(), 0);
+        configure(path.to_str().unwrap()).unwrap();
+        scanned_text(Source::Library);
+        assert_eq!(pooled(), 0);
+        // Nested batches share the pool until the last one ends.
+        let last = retain_scan_connections(Source::Library, 1);
+        scanned_text(Source::Library);
+        drop(retention);
+        drop(nested);
+        assert_eq!(pooled(), 1);
+        drop(last);
+        assert_eq!(pooled(), 0);
+        reset_for_tests();
+    }
+
+    #[test]
+    fn a_pooled_connection_is_not_reused_for_a_replaced_or_written_file() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let write = |at: &Path, text: &str| {
+            Connection::open(at)
+                .unwrap()
+                .execute_batch(&format!(
+                    "CREATE TABLE line(id INTEGER PRIMARY KEY, bookId INTEGER, lineIndex INTEGER, content TEXT);
+                     INSERT INTO line VALUES(1, 1, 0, '{text}');"
+                ))
+                .unwrap();
+        };
+        let path = dir.path().join("library.db");
+        write(&path, "ישן");
+        configure(path.to_str().unwrap()).unwrap();
+        let retention = retain_scan_connections(Source::Library, 1);
+        assert_eq!(scanned_text(Source::Library), "ישן");
+        #[cfg(unix)]
+        {
+            // Replaced under the same path without a refresh: the old inode stays readable.
+            let replacement = dir.path().join("new.db");
+            write(&replacement, "חדש");
+            std::fs::rename(&replacement, &path).unwrap();
+            let before = scan_opens();
+            assert_eq!(scanned_text(Source::Library), "חדש");
+            assert_eq!(scan_opens() - before, 1);
+        }
+        drop(retention);
+
+        // The app keeps writing the user-books database between books.
+        let user_books = dir.path().join("user_books.db");
+        let app = Connection::open(&user_books).unwrap();
+        app.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE line(id INTEGER PRIMARY KEY, bookId INTEGER, lineIndex INTEGER, content TEXT);
+             INSERT INTO line VALUES(1, 1, 0, 'א');",
+        )
+        .unwrap();
+        configure_user_books(Some(user_books.to_str().unwrap())).unwrap();
+        let retention = retain_scan_connections(Source::UserBooks, 1);
+        assert_eq!(scanned_text(Source::UserBooks), "א");
+        app.execute_batch("INSERT INTO line VALUES(2, 1, 1, 'ב')")
+            .unwrap();
+        assert_eq!(scanned_text(Source::UserBooks), "א\nב");
+        drop(retention);
+        assert_eq!(scan_pool_len_for_tests(Source::UserBooks), 0);
         reset_for_tests();
     }
 

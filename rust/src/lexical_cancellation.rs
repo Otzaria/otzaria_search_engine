@@ -16,9 +16,13 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use tantivy::query::{EnableScoring, Explanation, Query, Scorer, Weight};
 use tantivy::{DocId, DocSet, Score, SegmentReader, TantivyError, TERMINATED};
+
+use crate::request_trace::Trace;
+use crate::search_cancellation::SearchCancellation;
 
 /// Documents a scorer passes between two looks at its flag.
 const CHECK_EVERY: u32 = 4_096;
@@ -47,9 +51,12 @@ impl fmt::Display for LexicalSearchCancelled {
 
 impl std::error::Error for LexicalSearchCancelled {}
 
+#[derive(Default)]
 struct Entry {
     flag: Arc<AtomicBool>,
     running: usize,
+    /// When the first cancel came, while tracing was on.
+    cancelled_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -78,54 +85,56 @@ pub(crate) struct LexicalCancellations(Mutex<Registry>);
 
 impl LexicalCancellations {
     /// Starts one call of request `id`; no id, no cancellation.
+    #[track_caller]
     pub(crate) fn begin(&self, id: Option<u32>) -> LexicalRequest<'_> {
+        let trace = Trace::begin(id);
         let Some(id) = id else {
             return LexicalRequest {
                 flag: None,
                 registry: self,
                 id: None,
+                trace,
             };
         };
         let mut registry = self.0.lock().unwrap();
-        let entry = registry.entries.entry(id).or_insert_with(|| Entry {
-            flag: Arc::default(),
-            running: 0,
-        });
+        let entry = registry.entries.entry(id).or_default();
         entry.running += 1;
         LexicalRequest {
             flag: Some(Arc::clone(&entry.flag)),
             registry: self,
             id: Some(id),
+            trace,
         }
     }
 
     /// Stops every call of request `id`, running or still to come.
     pub(crate) fn cancel(&self, id: u32) {
         let mut registry = self.0.lock().unwrap();
-        let entry = registry.entries.entry(id).or_insert_with(|| Entry {
-            flag: Arc::default(),
-            running: 0,
-        });
+        let entry = registry.entries.entry(id).or_default();
         let first = !entry.flag.swap(true, Ordering::Relaxed);
+        if first && crate::request_trace::enabled() {
+            entry.cancelled_at = Some(Instant::now());
+        }
         if first && entry.running == 0 {
             registry.remember(id);
         }
     }
 
-    fn end(&self, id: u32) {
+    /// Ends one call of `id`, and says when its cancel came, if traced.
+    fn end(&self, id: u32) -> Option<Instant> {
         let mut registry = self.0.lock().unwrap();
-        let Some(entry) = registry.entries.get_mut(&id) else {
-            return;
-        };
+        let entry = registry.entries.get_mut(&id)?;
         entry.running -= 1;
+        let cancelled_at = entry.cancelled_at;
         if entry.running > 0 {
-            return;
+            return cancelled_at;
         }
         if entry.flag.load(Ordering::Relaxed) {
             registry.remember(id);
         } else {
             registry.entries.remove(&id);
         }
+        cancelled_at
     }
 
     #[cfg(test)]
@@ -139,31 +148,73 @@ pub(crate) struct LexicalRequest<'a> {
     flag: Option<Arc<AtomicBool>>,
     registry: &'a LexicalCancellations,
     id: Option<u32>,
+    trace: Option<Arc<Trace>>,
+}
+
+/// What a scan watches: a request id's flag, or a semantic search's token.
+#[derive(Clone)]
+enum Signal {
+    Flag(Arc<AtomicBool>),
+    Semantic(SearchCancellation),
+}
+
+impl Signal {
+    #[inline]
+    fn is_set(&self) -> bool {
+        match self {
+            Signal::Flag(flag) => flag.load(Ordering::Relaxed),
+            Signal::Semantic(token) => token.is_cancelled(),
+        }
+    }
 }
 
 thread_local! {
-    static CURRENT: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Option<Signal>> = const { RefCell::new(None) };
 }
 
-/// Cancellation shared with parallel hydration workers.
+/// Cancellation shared with parallel hydration workers, with the request's trace.
 #[derive(Clone, Default)]
-pub(crate) struct LexicalFlag(Option<Arc<AtomicBool>>);
+pub(crate) struct LexicalFlag(Option<Signal>, Option<Arc<Trace>>);
 
 impl LexicalFlag {
     pub(crate) fn shared(flag: &Arc<AtomicBool>) -> Self {
-        Self(Some(Arc::clone(flag)))
+        Self(Some(Signal::Flag(Arc::clone(flag))), None)
+    }
+
+    /// A semantic search's token, so that its lexical work stops with it.
+    pub(crate) fn from_semantic(token: &SearchCancellation) -> Self {
+        Self(Some(Signal::Semantic(token.clone())), None)
     }
 
     pub(crate) fn current() -> Self {
-        Self(CURRENT.with(|current| current.borrow().clone()))
+        Self(
+            CURRENT.with(|current| current.borrow().clone()),
+            crate::request_trace::current(),
+        )
+    }
+
+    /// Makes this the current thread's cancellation until the guard drops.
+    pub(crate) fn enter(&self) -> impl Drop {
+        RestoreScope(
+            CURRENT.with(|current| current.replace(self.0.clone())),
+            crate::request_trace::enter(&self.1),
+        )
+    }
+
+    /// Counts a cache lookup for the request's trace, on whichever thread it runs.
+    #[inline]
+    pub(crate) fn note_cache(&self, cache: crate::request_trace::Cache, hit: bool) {
+        if let Some(trace) = &self.1 {
+            trace.note_cache(cache, hit);
+        }
+    }
+
+    pub(crate) fn is_set(&self) -> bool {
+        self.0.as_ref().is_some_and(Signal::is_set)
     }
 
     pub(crate) fn check(&self) -> anyhow::Result<()> {
-        if self
-            .0
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-        {
+        if self.is_set() {
             return Err(LexicalSearchCancelled.into());
         }
         Ok(())
@@ -171,16 +222,16 @@ impl LexicalFlag {
 
     pub(crate) fn check_tantivy(&self) -> tantivy::Result<()> {
         match &self.0 {
-            Some(flag) => cancelled(flag),
+            Some(signal) => cancelled(signal),
             None => Ok(()),
         }
     }
 
     pub(crate) fn wrap(&self, query: Box<dyn Query>) -> Box<dyn Query> {
         match &self.0 {
-            Some(flag) => Box::new(CancellableQuery {
+            Some(signal) => Box::new(CancellableQuery {
                 inner: query,
-                flag: Arc::clone(flag),
+                signal: signal.clone(),
             }),
             None => query,
         }
@@ -191,24 +242,32 @@ pub(crate) fn check_current() -> anyhow::Result<()> {
     LexicalFlag::current().check()
 }
 
-struct RestoreScope(Option<Arc<AtomicBool>>);
+struct RestoreScope(Option<Signal>, Option<crate::request_trace::Restore>);
 
 impl Drop for RestoreScope {
     fn drop(&mut self) {
         CURRENT.with(|current| *current.borrow_mut() = self.0.take());
+        drop(self.1.take());
     }
 }
 
 impl LexicalRequest<'_> {
     pub(crate) fn enter(&self) -> impl Drop {
-        RestoreScope(CURRENT.with(|current| current.replace(self.flag.clone())))
+        RestoreScope(
+            CURRENT.with(|current| current.replace(self.signal())),
+            crate::request_trace::enter(&self.trace),
+        )
     }
 
     /// Carries cancellation through query preparation and restores nested callers.
     pub(crate) fn scope<T>(&self, run: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
         self.check()?;
-        let _restore = RestoreScope(CURRENT.with(|current| current.replace(self.flag.clone())));
+        let _restore = self.enter();
         self.finish(run())
+    }
+
+    fn signal(&self) -> Option<Signal> {
+        self.flag.clone().map(Signal::Flag)
     }
 
     pub(crate) fn is_cancelled(&self) -> bool {
@@ -227,16 +286,19 @@ impl LexicalRequest<'_> {
     /// `result`, unless the request was cancelled while it ran: a cancelled scan
     /// may have stopped early, so its result is never handed out.
     pub(crate) fn finish<T>(&self, result: anyhow::Result<T>) -> anyhow::Result<T> {
+        if let (Some(trace), Err(_)) = (&self.trace, &result) {
+            trace.fail();
+        }
         self.check()?;
         result
     }
 
     /// `query`, stopping its segment scans once the request is cancelled.
     pub(crate) fn wrap(&self, query: Box<dyn Query>) -> Box<dyn Query> {
-        match &self.flag {
-            Some(flag) => Box::new(CancellableQuery {
+        match self.signal() {
+            Some(signal) => Box::new(CancellableQuery {
                 inner: query,
-                flag: Arc::clone(flag),
+                signal,
             }),
             None => query,
         }
@@ -245,14 +307,15 @@ impl LexicalRequest<'_> {
 
 impl Drop for LexicalRequest<'_> {
     fn drop(&mut self) {
-        if let Some(id) = self.id {
-            self.registry.end(id);
+        let cancelled_at = self.id.and_then(|id| self.registry.end(id));
+        if let Some(trace) = self.trace.take() {
+            trace.finish(self.is_cancelled(), cancelled_at);
         }
     }
 }
 
-fn cancelled(flag: &AtomicBool) -> tantivy::Result<()> {
-    if flag.load(Ordering::Relaxed) {
+fn cancelled(signal: &Signal) -> tantivy::Result<()> {
+    if signal.is_set() {
         return Err(TantivyError::InternalError(
             LexicalSearchCancelled::MESSAGE.to_string(),
         ));
@@ -260,18 +323,18 @@ fn cancelled(flag: &AtomicBool) -> tantivy::Result<()> {
     Ok(())
 }
 
-/// `inner`, whose scans stop and fail once `flag` is raised. Its `Debug` is the
+/// `inner`, whose scans stop and fail once `signal` is raised. Its `Debug` is the
 /// inner query's: the page cache keys on it, and a cancelled scan stores nothing.
 struct CancellableQuery {
     inner: Box<dyn Query>,
-    flag: Arc<AtomicBool>,
+    signal: Signal,
 }
 
 impl Clone for CancellableQuery {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.box_clone(),
-            flag: Arc::clone(&self.flag),
+            signal: self.signal.clone(),
         }
     }
 }
@@ -284,10 +347,10 @@ impl fmt::Debug for CancellableQuery {
 
 impl Query for CancellableQuery {
     fn weight(&self, enable_scoring: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
-        cancelled(&self.flag)?;
+        cancelled(&self.signal)?;
         Ok(Box::new(CancellableWeight {
             inner: self.inner.weight(enable_scoring)?,
-            flag: Arc::clone(&self.flag),
+            signal: self.signal.clone(),
         }))
     }
 
@@ -298,15 +361,15 @@ impl Query for CancellableQuery {
 
 struct CancellableWeight {
     inner: Box<dyn Weight>,
-    flag: Arc<AtomicBool>,
+    signal: Signal,
 }
 
 impl Weight for CancellableWeight {
     fn scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<Box<dyn Scorer>> {
-        cancelled(&self.flag)?;
+        cancelled(&self.signal)?;
         Ok(Box::new(CancellableScorer {
             inner: self.inner.scorer(reader, boost)?,
-            flag: Arc::clone(&self.flag),
+            signal: self.signal.clone(),
             until_check: CHECK_EVERY,
             stopped: false,
         }))
@@ -317,9 +380,9 @@ impl Weight for CancellableWeight {
     }
 
     fn count(&self, reader: &SegmentReader) -> tantivy::Result<u32> {
-        cancelled(&self.flag)?;
+        cancelled(&self.signal)?;
         let count = self.inner.count(reader)?;
-        cancelled(&self.flag)?;
+        cancelled(&self.signal)?;
         Ok(count)
     }
 
@@ -334,7 +397,7 @@ impl Weight for CancellableWeight {
             callback(doc, scorer.score());
             doc = scorer.advance();
         }
-        cancelled(&self.flag)
+        cancelled(&self.signal)
     }
 
     fn for_each_no_score(
@@ -351,7 +414,7 @@ impl Weight for CancellableWeight {
                 break;
             }
         }
-        cancelled(&self.flag)
+        cancelled(&self.signal)
     }
 
     // Delegated so the inner weight keeps its block-max pruning; once cancelled,
@@ -362,28 +425,28 @@ impl Weight for CancellableWeight {
         reader: &SegmentReader,
         callback: &mut dyn FnMut(DocId, Score) -> Score,
     ) -> tantivy::Result<()> {
-        cancelled(&self.flag)?;
+        cancelled(&self.signal)?;
         self.inner
             .for_each_pruning(threshold, reader, &mut |doc, score| {
-                if self.flag.load(Ordering::Relaxed) {
+                if self.signal.is_set() {
                     return Score::MAX;
                 }
                 callback(doc, score)
             })?;
-        cancelled(&self.flag)
+        cancelled(&self.signal)
     }
 }
 
 struct CancellableScorer {
     inner: Box<dyn Scorer>,
-    flag: Arc<AtomicBool>,
+    signal: Signal,
     until_check: u32,
     stopped: bool,
 }
 
 impl CancellableScorer {
     fn stop_if_cancelled(&mut self) -> bool {
-        if !self.stopped && self.flag.load(Ordering::Relaxed) {
+        if !self.stopped && self.signal.is_set() {
             self.stopped = true;
         }
         self.stopped
@@ -537,5 +600,23 @@ mod tests {
             })
             .unwrap_err();
         assert!(check_current().is_ok());
+    }
+
+    #[test]
+    fn a_semantic_token_cancels_the_scans_of_the_scope_it_entered() {
+        let index = index(20_000);
+        let searcher = index.reader().unwrap().searcher();
+        let token = SearchCancellation::default();
+        let flag = LexicalFlag::from_semantic(&token);
+        let query = {
+            let _entered = flag.enter();
+            assert!(check_current().is_ok());
+            LexicalFlag::current().wrap(Box::new(AllQuery))
+        };
+        assert_eq!(searcher.search(query.as_ref(), &Count).unwrap(), 20_000);
+        token.cancel();
+        assert!(flag.is_set() && flag.check().is_err());
+        assert!(searcher.search(query.as_ref(), &Count).is_err());
+        assert!(check_current().is_ok(), "the scope was left");
     }
 }

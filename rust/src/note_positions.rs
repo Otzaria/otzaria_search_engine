@@ -83,6 +83,17 @@ pub(crate) fn note_tokens(
     text: &str,
     notes: &[Range<usize>],
 ) -> Option<PositionedTokens> {
+    note_tokens_where(analyzer, text, notes, |_| true)
+}
+
+/// [`note_tokens`] keeping only the tokens `keep` accepts; positions and boundaries are
+/// those of all tokens, so a scan for a few words never holds the whole line's tokens.
+pub(crate) fn note_tokens_where(
+    analyzer: &mut TextAnalyzer,
+    text: &str,
+    notes: &[Range<usize>],
+    mut keep: impl FnMut(&Token) -> bool,
+) -> Option<PositionedTokens> {
     if notes.is_empty() {
         return None;
     }
@@ -118,6 +129,9 @@ pub(crate) fn note_tokens(
         }
         let mut stream = analyzer.token_stream(&text[start..end]);
         while stream.advance() {
+            if !keep(stream.token()) {
+                continue;
+            }
             let mut token = stream.token().clone();
             token.offset_from += start;
             token.offset_to += start;
@@ -374,6 +388,25 @@ mod tests {
             [0, 1]
         );
         assert!(note_tokens(&mut analyzer, "a ... b", std::slice::from_ref(&(2..5))).is_none());
+    }
+
+    #[test]
+    fn kept_tokens_are_the_matching_subset_of_all_tokens() {
+        let text = "א ב ג הערה ד ב ה ב";
+        let at = text.find("הערה ד").unwrap();
+        let notes = std::slice::from_ref(&(at..at + "הערה ד".len())).to_vec();
+        let all = note_tokens(&mut analyzer(), text, &notes).unwrap();
+        let kept = note_tokens_where(&mut analyzer(), text, &notes, |t| t.text == "ב").unwrap();
+        let view = |tokens: &[Token]| {
+            tokens
+                .iter()
+                .map(|t| (t.text.clone(), t.position, t.offset_from, t.offset_to))
+                .collect::<Vec<_>>()
+        };
+        let expected: Vec<_> = all.tokens.into_iter().filter(|t| t.text == "ב").collect();
+        assert_eq!(expected.len(), 3);
+        assert_eq!(view(&kept.tokens), view(&expected));
+        assert_eq!(kept.boundaries, all.boundaries);
     }
 
     #[test]

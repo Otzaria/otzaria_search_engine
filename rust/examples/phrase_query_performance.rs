@@ -67,7 +67,7 @@ fn query(
                     },
                     Arc::new(WordAutomaton {
                         bytes: word.as_bytes().to_vec(),
-                        prefix: prefix,
+                        prefix,
                     }),
                 )
             })

@@ -147,17 +147,86 @@ pub fn column_values(lines: &[LineRef<'_>]) -> Vec<u64> {
 }
 
 pub fn column_values_with_notes(lines: &[LineRef<'_>], notes: &[Vec<String>]) -> Vec<u64> {
+    column_values_with_note_slices(lines, notes)
+}
+
+/// [`column_values_with_notes`] over borrowed note lists.
+pub fn column_values_with_note_slices<N: AsRef<[String]> + Sync>(
+    lines: &[LineRef<'_>],
+    notes: &[N],
+) -> Vec<u64> {
     assert_eq!(lines.len(), notes.len());
     if production_chunking().embedding_text_version != 4 {
         return column_values(lines);
     }
+    keys_with_notes(&PRODUCTION_CHUNKER, lines, notes)
+}
+
+fn keys_with_notes<N: AsRef<[String]> + Sync>(
+    chunker: &Chunker,
+    lines: &[LineRef<'_>],
+    notes: &[N],
+) -> Vec<u64> {
     (0..lines.len())
         .into_par_iter()
         .map(|index| {
-            PRODUCTION_CHUNKER
-                .embedded_windows_with_notes(lines, index, &notes[index])
+            chunker
+                .embedded_windows_with_notes(lines, index, notes[index].as_ref())
                 .first()
                 .map_or(0, |window| ChunkKey::of(&window.text).column_value())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    static INDEX_CHUNKING: std::cell::RefCell<Option<ChunkerConfig>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The recipe books' chunkKey columns are prepared under: [`production_chunking`], or in tests
+/// one set on the preparing thread by [`with_index_chunking`].
+pub(crate) fn index_chunking() -> ChunkerConfig {
+    #[cfg(test)]
+    if let Some(chunking) = INDEX_CHUNKING.with(|chunking| chunking.borrow().clone()) {
+        return chunking;
+    }
+    production_chunking()
+}
+
+#[cfg(test)]
+pub(crate) fn with_index_chunking<T>(chunking: ChunkerConfig, run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            INDEX_CHUNKING.with(|chunking| chunking.borrow_mut().take());
+        }
+    }
+    INDEX_CHUNKING.with(|current| *current.borrow_mut() = Some(chunking));
+    let _reset = Reset;
+    run()
+}
+
+/// [`column_values_with_note_slices`] under `chunking`, one of [`index_chunking`]'s recipes.
+pub(crate) fn column_values_under<N: AsRef<[String]> + Sync>(
+    chunking: &ChunkerConfig,
+    lines: &[LineRef<'_>],
+    notes: &[N],
+) -> Vec<u64> {
+    if *chunking == production_chunking() {
+        return column_values_with_note_slices(lines, notes);
+    }
+    assert_eq!(lines.len(), notes.len());
+    let chunker = Chunker::new(chunking.clone()).expect("a recipe the sidecar implements");
+    if chunking.embedding_text_version == 4 {
+        return keys_with_notes(&chunker, lines, notes);
+    }
+    (0..lines.len())
+        .into_par_iter()
+        .map(|index| {
+            chunker
+                .embedded_text(lines, index)
+                .map_or(0, |text| ChunkKey::of(&text).column_value())
         })
         .collect()
 }

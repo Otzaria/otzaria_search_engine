@@ -91,6 +91,7 @@ Future<void> _build(
       target: target,
       toolchain: toolchain,
       targetDir: p.join(packageRoot, nativeBuild.cargo.crateDir, 'target'),
+      crateHash: crateHash,
       log: stdout.writeln,
     );
     if (target.os == OS.iOS) {
