@@ -111,6 +111,27 @@ pub(crate) type LibraryGeneration = [crate::line_source::SourceGeneration; 3];
 /// How many filters' scan plans are kept between searches, for one generation of the index.
 const PLAN_CACHE: usize = 16;
 
+/// Runs a semantic search's parallel planning and resolving on a pool of its own. On Rayon's
+/// global pool, which also builds every lexical search's results, a cold plan kept all the
+/// workers busy, and a lexical search started meanwhile waited for the whole plan. A caller
+/// already on a pool's worker keeps the pool it chose.
+fn on_semantic_pool<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    if rayon::current_thread_index().is_some() {
+        return work();
+    }
+    let pool = POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|index| format!("semantic-plan-{index}"))
+            .build()
+            .ok()
+    });
+    match pool {
+        Some(pool) => pool.install(work),
+        None => work(),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Set by a test, on its own thread, to make every plan fail as an unreadable index would.
@@ -853,15 +874,17 @@ impl<'a> LiveResolver<'a> {
             .collect();
         names.sort_unstable();
         names.dedup();
-        let books: HashMap<&str, Arc<BookLines>> = names
-            .into_par_iter()
-            .filter_map(|name| {
-                if cancel.is_cancelled() {
-                    return None;
-                }
-                Some((name, self.book(name).ok()??))
-            })
-            .collect();
+        let books: HashMap<&str, Arc<BookLines>> = on_semantic_pool(|| {
+            names
+                .into_par_iter()
+                .filter_map(|name| {
+                    if cancel.is_cancelled() {
+                        return None;
+                    }
+                    Some((name, self.book(name).ok()??))
+                })
+                .collect()
+        });
 
         let mut wanted: Vec<(Arc<BookLines>, usize)> = Vec::new();
         let mut repeating: Vec<(Arc<BookLines>, usize, usize)> = Vec::new();
@@ -903,8 +926,10 @@ impl<'a> LiveResolver<'a> {
             .filter(|(book, _, _)| unique.insert(&book.name))
             .map(|(book, _, _)| book)
             .collect();
-        repeat_books.par_iter().for_each(|book| {
-            self.repeats(book);
+        on_semantic_pool(|| {
+            repeat_books.par_iter().for_each(|book| {
+                self.repeats(book);
+            })
         });
         for (book, position, room) in &repeating {
             let Some(value) = self.repeat_value(book.docs[*position]) else {
@@ -1045,19 +1070,21 @@ impl<'a> LiveResolver<'a> {
                 .or_default()
                 .push((name, address));
         }
-        let books = by_segment
-            .into_par_iter()
-            .map(|(segment_ord, books)| {
-                let readers = BookInfoReaders::open(&self.searcher, segment_ord)?;
-                books
-                    .into_iter()
-                    .map(|(name, address)| Ok((name, readers.book_info(address)?)))
-                    .collect::<Result<Vec<_>, ResolveError>>()
-            })
-            .collect::<Result<Vec<_>, ResolveError>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+        let books = on_semantic_pool(|| {
+            by_segment
+                .into_par_iter()
+                .map(|(segment_ord, books)| {
+                    let readers = BookInfoReaders::open(&self.searcher, segment_ord)?;
+                    books
+                        .into_iter()
+                        .map(|(name, address)| Ok((name, readers.book_info(address)?)))
+                        .collect::<Result<Vec<_>, ResolveError>>()
+                })
+                .collect::<Result<Vec<_>, ResolveError>>()
+        })?
+        .into_iter()
+        .flatten()
+        .collect();
         let directory = Arc::new(BookDirectory { books });
         self.cache
             .lock()
@@ -2378,24 +2405,26 @@ impl LiveResolver<'_> {
         #[cfg(not(test))]
         let window_limit = LIBRARY_ARRIVALS;
         let window_budget = std::sync::atomic::AtomicUsize::new(0);
-        let read = books
-            .map(|book| {
-                if cancel.is_cancelled() {
-                    return Err(ResolveError::Cancelled);
-                }
-                if window_budget.load(std::sync::atomic::Ordering::Relaxed) > window_limit {
-                    return Ok(None);
-                }
-                let (name, postings) = book?;
-                let arrivals =
-                    self.arrivals(&name, postings, view, window_limit, &window_budget, cancel)?;
-                Ok(match arrivals {
-                    BookArrivals::TooManyWindowOccurrences => None,
-                    arrivals => Some((name, arrivals)),
+        let read = on_semantic_pool(|| {
+            books
+                .map(|book| {
+                    if cancel.is_cancelled() {
+                        return Err(ResolveError::Cancelled);
+                    }
+                    if window_budget.load(std::sync::atomic::Ordering::Relaxed) > window_limit {
+                        return Ok(None);
+                    }
+                    let (name, postings) = book?;
+                    let arrivals =
+                        self.arrivals(&name, postings, view, window_limit, &window_budget, cancel)?;
+                    Ok(match arrivals {
+                        BookArrivals::TooManyWindowOccurrences => None,
+                        arrivals => Some((name, arrivals)),
+                    })
                 })
-            })
-            // Both None (overflow) and Err stop Rayon, dropping every partial result.
-            .collect::<Result<Option<Vec<_>>, ResolveError>>();
+                // Both None (overflow) and Err stop Rayon, dropping every partial result.
+                .collect::<Result<Option<Vec<_>>, ResolveError>>()
+        });
         // Cancellation wins even if a different worker reported overflow first. It must
         // never become a cached backoff for this filter or for the whole library.
         if cancel.is_cancelled() {
