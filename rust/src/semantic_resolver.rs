@@ -3544,6 +3544,69 @@ mod tests {
         assert_eq!(of(many), (0..31).collect::<Vec<u64>>());
     }
 
+    /// The book directory is built on the semantic pool. With every worker of Rayon's global
+    /// pool busy, as a lexical search's results keep it, building it does not wait for them,
+    /// and a lexical search started during a cold plan does not wait for the plan (#6997).
+    #[test]
+    fn the_book_directory_does_not_wait_for_the_global_pool() {
+        use std::sync::{Barrier, Condvar};
+        use std::time::{Duration, Instant};
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+        for (order, key) in [(0, "/books/a.txt"), (1, "/books/b.txt")] {
+            engine
+                .add_text_book_placed(
+                    "ספר".into(),
+                    "/א".into(),
+                    key.into(),
+                    order,
+                    0,
+                    "שורה אחת ארוכה דיה לעמוד לבדה בלי הקשר".into(),
+                    None,
+                    TextStorage::InIndex,
+                    None,
+                )
+                .unwrap();
+            engine.commit().unwrap();
+        }
+        drop(engine);
+        let index = Index::open_in_dir(dir.path()).unwrap();
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .unwrap();
+        let chunk_key = live_chunk_key_field(&index.schema(), dir.path());
+        let cache = Mutex::default();
+        let resolver = LiveResolver::new(reader.searcher(), chunk_key, &cache).unwrap();
+
+        let workers = rayon::current_num_threads();
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let started = Arc::new(Barrier::new(workers + 1));
+        for _ in 0..workers {
+            let (release, started) = (Arc::clone(&release), Arc::clone(&started));
+            rayon::spawn(move || {
+                started.wait();
+                let (released, changed) = &*release;
+                let guard = released.lock().unwrap();
+                let _ = changed
+                    .wait_timeout_while(guard, Duration::from_secs(10), |released| !*released)
+                    .unwrap();
+            });
+        }
+        started.wait();
+        let clock = Instant::now();
+        let directory = resolver.directory();
+        let elapsed = clock.elapsed();
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        assert_eq!(directory.unwrap().books.len(), 2);
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "the directory waited {elapsed:?} for the global pool"
+        );
+    }
+
     /// A line of 300 distinct words, some 2,000 characters: six windows.
     fn long_line(seed: &str) -> String {
         (0..300)
