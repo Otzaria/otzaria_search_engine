@@ -731,6 +731,43 @@ fn typed_phrase_boost_survives_the_negative_query() {
     assert_eq!(rel, [1, 0]);
 }
 
+/// Otzaria/otzaria#6977: with a gap allowed, the typed words adjacent and in
+/// order outrank the same words spread over the gap, even on a far longer line.
+#[test]
+fn verbatim_phrase_outranks_the_gapped_words() {
+    let (engine, _dir) = engine_with(&[
+        "ליישב את אנשי דורו",
+        "ויש לומר כי משה רבינו היה מתאמץ בכל כחו להורות את העם הדרך אשר ילכו בה \
+         וכן היה דרכו של נח ליישב אנשי דורו ולהחזירם בתשובה שלמה ולא שמעו אליו עד \
+         שבא המבול ושטף את כל היקום אשר על פני האדמה",
+    ]);
+    let q = "ליישב אנשי דורו";
+    for distance in [1, 3] {
+        for flags in [&[][..], &["קידומות", "כתיב מלא/חסר"][..]] {
+            for any_order in [false, true] {
+                let ranked = |order| {
+                    ranked_ids(
+                        &engine,
+                        q,
+                        "",
+                        distance,
+                        HashMap::new(),
+                        options(q, flags),
+                        order,
+                        any_order,
+                    )
+                };
+                assert_eq!(ranked(ResultsOrder::Catalogue), [0, 1]);
+                assert_eq!(
+                    ranked(ResultsOrder::Relevance),
+                    [1, 0],
+                    "distance {distance}, options {flags:?}, any order {any_order}"
+                );
+            }
+        }
+    }
+}
+
 /// A phrase with nothing to expand builds the very same query in both orders.
 #[test]
 fn plain_phrase_builds_no_exact_subquery() {
