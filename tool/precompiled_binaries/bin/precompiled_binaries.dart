@@ -6,6 +6,8 @@ import 'package:code_assets/code_assets.dart';
 import 'package:ed25519_edwards/ed25519_edwards.dart' as ed;
 import 'package:path/path.dart' as p;
 
+import '../published_release.dart';
+
 import '../../../lib/src/hook/ios_deployment_target.dart';
 import '../../../lib/src/hook/package_build.dart';
 import '../../../lib/src/hook/cargo_build.dart';
@@ -121,8 +123,8 @@ Future<void> _build(
   }
 }
 
-/// Line tables go into the PDB only, so the published DLL stays the same size
-/// while crash and hang stacks from it can be symbolized.
+/// Line tables go into a separate PDB, rather than inflating the shipped DLL
+/// with debug data. Release optimizations and assertions remain unchanged.
 const _windowsSymbols = {'CARGO_PROFILE_RELEASE_DEBUG': 'line-tables-only'};
 
 void _copyPdb(File library, RustTarget target, Directory out) {
@@ -137,26 +139,15 @@ void _copyPdb(File library, RustTarget target, Directory out) {
 
 Future<void> _verify(String crateHash) async {
   final cache = Directory.systemTemp.createTempSync('precompiled_verify');
-  final failed = <String>[];
+  final List<String> failed;
   try {
-    for (final target in RustTarget.all) {
-      final fileName = target.libraryFileName(nativeBuild.cargo.libName);
-      String status;
-      try {
-        final file = await nativeBuild.precompiled.fetch(
-          crateHash: crateHash,
-          target: target,
-          fileName: fileName,
-          cacheDir: cache.path,
-          strict: true,
-        );
-        status = file == null ? 'MISSING' : 'OK';
-      } on StateError catch (error) {
-        status = 'INVALID ($error)';
-      }
-      if (status != 'OK') failed.add('$target: $status');
-      stdout.writeln('${target.triple.padRight(28)} $status');
-    }
+    failed = await verifyPublishedRelease(
+      binaries: nativeBuild.precompiled,
+      crateHash: crateHash,
+      libraryName: nativeBuild.cargo.libName,
+      cacheDir: cache.path,
+      log: stdout.writeln,
+    );
   } finally {
     cache.deleteSync(recursive: true);
   }

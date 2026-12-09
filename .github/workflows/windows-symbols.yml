@@ -1,0 +1,77 @@
+name: Windows Release Symbols
+
+# This exercises the publisher, not the source-build hook. No production key
+# or release-write permission is available to this check.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-symbols.yml'
+      - '.github/workflows/precompiled-binaries.yml'
+      - 'lib/src/hook/**'
+      - 'hook/**'
+      - 'tool/precompiled_binaries/**'
+      - 'tool/ci/check_windows_symbols.ps1'
+      - 'rust/Cargo.toml'
+      - 'rust/Cargo.lock'
+      - 'rust/build.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-symbols-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  symbols:
+    name: Release PDB on ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: tool/precompiled_binaries
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dart-lang/setup-dart@v1
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Configure clang-cl for Windows ARM
+        if: matrix.arch == 'arm64'
+        run: Add-Content $env:GITHUB_ENV 'CC=clang-cl'
+
+      - run: dart pub get
+      - run: dart analyze --fatal-infos
+
+      - name: Build publisher artifacts with a temporary test key
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          @'
+          import 'package:ed25519_edwards/ed25519_edwards.dart' as ed;
+          void main() {
+            print(ed.generateKey().privateKey.bytes
+                .map((b) => b.toRadixString(16).padLeft(2, '0')).join());
+          }
+          '@ | Set-Content test_key.dart
+          $env:PRIVATE_KEY = (& dart run test_key.dart).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'Test key generation failed' }
+          dart run bin/precompiled_binaries.dart build --target $env:TARGET --out out
+          if ($LASTEXITCODE -ne 0) { throw 'Publisher build failed' }
+
+      - name: Verify matching PDB identity, function symbols and source lines
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ../../tool/ci/check_windows_symbols.ps1 -Library "out/${env:TARGET}_search_engine.dll" -Pdb "out/${env:TARGET}_search_engine.pdb"
