@@ -122,6 +122,7 @@ Future<File> cargoBuild({
   required TargetToolchain toolchain,
   required String targetDir,
   String? crateHash,
+  Map<String, String> extraEnvironment = const {},
   void Function(String message)? log,
 }) async {
   targetDir = cargoTargetDirectory(
@@ -140,6 +141,7 @@ Future<File> cargoBuild({
       hostIsWindows: Platform.isWindows,
       crateHash: crateHash,
     ),
+    ...extraEnvironment,
   };
   // A cargo without rustup (a distribution package) builds its host target.
   final rustup = _findTool('rustup');
