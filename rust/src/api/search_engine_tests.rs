@@ -15618,6 +15618,158 @@ mod semantic_verification {
         engine.commit().unwrap();
     }
 
+    #[test]
+    fn planning_copied_text_does_not_wait_for_the_global_pool() {
+        use crate::semantic_resolver::tests::{in_pool_test_process, with_global_pool_busy};
+        use crate::semantic_resolver::LiveResolver;
+        use otzaria_semantic_search::distribution::package::PackageKind;
+        use otzaria_semantic_search::semantic::chunk_key::{ChunkKey, LineRef};
+        use otzaria_semantic_search::semantic::chunker::Chunker;
+        use otzaria_semantic_search::semantic::oxv::codec::Codec;
+        use otzaria_semantic_search::semantic::oxv::writer::{SegmentBuilder, SegmentSpec};
+        use otzaria_semantic_search::semantic::resolve::CandidateResolver;
+        use otzaria_semantic_search::semantic::segment_set::ReleaseManifest;
+        use otzaria_semantic_search::semantic::versioning::{EmbeddingWorker, VectorProvenance};
+        if !in_pool_test_process() {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let Built {
+            mut engine,
+            mut identity,
+            ..
+        } = built(&dir);
+        add_copy(&mut engine, OTHER, 1);
+
+        // More than one 65,536-slot scan batch is essential: a smaller fixture runs
+        // inline and cannot expose global-pool starvation. Two-dimensional vectors
+        // keep this a small fixture without indexing or embedding 65,537 text lines.
+        identity.model.embedding_dim = 2;
+        identity.store.store_format_version = 2;
+        let codec = Codec::i8_sym_vec(2).unwrap();
+        let segment = dir.path().join("pool-test.oxv");
+        let mut builder = SegmentBuilder::new(
+            SegmentSpec {
+                kind: PackageKind::Base,
+                identity_digest: identity.identity_digest(),
+                from_library_version: 0,
+                to_library_version: 30,
+                library_release_tag: "v30".into(),
+            },
+            codec.clone(),
+        );
+        let chunker = Chunker::new(production_chunking()).unwrap();
+        let text = chunker
+            .embedded_text(
+                &[LineRef {
+                    text: PROBE,
+                    section: 0,
+                }],
+                0,
+            )
+            .unwrap();
+        let mut keys = vec![(ChunkKey::of(&text), 1)];
+        keys.extend((0..65_536).map(|i| (ChunkKey::of(&format!("padding-{i}")), i + 2)));
+        builder.add_book(BOOK, &keys, &[], &[]).unwrap();
+        let mut sink = builder.write(&segment).unwrap();
+        for _ in &keys {
+            sink.push_f32(&[1.0, 0.0]).unwrap();
+        }
+        let written = sink.finish().unwrap();
+        let manifest = ReleaseManifest::for_segment(
+            &written,
+            &identity,
+            codec.params_sha256(),
+            VectorProvenance {
+                passage_package: identity.model.query_packages[0].clone(),
+                worker: EmbeddingWorker {
+                    backend: "pool-test".into(),
+                    device: "cpu".into(),
+                },
+            },
+            "2026-12-10T00:00:00Z".into(),
+        );
+        let vectors = dir.path().join("vectors");
+        install_package(
+            &vectors,
+            &InstallSource {
+                segment: &segment,
+                manifest_json: &manifest.to_json(),
+            },
+            &InstallExpectation {
+                identity,
+                published_manifest_sha256: None,
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let generation = otzaria_semantic_search::semantic::segment_set::info(&vectors)
+            .unwrap()
+            .unwrap()
+            .generation;
+        let view = crate::semantic_moves::SetView::open(&vectors, generation)
+            .unwrap()
+            .unwrap();
+        let mut resolver = LiveResolver::new(
+            engine.index_reader.searcher(),
+            engine.chunk_key_field,
+            &engine.semantic_resolver,
+        )
+        .unwrap();
+        let filters = SidecarSearchFilters {
+            book_paths: Some(vec![OTHER.into()]),
+            facets: None,
+            include_pdf: None,
+            line_ranges: None,
+        };
+        let planned = with_global_pool_busy(|| {
+            resolver
+                .plan(&filters, &view, &CancellationToken::new())
+                .unwrap()
+        });
+        assert!(planned.is_some(), "the copied text has a complete plan");
+        assert_eq!(
+            engine.semantic_resolver.lock().unwrap().lookups,
+            1,
+            "the copy forces the plan to scan the vector keys"
+        );
+        assert_eq!(
+            resolver
+                .unreached(Some(&filters), generation, &CancellationToken::new())
+                .unwrap()
+                .len(),
+            1,
+            "the copy adds the vector recorded in the unselected source book"
+        );
+
+        // Heading/line-range searches take another path through batch key recomputation
+        // and the same full-vector lookup. Keep that path independent of lexical workers too.
+        let range_filters = SidecarSearchFilters {
+            line_ranges: Some(vec![
+                otzaria_semantic_search::semantic::types::BookLineRange {
+                    file_path: OTHER.into(),
+                    start: 1,
+                    end: Some(2),
+                },
+            ]),
+            ..filters
+        };
+        with_global_pool_busy(|| {
+            resolver
+                .plan(&range_filters, &view, &CancellationToken::new())
+                .unwrap();
+        });
+        let slots = resolver
+            .selected_slots(Some(&range_filters), generation, &CancellationToken::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            slots.len(),
+            1,
+            "the selected copied line still resolves to its vector"
+        );
+    }
+
     /// An unfiltered search plans the whole library once a generation, and after a commit
     /// reads only the book it added.
     #[test]
