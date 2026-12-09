@@ -4013,6 +4013,15 @@ const FUZZY_BOOST_PHRASE: Score = 2000.0;
 // library, so it stays off; only the exact-token phrase boosts.
 const LEXICAL_FUZZY_EXPANDED_PHRASE_BOOST: bool = false;
 
+/// Which positional extensions the calling phrase permits. Any-order searches
+/// use only raw document positions, including for their ordered ranking bonus.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhraseExtension {
+    None,
+    PdfLayout,
+    NextLine,
+}
+
 /// The schema fields resolved together by [`SearchEngine::all_fields`]:
 /// `(title, reference, text, id, segment, isPdf, filePath, topics,
 /// textVocalized, sectionOffset, lineHash)`. The stamps are [`StampFields`].
@@ -16778,16 +16787,35 @@ impl SearchEngine {
         }
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, phrase)];
         for tier in tiers {
-            let (exact_phrase, _) = self.phrase_query_with_degrade(
-                &exact,
-                tier,
-                text_field,
-                max_expansions,
-                cross_line,
-                facets_query,
-                expansion_scope,
-                ranges,
-            )?;
+            let (exact_phrase, _) = if proximity.is_any_order() {
+                // The main query never joins documents or skips PDF markers.
+                // Keep its ordered bonus in that same positional domain; using
+                // the ordinary ordered path would award a bonus for an adjacent
+                // match found only on the next line or across a layout marker.
+                // Retain the efficient exact phrase scorer when its expansion
+                // budget permits it, without the unrelated positional extensions.
+                self.phrase_query_with_extension(
+                    &exact,
+                    tier,
+                    text_field,
+                    max_expansions,
+                    PhraseExtension::None,
+                    facets_query,
+                    expansion_scope,
+                    ranges,
+                )?
+            } else {
+                self.phrase_query_with_degrade(
+                    &exact,
+                    tier,
+                    text_field,
+                    max_expansions,
+                    cross_line,
+                    facets_query,
+                    expansion_scope,
+                    ranges,
+                )?
+            };
             clauses.push((
                 Occur::Should,
                 Box::new(ConstScoreQuery::new(
@@ -16835,13 +16863,42 @@ impl SearchEngine {
         expansion_scope: &TermExpansionScope,
         ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
+        self.phrase_query_with_extension(
+            regex_terms,
+            proximity,
+            text_field,
+            max_expansions,
+            if cross_line {
+                PhraseExtension::NextLine
+            } else {
+                PhraseExtension::PdfLayout
+            },
+            facets_query,
+            expansion_scope,
+            ranges,
+        )
+    }
+
+    /// Uses the same exact/degrade decision with the caller's positional scope.
+    #[allow(clippy::too_many_arguments)]
+    fn phrase_query_with_extension(
+        &self,
+        regex_terms: &[hebrew_query::WordPattern],
+        proximity: &Proximity,
+        text_field: Field,
+        max_expansions: u32,
+        extension: PhraseExtension,
+        facets_query: Option<&dyn Query>,
+        expansion_scope: &TermExpansionScope,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+    ) -> Result<(Box<dyn Query>, bool)> {
         let Proximity::Ordered(gaps) = proximity else {
             // Cross-line matching assumes an order; any-order stays within a line.
             return self.term_list_phrase_query(
                 regex_terms,
                 proximity,
                 text_field,
-                false,
+                PhraseExtension::None,
                 facets_query,
                 expansion_scope,
                 ranges,
@@ -16900,11 +16957,14 @@ impl SearchEngine {
                     gaps.to_vec(),
                 ))
             };
+            if extension == PhraseExtension::None {
+                return Ok((inline, false));
+            }
             let words: Vec<cross_line::CrossLineWord> = regex_terms
                 .iter()
                 .map(|p| cross_line::CrossLineWord::Pattern(p.joined()))
                 .collect();
-            if !cross_line {
+            if extension == PhraseExtension::PdfLayout {
                 return Ok((
                     self.with_pdf_layout(inline, text_field, &words, gaps, facets_query, ranges)?,
                     false,
@@ -16931,7 +16991,7 @@ impl SearchEngine {
             regex_terms,
             proximity,
             text_field,
-            cross_line,
+            extension,
             facets_query,
             expansion_scope,
             ranges,
@@ -16945,16 +17005,16 @@ impl SearchEngine {
         regex_terms: &[hebrew_query::WordPattern],
         proximity: &Proximity,
         text_field: Field,
-        cross_line: bool,
+        extension: PhraseExtension,
         facets_query: Option<&dyn Query>,
         expansion_scope: &TermExpansionScope,
         ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
-        // Materialize every *distinct* branch set once, in parallel, only
-        // after the exact engine is known to be unusable. This is the costly
-        // work the fallback actually needs; doing it for all phrases both
-        // duplicated Tantivy's normal FST scan and changed valid phrases'
-        // ranking on multi-segment indexes.
+        // Materialize every *distinct* branch set once, in parallel, for the
+        // fallback and the any-order path (including its constant-score tiers).
+        // Scored ordered phrases keep the exact engine when available: eager
+        // materialization would duplicate its FST scan and change their ranking
+        // on multi-segment indexes.
         use rayon::prelude::*;
         let mut unique_branches: Vec<&[String]> = Vec::new();
         let mut set_index: Vec<usize> = Vec::with_capacity(regex_terms.len());
@@ -16968,7 +17028,8 @@ impl SearchEngine {
                 }
             }
         }
-        let cross_line_scope = cross_line.then(|| expansion_scope.including_next_line());
+        let cross_line_scope =
+            (extension == PhraseExtension::NextLine).then(|| expansion_scope.including_next_line());
         let expansion_scope = cross_line_scope.as_ref().unwrap_or(expansion_scope);
         let unique_sets: Vec<CachedTermSet> = unique_branches
             .par_iter()
@@ -16996,17 +17057,21 @@ impl SearchEngine {
             }
             position_terms.push(entry.terms.as_ref().clone());
         }
-        let words: Vec<cross_line::CrossLineWord> = position_terms
-            .iter()
-            .map(|terms| {
-                cross_line::CrossLineWord::Terms(
-                    terms
-                        .iter()
-                        .filter_map(|t| t.value().as_str().map(str::to_string))
-                        .collect(),
-                )
-            })
-            .collect();
+        let words: Vec<cross_line::CrossLineWord> = if extension == PhraseExtension::None {
+            Vec::new()
+        } else {
+            position_terms
+                .iter()
+                .map(|terms| {
+                    cross_line::CrossLineWord::Terms(
+                        terms
+                            .iter()
+                            .filter_map(|t| t.value().as_str().map(str::to_string))
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
         // The inline phrase holds a copy per position (each set was metered once).
         // with_cross_line/with_pdf_layout charge the compiled edge terms, not these
         // temporary word strings.
@@ -17018,10 +17083,13 @@ impl SearchEngine {
             position_terms,
             proximity.clone(),
         ));
+        if extension == PhraseExtension::None {
+            return Ok((inline, truncated));
+        }
         let Proximity::Ordered(gaps) = proximity else {
             return Ok((inline, truncated));
         };
-        if !cross_line {
+        if extension == PhraseExtension::PdfLayout {
             return Ok((
                 self.with_pdf_layout(inline, text_field, &words, gaps, facets_query, ranges)?,
                 truncated,
