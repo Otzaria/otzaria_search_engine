@@ -3999,7 +3999,9 @@ const FUZZY_BOOST_EXACT: Score = 1000.0;
 /// clauses sum, so each tier outweighs every lower one combined.
 const ADVANCED_TIER_BOOSTS: [Score; 4] = [1000.0, 100.0, 10.0, 1.0];
 /// A relevance-ordered advanced phrase: added to the phrase score when its
-/// words occur as typed, so such a match outranks every expanded one.
+/// words occur as typed, so such a match outranks every expanded one, and
+/// added again when they are also adjacent and in order, so the verbatim
+/// phrase outranks the same words spread over the allowed gap.
 const ADVANCED_EXACT_PHRASE_BOOST: Score = 1000.0;
 const FUZZY_BOOST_EXACT_REL: Score = 1.0;
 const FUZZY_BOOST_LEXICAL: Score = 30.0;
@@ -16722,8 +16724,10 @@ impl SearchEngine {
 
     /// Ranks the occurrences of the typed words themselves (or their
     /// alternatives) above those the expansion options added, under the same
-    /// order and gap rules — see [`ADVANCED_EXACT_PHRASE_BOOST`]. A phrase with
-    /// no expansions is returned as is.
+    /// order and gap rules — see [`ADVANCED_EXACT_PHRASE_BOOST`] — and, when a
+    /// gap or any order is allowed, the typed words adjacent and in order above
+    /// those (Otzaria/otzaria#6977). A strictly adjacent phrase with no
+    /// expansions is returned as is.
     #[allow(clippy::too_many_arguments)]
     fn with_exact_phrase_boost(
         &self,
@@ -16754,35 +16758,45 @@ impl SearchEngine {
                 }
             })
             .collect();
-        if exact.len() != regex_terms.len()
-            || exact.iter().any(|p| p.branches().is_empty())
-            || exact
-                .iter()
-                .zip(regex_terms)
-                .all(|(e, r)| e.joined() == r.joined())
-        {
+        if exact.len() != regex_terms.len() || exact.iter().any(|p| p.branches().is_empty()) {
             return Ok(phrase);
         }
-        let (exact_phrase, _) = self.phrase_query_with_degrade(
-            &exact,
-            proximity,
-            text_field,
-            max_expansions,
-            cross_line,
-            facets_query,
-            expansion_scope,
-            ranges,
-        )?;
-        Ok(Box::new(BooleanQuery::new(vec![
-            (Occur::Must, phrase),
-            (
+        let expanded = exact
+            .iter()
+            .zip(regex_terms)
+            .any(|(e, r)| e.joined() != r.joined());
+        let adjacent = Proximity::adjacent(exact.len());
+        let mut tiers: Vec<&Proximity> = Vec::new();
+        if expanded {
+            tiers.push(proximity);
+        }
+        if *proximity != adjacent {
+            tiers.push(&adjacent);
+        }
+        if tiers.is_empty() {
+            return Ok(phrase);
+        }
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, phrase)];
+        for tier in tiers {
+            let (exact_phrase, _) = self.phrase_query_with_degrade(
+                &exact,
+                tier,
+                text_field,
+                max_expansions,
+                cross_line,
+                facets_query,
+                expansion_scope,
+                ranges,
+            )?;
+            clauses.push((
                 Occur::Should,
                 Box::new(ConstScoreQuery::new(
                     exact_phrase,
                     ADVANCED_EXACT_PHRASE_BOOST,
                 )),
-            ),
-        ])))
+            ));
+        }
+        Ok(Box::new(BooleanQuery::new(clauses)))
     }
 
     /// The ordered-phrase path (`WordDistance` + all words), with graceful
