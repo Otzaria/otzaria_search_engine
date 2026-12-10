@@ -73,10 +73,67 @@ fn files(path: &Path) -> BTreeMap<String, Vec<u8>> {
             assert!(path.is_file(), "unexpected fixture directory {path:?}");
             (
                 path.file_name().unwrap().to_string_lossy().into_owned(),
-                fs::read(path).unwrap(),
+                snapshot_bytes(&path),
             )
         })
         .collect()
+}
+
+#[cfg(not(windows))]
+fn snapshot_bytes(path: &Path) -> Vec<u8> {
+    fs::read(path).unwrap_or_else(|error| panic!("cannot snapshot {}: {error}", path.display()))
+}
+
+#[cfg(windows)]
+fn snapshot_bytes(path: &Path) -> Vec<u8> {
+    let started = std::time::Instant::now();
+    let retry_for = std::time::Duration::from_secs(2);
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => return bytes,
+            // Dropping the engine joins its writer, but an already dispatched
+            // OnCommitWithDelay reader callback may still hold the metadata lock.
+            // Keep the lock file's bytes in the snapshot; wait only for this
+            // specific Windows lock conflict, never for unrelated I/O failures.
+            Err(error)
+                if error.raw_os_error() == Some(33)
+                    && path.file_name() == Some(std::ffi::OsStr::new(".tantivy-meta.lock"))
+                    && started.elapsed() < retry_for =>
+            {
+                std::thread::sleep(
+                    std::time::Duration::from_millis(5)
+                        .min(retry_for.saturating_sub(started.elapsed())),
+                );
+            }
+            Err(error) => panic!(
+                "cannot snapshot {} after {:?}: {error}",
+                path.display(),
+                started.elapsed()
+            ),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn snapshot_waits_for_metadata_lock_and_keeps_its_bytes() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(".tantivy-meta.lock");
+    let bytes = vec![7, 8, 9];
+    fs::write(&path, &bytes).unwrap();
+    let lock = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(33));
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        lock.unlock().unwrap();
+    });
+    let snapshot = files(dir.path());
+    releasing.join().unwrap();
+    assert_eq!(
+        snapshot,
+        BTreeMap::from([(".tantivy-meta.lock".to_string(), bytes)])
+    );
 }
 
 #[test]
