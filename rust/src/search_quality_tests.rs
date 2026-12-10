@@ -731,6 +731,191 @@ fn typed_phrase_boost_survives_the_negative_query() {
     assert_eq!(rel, [1, 0]);
 }
 
+/// Otzaria/otzaria#6977: with a gap allowed, the typed words adjacent and in
+/// order outrank the same words spread over the gap, even on a far longer line.
+#[test]
+fn verbatim_phrase_outranks_the_gapped_words() {
+    let (engine, _dir) = engine_with(&[
+        "ליישב את אנשי דורו",
+        "ויש לומר כי משה רבינו היה מתאמץ בכל כחו להורות את העם הדרך אשר ילכו בה \
+         וכן היה דרכו של נח ליישב אנשי דורו ולהחזירם בתשובה שלמה ולא שמעו אליו עד \
+         שבא המבול ושטף את כל היקום אשר על פני האדמה",
+    ]);
+    let q = "ליישב אנשי דורו";
+    for distance in [1, 3] {
+        for flags in [&[][..], &["קידומות", "כתיב מלא/חסר"][..]] {
+            for any_order in [false, true] {
+                let ranked = |order| {
+                    ranked_ids(
+                        &engine,
+                        q,
+                        "",
+                        distance,
+                        HashMap::new(),
+                        options(q, flags),
+                        order,
+                        any_order,
+                    )
+                };
+                assert_eq!(ranked(ResultsOrder::Catalogue), [0, 1]);
+                assert_eq!(
+                    ranked(ResultsOrder::Relevance),
+                    [1, 0],
+                    "distance {distance}, options {flags:?}, any order {any_order}"
+                );
+            }
+        }
+    }
+}
+
+fn assert_any_order_verbatim_preferred(engine: &SearchEngine, query: &str, flags: &[&str]) {
+    let ranked = |order| {
+        ranked_ids(
+            engine,
+            query,
+            "",
+            0,
+            HashMap::new(),
+            options(query, flags),
+            order,
+            true,
+        )
+    };
+    let catalogue = ranked(ResultsOrder::Catalogue);
+    assert_eq!(catalogue.len(), 2);
+    assert_eq!(
+        ranked(ResultsOrder::Relevance),
+        [catalogue[1], catalogue[0]],
+        "the reversed hit must not earn an adjacent bonus from a positional extension: {flags:?}"
+    );
+    // An invalid bonus would tie the scores, whose ordering can vary between
+    // segments. Require a strict preference as well as the hit order.
+    let (ranked_query, ..) = engine
+        .build_advanced_query_ranked(
+            query,
+            0,
+            &HashMap::new(),
+            true,
+            &HashMap::new(),
+            &options(query, flags),
+            Vec::new(),
+            &SearchText::new(false, false),
+            &SearchScope::WordDistance,
+            &WordMatch::All,
+            true,
+            true,
+            &Arc::default(),
+        )
+        .unwrap();
+    let scored = engine
+        .index_reader
+        .searcher()
+        .search(
+            ranked_query.as_ref(),
+            &TopDocs::with_limit(2).order_by_score(),
+        )
+        .unwrap();
+    assert!(
+        scored[0].0 > scored[1].0,
+        "the scores must not tie: {scored:?}"
+    );
+}
+
+/// Any-order queries stay inside a document, including the new ordered bonus.
+#[test]
+fn any_order_verbatim_bonus_stays_in_the_selected_document() {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    engine
+        .add_text_book_placed(
+            "title".into(),
+            "/root".into(),
+            "/books/a.txt".into(),
+            0,
+            5,
+            "יצחק אברהם\nיצחק\nמילים אחרות אברהם יצחק ועוד מילים".into(),
+            None,
+            TextStorage::InIndex,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    let query = "אברהם יצחק";
+    for flags in [&[][..], &["קידומות"][..]] {
+        assert_any_order_verbatim_preferred(&engine, query, flags);
+    }
+}
+
+/// PDF layout markers are transparent only on the ordered phrase path.
+#[test]
+fn any_order_verbatim_bonus_does_not_skip_pdf_layout_markers() {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    engine
+        .add_pdf_book_placed(
+            "title".into(),
+            "/root".into(),
+            "/books/a.pdf".into(),
+            0,
+            5,
+            ["יצחק אברהם\n[א] יצחק", "מילים אחרות אברהם יצחק ועוד מילים"]
+                .iter()
+                .enumerate()
+                .map(|(page, text)| PdfPageInput {
+                    reference: format!("page {page}"),
+                    text: text.to_string(),
+                    page_index: page as u32,
+                })
+                .collect(),
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    let query = "אברהם יצחק";
+    for flags in [&[][..], &["קידומות"][..]] {
+        assert_any_order_verbatim_preferred(&engine, query, flags);
+    }
+}
+
+#[test]
+fn ordered_verbatim_bonus_still_follows_a_line_break() {
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+    engine
+        .add_text_book_placed(
+            "title".into(),
+            "/root".into(),
+            "/books/a.txt".into(),
+            0,
+            5,
+            "אברהם את יצחק\nמילים אחרות\nשורה עם אברהם\nיצחק ועוד מילים".into(),
+            None,
+            TextStorage::InIndex,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    let query = "אברהם יצחק";
+    let ranked = |order| {
+        ranked_ids(
+            &engine,
+            query,
+            "",
+            1,
+            HashMap::new(),
+            HashMap::new(),
+            order,
+            false,
+        )
+    };
+    let catalogue = ranked(ResultsOrder::Catalogue);
+    assert_eq!(catalogue.len(), 2);
+    assert_eq!(
+        ranked(ResultsOrder::Relevance),
+        [catalogue[1], catalogue[0]]
+    );
+}
+
 /// A phrase with nothing to expand builds the very same query in both orders.
 #[test]
 fn plain_phrase_builds_no_exact_subquery() {
