@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tantivy::collector::{Collector, Count, FacetCollector, SegmentCollector, TopDocs};
 use tantivy::directory::{Directory, Lock};
-use tantivy::index::{SegmentId, SegmentMeta};
+use tantivy::index::{SegmentComponent, SegmentId, SegmentMeta};
 use tantivy::indexer::{MergeCandidate, MergePolicy, NoMergePolicy};
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DfaWrapper, EmptyQuery, FuzzyTermQuery,
@@ -37,7 +37,9 @@ use tantivy::query::{
 use tantivy::query::{Query, RegexPhraseQuery};
 use tantivy::schema::Value;
 use tantivy::snippet::SnippetGenerator as TantivySnippetGenerator;
-use tantivy::tokenizer::{LowerCaser, RemoveLongFilter, TextAnalyzer, TokenStream};
+use tantivy::tokenizer::{
+    LowerCaser, RemoveLongFilter, TextAnalyzer, TokenStream, RAW_TOKENIZER_NAME,
+};
 use tantivy::{doc, DocAddress, IndexReader, IndexWriter, Order, ReloadPolicy, Score, Searcher};
 use tantivy::{schema::*, Index};
 use tantivy::{DocId, SegmentOrdinal, SegmentReader};
@@ -3938,7 +3940,7 @@ pub(crate) const INDEX_SCHEMA_VERSION: u32 = 12;
 const MIN_READABLE_SCHEMA_VERSION: u32 = 10;
 /// The column that holds each line's chunk key: see [`crate::semantic_keys`].
 const CHUNK_KEY_FIELD: &str = "chunkKey";
-const TANTIVY_INDEX_VERSION: &str = "0.26.2";
+const TANTIVY_INDEX_VERSION: &str = "0.27.0";
 
 /// Version of the line recipe: how [`SearchEngine::add_text_book`] turns a book's text into
 /// the documents the index stores, which is the text every semantic chunk key is computed
@@ -5522,7 +5524,7 @@ fn index_schema_of_version(notes: bool, bold: bool) -> Schema {
                     .set_tokenizer("raw")
                     .set_fieldnorms(false),
             )
-            .set_fast(None),
+            .set_fast(RAW_TOKENIZER_NAME),
     );
     // Not indexed: a lookup by id scans the column instead (see `id_lookup`).
     schema_builder.add_u64_field("id", FAST | STORED);
@@ -5536,7 +5538,7 @@ fn index_schema_of_version(notes: bool, bold: bool) -> Schema {
                     .set_tokenizer("raw")
                     .set_fieldnorms(false),
             )
-            .set_fast(None),
+            .set_fast(RAW_TOKENIZER_NAME),
     );
     // Book-level content fingerprint, stamped identically on all documents of
     // a book. FAST-only: read columnar by get_book_fingerprints, never searched
@@ -12254,7 +12256,7 @@ impl SearchEngine {
                     vocalized_line.as_deref(),
                 );
             }
-            let bytes = document.node_data.capacity()
+            let bytes = document.node_data_capacity()
                 + document.len() * 16
                 + std::mem::size_of::<TantivyDocument>();
             if spooled_documents.is_none()
@@ -12596,7 +12598,7 @@ impl SearchEngine {
                         line.vocalized.as_deref(),
                     );
                 }
-                let bytes = document.node_data.capacity()
+                let bytes = document.node_data_capacity()
                     + document.len() * 16
                     + std::mem::size_of::<TantivyDocument>();
                 if spooled_documents.is_none()
@@ -23700,18 +23702,26 @@ impl SegmentCollector for BookCountSegmentCollector {
             .collect();
         let mut result = HashMap::with_capacity(hits.len());
         let mut counts = hits.iter().map(|&(_, count)| count);
+        let ords: Vec<u64> = hits.iter().map(|&(term_ord, _)| term_ord).collect();
+        let mut invalid_utf8 = false;
         // One sequential pass over the dictionary: `ord_to_str` per ordinal
         // re-seeks the sstable and dominated the whole count.
-        col.dictionary().sorted_ords_to_term_cb(
-            hits.iter().map(|&(term_ord, _)| term_ord),
-            |bytes| {
-                let path = std::str::from_utf8(bytes).map_err(|_| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, "Not valid utf-8")
-                })?;
-                result.insert(path.to_owned(), counts.next().unwrap_or(0));
-                Ok(())
-            },
-        )?;
+        col.dictionary().sorted_ords_to_term_cb(&ords, |bytes| {
+            if invalid_utf8 {
+                return;
+            }
+            match std::str::from_utf8(bytes) {
+                Ok(path) => {
+                    result.insert(path.to_owned(), counts.next().unwrap_or(0));
+                }
+                Err(_) => invalid_utf8 = true,
+            }
+        })?;
+        if invalid_utf8 {
+            return Err(
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "Not valid utf-8").into(),
+            );
+        }
         Ok(result)
     }
 }
@@ -24392,7 +24402,16 @@ impl SegmentCollector for BookFingerprintSegmentCollector {
 /// components (notably the delete file) are absent on healthy segments.
 fn segment_disk_bytes(index_path: &Path, meta: &SegmentMeta) -> Result<u64> {
     let mut bytes = 0u64;
-    for file in meta.list_files() {
+    for component in [
+        SegmentComponent::Postings,
+        SegmentComponent::Positions,
+        SegmentComponent::FastFields,
+        SegmentComponent::FieldNorms,
+        SegmentComponent::Terms,
+        SegmentComponent::Store,
+        SegmentComponent::Delete,
+    ] {
+        let file = meta.relative_path(component);
         match fs::metadata(index_path.join(&file)) {
             Ok(metadata) => bytes = bytes.saturating_add(metadata.len()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}

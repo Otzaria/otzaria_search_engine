@@ -150,20 +150,20 @@ pub(crate) fn batches(estimates: &[usize], budget: usize) -> Vec<Range<usize>> {
 /// `document` without `drop`, and `text`'s first value moved out of the document's buffer
 /// (a copy only where the value is not found there). `text` should be one of `drop`.
 pub(crate) fn split_stored_text(
-    mut document: TantivyDocument,
+    document: TantivyDocument,
     text: Field,
     drop: &[Field],
 ) -> (TantivyDocument, Option<String>) {
     let Some(value) = document.get_first(text).and_then(|value| value.as_str()) else {
         return (document, None);
     };
-    let start = (value.as_ptr() as usize).wrapping_sub(document.node_data.as_ptr() as usize);
+    let start = (value.as_ptr() as usize).wrapping_sub(document.node_data().as_ptr() as usize);
     // In place only for valid UTF-8 inside the buffer; anything else is copied as before.
     let range = start
         .checked_add(value.len())
-        .filter(|&end| end <= document.node_data.len())
+        .filter(|&end| end <= document.node_data().len())
         .map(|end| start..end)
-        .filter(|range| std::str::from_utf8(&document.node_data[range.clone()]).is_ok());
+        .filter(|range| std::str::from_utf8(&document.node_data()[range.clone()]).is_ok());
     let copied = range.is_none().then(|| value.to_string());
     let mut slim = TantivyDocument::new();
     for (field, value) in document.field_values() {
@@ -174,7 +174,7 @@ pub(crate) fn split_stored_text(
     let Some(range) = range else {
         return (slim, copied);
     };
-    let mut bytes = std::mem::take(&mut document.node_data);
+    let mut bytes = document.into_node_data();
     bytes.truncate(range.end);
     bytes.drain(..range.start);
     bytes.shrink_to_fit();
@@ -334,36 +334,10 @@ mod tests {
         assert!(slim.get_first(notes).is_none());
         assert_eq!(slim.get_first(reference).unwrap().as_str(), Some("פרק א"));
         assert_eq!(slim.get_first(id).unwrap().as_u64(), Some(7));
-        assert!(slim.node_data.len() < 100);
+        assert!(slim.node_data().len() < 100);
         let (same, none) = split_stored_text(slim.clone(), text, &[text]);
         assert!(none.is_none());
-        assert_eq!(same.node_data, slim.node_data);
-    }
-
-    #[test]
-    fn invalid_stored_bytes_are_copied_as_before_without_a_panic() {
-        let mut builder = Schema::builder();
-        let text = builder.add_text_field("textStored", STORED);
-        let id = builder.add_u64_field("id", STORED);
-        let mut document = TantivyDocument::new();
-        document.add_text(text, "שלום עולם");
-        document.add_u64(id, 7);
-        let at = document
-            .node_data
-            .windows("עולם".len())
-            .position(|w| w == "עולם".as_bytes())
-            .unwrap();
-        document.node_data[at + 1] = 0xFF;
-        let before = document
-            .get_first(text)
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string();
-        let (slim, moved) = split_stored_text(document, text, &[text]);
-        assert_eq!(moved.unwrap().as_bytes(), before.as_bytes());
-        assert!(slim.get_first(text).is_none());
-        assert_eq!(slim.get_first(id).unwrap().as_u64(), Some(7));
+        assert_eq!(same.node_data(), slim.node_data());
     }
 
     #[test]

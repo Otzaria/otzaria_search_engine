@@ -95,7 +95,7 @@ flutter_rust_bridge = { version = "=2.13.0", optional = true }
 # defaults would not be stripped by the outer FRB struct macro.
 flutter_rust_bridge_macros = "=2.13.0"
 tempfile = "3.27.0"
-tantivy = { version = "=0.26.2", default-features = false, features = ["mmap", "lz4-compression", "columnar-zstd-compression", "zstd-compression"] }
+tantivy = { version = "=0.27.0", default-features = false, features = ["mmap", "lz4-compression", "columnar-zstd-compression", "zstd-compression"] }
 tantivy-fst = "=0.5.0"
 anyhow = "1.0.102"
 once_cell = "1.21.4"
@@ -129,7 +129,7 @@ rayon = "1.10"
 # expands it; the library line source decodes the per-row frames of
 # `line_content.content` (a `seforim.db` with `zstd_dict`). The version tantivy
 # already builds, with no features: decoding only.
-zstd = { version = "0.13", default-features = false }
+zstd = { version = "0.14", default-features = false }
 # A vector plan names each embedded text by its full SHA-256. Same crate and major version
 # the semantic sidecar hashes with.
 sha2 = "0.10"
@@ -164,12 +164,11 @@ unicode-normalization-alignments = "0.1.12"
 # RegexPhraseQuery compiles against the raised cap too.
 [patch.crates-io]
 tantivy-fst = { path = "vendor/tantivy-fst" }
-# TODO: return to crates.io once a tantivy release includes quickwit-oss/tantivy#3059,
-# #3134-#3138 and #3189-#3191. Otzaria/tantivy@otzaria-0.26 is 0.26.2 plus those PRs.
-# The pinned shutdown fix also drains merges before releasing the writer lock.
-# Also exposes SeekDangerResult for guarded, candidate-only negative probes.
-# Bounded phrase posting unions avoid unnecessary bitmap scans while preserving scoring.
-tantivy = { git = "https://github.com/Otzaria/tantivy", rev = "ef08d2c9303a51ccab21b7b2977f28078b4399eb" }
+# TODO: return to crates.io once a tantivy release includes quickwit-oss/tantivy#3189-#3191
+# and #3345. Otzaria/tantivy@otzaria-0.27 is 0.27.0 plus those PRs (#3345 drains merges
+# before the writer releases its lock), bounded phrase posting unions, which avoid
+# unnecessary bitmap scans while preserving scoring, and read access to a document's buffer.
+tantivy = { git = "https://github.com/Otzaria/tantivy", rev = "08766af6c9bcc07e380d9e369e0489d3ef6b71d2" }
 
 # Applies to the build hook's `--release` builds as well: it passes no profile overrides.
 [profile.release]

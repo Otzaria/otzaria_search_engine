@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **tantivy 0.27.0**, from `Otzaria/tantivy@otzaria-0.27` (08766af): 0.27.0 plus
+  quickwit-oss/tantivy#3189-#3191, #3345 (merges drain before the writer releases
+  its lock), the bounded phrase posting unions, and read-only access to a document's
+  buffer (`CompactDoc::node_data`, `node_data_capacity`, `into_node_data`), which
+  0.27 made private. The fork's other patches are in 0.27.0 itself. The index format
+  is unchanged (tantivy format 7, schema 12): no reindex is needed, an index written
+  by this version stays readable and writable by 7.6.0, and the schema in `meta.json`
+  is written as before (`"fast": true` for `title` and `filePath`).
+- **Hits whose relevance scores are equal keep tantivy's tie order.** tantivy 0.27
+  adds the clauses of a union in one order for every document, so a fuzzy search's
+  equal scores no longer differ in their last bit from document to document; such
+  hits now come in index order, and a few of them can swap places within a page.
+  Counts, the set of hits and every other order are unchanged.
+- **zstd 0.14**, the version tantivy 0.27 builds; the bundled zstd library stays
+  1.5.7.
+
 ## 7.6.0 – 2026-12-06
 
 ### Added

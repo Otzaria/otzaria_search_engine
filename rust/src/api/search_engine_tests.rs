@@ -722,7 +722,7 @@ fn sidecar_version_match_but_schema_drift_requires_rebuild() {
                     .set_index_option(IndexRecordOption::WithFreqsAndPositions),
             )
             .set_stored()
-            .set_fast(None),
+            .set_fast(RAW_TOKENIZER_NAME),
     );
     let drifted = schema_builder.build();
     Index::create_in_dir(dir.path(), drifted).unwrap();
