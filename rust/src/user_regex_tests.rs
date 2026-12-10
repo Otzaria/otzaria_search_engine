@@ -1763,6 +1763,9 @@ fn line_search_cache_observes_commits_to_every_source() {
             let dir = TempDir::new().unwrap();
             let db = dir.path().join("books.db");
             write_library(&db, &[(7, &["שמע בני ישראל"])]);
+            // Set the journal mode before exposing the source to concurrent cache readers.
+            let writer = rusqlite::Connection::open(&db).unwrap();
+            writer.execute_batch("PRAGMA journal_mode=WAL").unwrap();
             let path = db.to_str().unwrap();
             let file_path = match source {
                 Source::Library => {
@@ -1802,8 +1805,6 @@ fn line_search_cache_observes_commits_to_every_source() {
                 .unwrap();
             engine.commit().unwrap();
             assert_eq!(count(&engine, pattern, &[]), 1);
-            let writer = rusqlite::Connection::open(&db).unwrap();
-            writer.execute_batch("PRAGMA journal_mode=WAL").unwrap();
             for (text, expected) in [("מילה", 0), ("שמע בני ישראל", 1)] {
                 writer
                     .execute("UPDATE line_content SET content = ?1", [text])
