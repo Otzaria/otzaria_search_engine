@@ -74,4 +74,7 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: |
-          ../../tool/ci/check_windows_symbols.ps1 -Library "out/${env:TARGET}_search_engine.dll" -Pdb "out/${env:TARGET}_search_engine.pdb"
+          $library = "out/${env:TARGET}_search_engine.dll"
+          $dllHash = (Get-FileHash -Algorithm SHA256 $library).Hash.ToLowerInvariant()
+          $pdb = "out/${env:TARGET}_search_engine.${dllHash}.pdb"
+          ../../tool/ci/check_windows_symbols.ps1 -Library $library -Pdb $pdb
