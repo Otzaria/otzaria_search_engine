@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:code_assets/code_assets.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../../lib/src/hook/precompiled.dart';
@@ -9,9 +10,11 @@ import '../../lib/src/hook/rust_target.dart';
 
 /// Checks the whole published artifact set before a release can skip building.
 ///
-/// Libraries retain their signature verification. PDBs are developer-only
-/// assets, never loaded by the hook: the HEAD request checks completeness,
-/// not authenticity or a PDB's contents, without downloading large symbols.
+/// Libraries retain their signature verification. Each PDB's name includes the
+/// verified DLL's SHA-256, so symbols left by an earlier build cannot complete
+/// a partially replaced release. PDBs are developer-only assets, never loaded
+/// by the hook: HEAD checks presence under that name, not the PDB's bytes or
+/// authenticity, without downloading large symbols.
 /// The Windows publisher CI separately validates the DLL/PDB identity and
 /// source line information produced by the real release build.
 Future<List<String>> verifyPublishedRelease({
@@ -25,26 +28,28 @@ Future<List<String>> verifyPublishedRelease({
   final failed = <String>[];
   for (final target in targets) {
     final fileName = target.libraryFileName(libraryName);
+    File? library;
     String status;
     try {
-      final file = await binaries.fetch(
+      library = await binaries.fetch(
         crateHash: crateHash,
         target: target,
         fileName: fileName,
         cacheDir: cacheDir,
         strict: true,
       );
-      status = file == null ? 'MISSING' : 'OK';
+      status = library == null ? 'MISSING' : 'OK';
     } on StateError catch (error) {
       status = 'INVALID ($error)';
     }
     if (status != 'OK') failed.add('$target: $status');
     log?.call('${target.triple.padRight(28)} $status');
 
-    if (target.os == OS.windows) {
-      final asset = PrecompiledBinaries.assetName(
-        target,
-        p.setExtension(fileName, '.pdb'),
+    if (target.os == OS.windows && library != null) {
+      final asset = windowsPdbAssetName(
+        target: target,
+        libraryFileName: fileName,
+        libraryBytes: library.readAsBytesSync(),
       );
       final present = await _hasNonemptyAsset(
         binaries.assetUri(crateHash, asset),
@@ -56,6 +61,20 @@ Future<List<String>> verifyPublishedRelease({
   }
   return failed;
 }
+
+/// Names symbols for the exact DLL bytes that the publisher signed.
+///
+/// Rebuilding a target may change its DLL even when the crate hash is unchanged.
+/// Including the DLL hash keeps an old PDB from satisfying a newer DLL's check
+/// when an upload replaces the DLL and signature but stops before the PDB.
+String windowsPdbAssetName({
+  required RustTarget target,
+  required String libraryFileName,
+  required List<int> libraryBytes,
+}) => PrecompiledBinaries.assetName(
+  target,
+  p.setExtension(libraryFileName, '.${sha256.convert(libraryBytes)}.pdb'),
+);
 
 Future<bool> _hasNonemptyAsset(Uri uri) async {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 30);

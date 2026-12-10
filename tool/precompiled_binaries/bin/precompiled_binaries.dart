@@ -119,7 +119,7 @@ Future<void> _build(
     File(p.join(out.path, asset)).writeAsBytesSync(data);
     File(p.join(out.path, '$asset.sig')).writeAsBytesSync(signature);
     stdout.writeln('Wrote $asset');
-    if (target.os == OS.windows) _copyPdb(library, target, out);
+    if (target.os == OS.windows) _copyPdb(library, data, target, out);
   }
 }
 
@@ -127,12 +127,21 @@ Future<void> _build(
 /// with debug data. Release optimizations and assertions remain unchanged.
 const _windowsSymbols = {'CARGO_PROFILE_RELEASE_DEBUG': 'line-tables-only'};
 
-void _copyPdb(File library, RustTarget target, Directory out) {
+void _copyPdb(
+  File library,
+  Uint8List libraryBytes,
+  RustTarget target,
+  Directory out,
+) {
   final pdb = File(p.setExtension(library.path, '.pdb'));
   if (!pdb.existsSync()) {
     throw StateError('cargo did not produce ${pdb.path}');
   }
-  final asset = PrecompiledBinaries.assetName(target, p.basename(pdb.path));
+  final asset = windowsPdbAssetName(
+    target: target,
+    libraryFileName: p.basename(library.path),
+    libraryBytes: libraryBytes,
+  );
   pdb.copySync(p.join(out.path, asset));
   stdout.writeln('Wrote $asset');
 }

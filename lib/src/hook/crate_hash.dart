@@ -11,7 +11,7 @@ import 'package:path/path.dart' as p;
 /// line so a CRLF checkout of the same commit gives the same hash.
 final class CrateHash {
   /// Bump when the published artifact set or its naming changes.
-  static const _artifactSetVersion = 4;
+  static const _artifactSetVersion = 5;
 
   static String compute({
     required String packageRoot,
