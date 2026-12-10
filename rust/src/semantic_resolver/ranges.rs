@@ -339,16 +339,18 @@ impl LiveResolver<'_> {
                         .iter()
                         .map(|&position| (book.docs.as_slice(), position))
                         .collect();
-                    let anchors =
+                    let anchors = on_semantic_pool(|| {
                         recompute_chunk_keys_at_with(&self.searcher, &lines, &self.chunker)
-                            .map_err(index_error)?;
+                    })
+                    .map_err(index_error)?;
                     let addresses: Vec<_> = positions
                         .iter()
                         .map(|&position| book.docs[position])
                         .collect();
-                    let windows =
+                    let windows = on_semantic_pool(|| {
                         recompute_window_keys_at_with(&self.searcher, &addresses, &self.chunker)
-                            .map_err(index_error)?;
+                    })
+                    .map_err(index_error)?;
                     for ((position, anchor), windows) in
                         positions.into_iter().zip(anchors).zip(windows)
                     {
@@ -383,9 +385,8 @@ impl LiveResolver<'_> {
             return Err(ResolveError::Cancelled);
         }
         let wanted: HashSet<_> = occurrences.keys().copied().collect();
-        let mut held = view
-            .live_slots(&wanted, cancel)
-            .ok_or(ResolveError::Cancelled)?;
+        let mut held =
+            on_semantic_pool(|| view.live_slots(&wanted, cancel)).ok_or(ResolveError::Cancelled)?;
         let slotted: HashSet<_> = held.iter().map(|slot| slot.key.column_value()).collect();
         let unslotted: HashSet<_> = wanted.difference(&slotted).copied().collect();
         let aliases = view
@@ -417,7 +418,7 @@ impl LiveResolver<'_> {
         }
         if !alias_values.is_empty() {
             held.extend(
-                view.live_slots(&alias_values, cancel)
+                on_semantic_pool(|| view.live_slots(&alias_values, cancel))
                     .ok_or(ResolveError::Cancelled)?,
             );
         }

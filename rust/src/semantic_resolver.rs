@@ -111,6 +111,27 @@ pub(crate) type LibraryGeneration = [crate::line_source::SourceGeneration; 3];
 /// How many filters' scan plans are kept between searches, for one generation of the index.
 const PLAN_CACHE: usize = 16;
 
+/// Runs a semantic search's parallel planning and resolving on a pool of its own. On Rayon's
+/// global pool, which also builds every lexical search's results, a cold plan kept all the
+/// workers busy, and a lexical search started meanwhile waited for the whole plan. A caller
+/// already on a pool's worker keeps the pool it chose.
+fn on_semantic_pool<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    if rayon::current_thread_index().is_some() {
+        return work();
+    }
+    let pool = POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|index| format!("semantic-plan-{index}"))
+            .build()
+            .ok()
+    });
+    match pool {
+        Some(pool) => pool.install(work),
+        None => work(),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Set by a test, on its own thread, to make every plan fail as an unreadable index would.
@@ -791,8 +812,10 @@ impl<'a> LiveResolver<'a> {
         if wanted.is_empty() {
             return Ok(());
         }
-        let read = recompute_window_keys_at_with(&self.searcher, &wanted, &self.chunker)
-            .map_err(index_error)?;
+        let read = on_semantic_pool(|| {
+            recompute_window_keys_at_with(&self.searcher, &wanted, &self.chunker)
+        })
+        .map_err(index_error)?;
         let mut cache = self
             .library
             .map(|_| self.cache.lock().unwrap_or_else(PoisonError::into_inner));
@@ -853,15 +876,17 @@ impl<'a> LiveResolver<'a> {
             .collect();
         names.sort_unstable();
         names.dedup();
-        let books: HashMap<&str, Arc<BookLines>> = names
-            .into_par_iter()
-            .filter_map(|name| {
-                if cancel.is_cancelled() {
-                    return None;
-                }
-                Some((name, self.book(name).ok()??))
-            })
-            .collect();
+        let books: HashMap<&str, Arc<BookLines>> = on_semantic_pool(|| {
+            names
+                .into_par_iter()
+                .filter_map(|name| {
+                    if cancel.is_cancelled() {
+                        return None;
+                    }
+                    Some((name, self.book(name).ok()??))
+                })
+                .collect()
+        });
 
         let mut wanted: Vec<(Arc<BookLines>, usize)> = Vec::new();
         let mut repeating: Vec<(Arc<BookLines>, usize, usize)> = Vec::new();
@@ -903,8 +928,10 @@ impl<'a> LiveResolver<'a> {
             .filter(|(book, _, _)| unique.insert(&book.name))
             .map(|(book, _, _)| book)
             .collect();
-        repeat_books.par_iter().for_each(|book| {
-            self.repeats(book);
+        on_semantic_pool(|| {
+            repeat_books.par_iter().for_each(|book| {
+                self.repeats(book);
+            })
         });
         for (book, position, room) in &repeating {
             let Some(value) = self.repeat_value(book.docs[*position]) else {
@@ -958,7 +985,9 @@ impl<'a> LiveResolver<'a> {
             .iter()
             .map(|(book, position)| (book.docs.as_slice(), *position))
             .collect();
-        match recompute_chunk_keys_at_with(&self.searcher, &lines, &self.chunker) {
+        match on_semantic_pool(|| {
+            recompute_chunk_keys_at_with(&self.searcher, &lines, &self.chunker)
+        }) {
             Ok(keys) => self.remember_keys(
                 lines
                     .iter()
@@ -1045,19 +1074,21 @@ impl<'a> LiveResolver<'a> {
                 .or_default()
                 .push((name, address));
         }
-        let books = by_segment
-            .into_par_iter()
-            .map(|(segment_ord, books)| {
-                let readers = BookInfoReaders::open(&self.searcher, segment_ord)?;
-                books
-                    .into_iter()
-                    .map(|(name, address)| Ok((name, readers.book_info(address)?)))
-                    .collect::<Result<Vec<_>, ResolveError>>()
-            })
-            .collect::<Result<Vec<_>, ResolveError>>()?
-            .into_iter()
-            .flatten()
-            .collect();
+        let books = on_semantic_pool(|| {
+            by_segment
+                .into_par_iter()
+                .map(|(segment_ord, books)| {
+                    let readers = BookInfoReaders::open(&self.searcher, segment_ord)?;
+                    books
+                        .into_iter()
+                        .map(|(name, address)| Ok((name, readers.book_info(address)?)))
+                        .collect::<Result<Vec<_>, ResolveError>>()
+                })
+                .collect::<Result<Vec<_>, ResolveError>>()
+        })?
+        .into_iter()
+        .flatten()
+        .collect();
         let directory = Arc::new(BookDirectory { books });
         self.cache
             .lock()
@@ -1542,12 +1573,14 @@ impl<'a> LiveResolver<'a> {
                     return Err(ResolveError::Cancelled);
                 }
                 keys.extend(
-                    recompute_chunk_keys_with(
-                        &self.searcher,
-                        &book.docs,
-                        start..(start + 1024).min(book.docs.len()),
-                        &self.chunker,
-                    )
+                    on_semantic_pool(|| {
+                        recompute_chunk_keys_with(
+                            &self.searcher,
+                            &book.docs,
+                            start..(start + 1024).min(book.docs.len()),
+                            &self.chunker,
+                        )
+                    })
                     .map_err(index_error)?,
                 );
             }
@@ -1881,8 +1914,10 @@ impl<'a> LiveResolver<'a> {
         }
         let start = centre.saturating_sub(RECOMPUTE_REACH);
         let end = (centre + RECOMPUTE_REACH + 1).min(book.docs.len());
-        let keys = recompute_chunk_keys_with(&self.searcher, &book.docs, start..end, &self.chunker)
-            .map_err(index_error)?;
+        let keys = on_semantic_pool(|| {
+            recompute_chunk_keys_with(&self.searcher, &book.docs, start..end, &self.chunker)
+        })
+        .map_err(index_error)?;
         found.extend(
             keys.iter()
                 .enumerate()
@@ -2111,12 +2146,15 @@ impl LiveResolver<'_> {
                 let Some(lines) = self.book(name)? else {
                     continue;
                 };
-                let book_keys = recompute_chunk_keys_with(
-                    &self.searcher,
-                    &lines.docs,
-                    0..lines.docs.len(),
-                    &self.chunker,
-                )
+                // LibraryDb text normalization uses Rayon inside this helper too.
+                let book_keys = on_semantic_pool(|| {
+                    recompute_chunk_keys_with(
+                        &self.searcher,
+                        &lines.docs,
+                        0..lines.docs.len(),
+                        &self.chunker,
+                    )
+                })
                 .map_err(index_error)?;
                 let book = books.entry(name.to_string()).or_default();
                 for key in book_keys.into_iter().flatten() {
@@ -2378,24 +2416,26 @@ impl LiveResolver<'_> {
         #[cfg(not(test))]
         let window_limit = LIBRARY_ARRIVALS;
         let window_budget = std::sync::atomic::AtomicUsize::new(0);
-        let read = books
-            .map(|book| {
-                if cancel.is_cancelled() {
-                    return Err(ResolveError::Cancelled);
-                }
-                if window_budget.load(std::sync::atomic::Ordering::Relaxed) > window_limit {
-                    return Ok(None);
-                }
-                let (name, postings) = book?;
-                let arrivals =
-                    self.arrivals(&name, postings, view, window_limit, &window_budget, cancel)?;
-                Ok(match arrivals {
-                    BookArrivals::TooManyWindowOccurrences => None,
-                    arrivals => Some((name, arrivals)),
+        let read = on_semantic_pool(|| {
+            books
+                .map(|book| {
+                    if cancel.is_cancelled() {
+                        return Err(ResolveError::Cancelled);
+                    }
+                    if window_budget.load(std::sync::atomic::Ordering::Relaxed) > window_limit {
+                        return Ok(None);
+                    }
+                    let (name, postings) = book?;
+                    let arrivals =
+                        self.arrivals(&name, postings, view, window_limit, &window_budget, cancel)?;
+                    Ok(match arrivals {
+                        BookArrivals::TooManyWindowOccurrences => None,
+                        arrivals => Some((name, arrivals)),
+                    })
                 })
-            })
-            // Both None (overflow) and Err stop Rayon, dropping every partial result.
-            .collect::<Result<Option<Vec<_>>, ResolveError>>();
+                // Both None (overflow) and Err stop Rayon, dropping every partial result.
+                .collect::<Result<Option<Vec<_>>, ResolveError>>()
+        });
         // Cancellation wins even if a different worker reported overflow first. It must
         // never become a cached backoff for this filter or for the whole library.
         if cancel.is_cancelled() {
@@ -2441,8 +2481,7 @@ impl LiveResolver<'_> {
                 .iter()
                 .flat_map(|(_, unread)| unread.values.iter().map(|(value, _)| *value))
                 .collect();
-            let mut held = view
-                .live_slots(&wanted, cancel)
+            let mut held = on_semantic_pool(|| view.live_slots(&wanted, cancel))
                 .ok_or(ResolveError::Cancelled)?;
             // A short line that shares a neighbour's vector has no slot of its own: it arrives
             // with the vector it shares.
@@ -2460,7 +2499,7 @@ impl LiveResolver<'_> {
                     .collect();
                 if !values.is_empty() {
                     held.extend(
-                        view.live_slots(&values, cancel)
+                        on_semantic_pool(|| view.live_slots(&values, cancel))
                             .ok_or(ResolveError::Cancelled)?,
                     );
                 }
@@ -3381,12 +3420,77 @@ impl LiveResolver<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::api::search_engine::{live_chunk_key_field, SearchEngine, TextStorage};
     use crate::semantic_keys::recompute_chunk_keys;
     use otzaria_semantic_search::semantic::resolve::RecordRef;
     use tantivy::{Index, ReloadPolicy};
+
+    /// Saturating the global pool must not block unrelated tests running in parallel.
+    /// Re-run this one test in its own process, with a small, predictable global pool.
+    pub(crate) fn in_pool_test_process() -> bool {
+        const CHILD: &str = "OTZARIA_SEMANTIC_POOL_TEST";
+        let thread = std::thread::current();
+        let test = thread.name().expect("test harness thread");
+        if std::env::var(CHILD).as_deref() == Ok(test) {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, test)
+            .env("RAYON_NUM_THREADS", "2")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    /// Run actual planning/resolution while both global workers are occupied. The timed
+    /// wait releases them even when a regression sends work back to the global pool.
+    pub(crate) fn with_global_pool_busy<R>(work: impl FnOnce() -> R) -> R {
+        use std::sync::{Barrier, Condvar};
+        use std::time::{Duration, Instant};
+
+        struct Release(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let (released, changed) = &*self.0;
+                *released.lock().unwrap() = true;
+                changed.notify_all();
+            }
+        }
+        let workers = rayon::current_num_threads();
+        let release = Release(Arc::new((Mutex::new(false), Condvar::new())));
+        let started = Arc::new(Barrier::new(workers + 1));
+        for _ in 0..workers {
+            let (release, started) = (Arc::clone(&release.0), Arc::clone(&started));
+            rayon::spawn(move || {
+                started.wait();
+                let (released, changed) = &*release;
+                let guard = released.lock().unwrap();
+                let _ = changed
+                    .wait_timeout_while(guard, Duration::from_secs(10), |released| !*released)
+                    .unwrap();
+            });
+        }
+        started.wait();
+        let clock = Instant::now();
+        let result = work();
+        let elapsed = clock.elapsed();
+        drop(release);
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "semantic work waited {elapsed:?} for the global pool"
+        );
+        result
+    }
 
     /// Successful plans and overflow backoffs must share one bound and refresh their LRU
     /// position on reuse, so changing filters cannot accumulate unbounded negative entries.
@@ -3542,6 +3646,159 @@ mod tests {
         };
         assert_eq!(of(once), [1]);
         assert_eq!(of(many), (0..31).collect::<Vec<u64>>());
+    }
+
+    /// The book directory is built on the semantic pool. With every worker of Rayon's global
+    /// pool busy, as a lexical search's results keep it, building it does not wait for them,
+    /// and a lexical search started during a cold plan does not wait for the plan (#6997).
+    #[test]
+    fn the_book_directory_does_not_wait_for_the_global_pool() {
+        if !in_pool_test_process() {
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+        for (order, key) in [(0, "/books/a.txt"), (1, "/books/b.txt")] {
+            engine
+                .add_text_book_placed(
+                    "ספר".into(),
+                    "/א".into(),
+                    key.into(),
+                    order,
+                    0,
+                    "שורה אחת ארוכה דיה לעמוד לבדה בלי הקשר".into(),
+                    None,
+                    TextStorage::InIndex,
+                    None,
+                )
+                .unwrap();
+            engine.commit().unwrap();
+        }
+        drop(engine);
+        let index = Index::open_in_dir(dir.path()).unwrap();
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .unwrap();
+        let chunk_key = live_chunk_key_field(&index.schema(), dir.path());
+        let cache = Mutex::default();
+        let resolver = LiveResolver::new(reader.searcher(), chunk_key, &cache).unwrap();
+
+        let directory = with_global_pool_busy(|| resolver.directory());
+        assert_eq!(directory.unwrap().books.len(), 2);
+    }
+
+    #[test]
+    fn resolving_hits_does_not_wait_for_the_global_pool() {
+        if !in_pool_test_process() {
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+        let passage = "שורה ארוכה דיה לעמוד לבדה בלי הקשר";
+        engine
+            .add_text_book_placed(
+                "ספר".into(),
+                "/א".into(),
+                "/books/a.txt".into(),
+                0,
+                0,
+                vec![passage; 32].join("\n"),
+                None,
+                TextStorage::InIndex,
+                None,
+            )
+            .unwrap();
+        engine.commit().unwrap();
+        drop(engine);
+        let index = Index::open_in_dir(dir.path()).unwrap();
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .unwrap();
+        let chunk_key = live_chunk_key_field(&index.schema(), dir.path());
+        let cache = Mutex::default();
+        let resolver = LiveResolver::new(reader.searcher(), chunk_key, &cache).unwrap();
+        let book = resolver.book("/books/a.txt").unwrap().unwrap();
+        let key = recompute_chunk_keys(resolver.searcher(), &book.docs, 0..1).unwrap()[0].unwrap();
+        let hit = VectorHit {
+            score: 1.0,
+            window_penalty: 0.04,
+            applied_penalty: 0.0,
+            key,
+            records: vec![RecordRef {
+                book: Arc::from("/books/a.txt"),
+                hint: 0,
+                window: 0,
+                anchor: None,
+            }],
+            window: 0,
+            seg: 0,
+            slot: 0,
+        };
+        let lines = with_global_pool_busy(|| {
+            resolver
+                .resolve(&[hit], None, &CancellationToken::new())
+                .unwrap()
+        });
+        assert_eq!(lines.len(), 32);
+        assert!(lines.iter().all(|line| line.file_path == "/books/a.txt"));
+    }
+
+    /// Without the key column, a library-backed book reads and normalizes its rows in
+    /// parallel inside the shared text resolver, even though key recomputation is serial.
+    #[test]
+    fn library_coverage_does_not_wait_for_the_global_pool() {
+        if !in_pool_test_process() {
+            return;
+        }
+        let _guard = crate::external_text_tests::guard();
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("seforim.db");
+        let passage = "שורה ארוכה דיה לעמוד לבדה בלי הקשר";
+        crate::external_text_tests::write_book(&db, 1, &[passage; 32]);
+        crate::api::search_engine::configure_line_source(db.to_string_lossy().into_owned())
+            .unwrap();
+        let index_dir = dir.path().join("index");
+        std::fs::create_dir(&index_dir).unwrap();
+        let mut engine = SearchEngine::new(index_dir.to_str().unwrap());
+        engine
+            .add_text_book_placed(
+                "ספר".into(),
+                "/א".into(),
+                "id:1".into(),
+                0,
+                0,
+                vec![passage; 32].join("\n"),
+                None,
+                TextStorage::LibraryDb,
+                None,
+            )
+            .unwrap();
+        engine.commit().unwrap();
+        drop(engine);
+        let index = Index::open_in_dir(&index_dir).unwrap();
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .unwrap();
+        let cache = Mutex::default();
+        let resolver = LiveResolver::new(reader.searcher(), None, &cache).unwrap();
+        assert!(!resolver.has_column());
+        let book = resolver.book("id:1").unwrap().unwrap();
+        let key = recompute_chunk_keys(resolver.searcher(), &book.docs, 0..1).unwrap()[0].unwrap();
+        let coverage = with_global_pool_busy(|| {
+            resolver
+                .coverage(&[key.column_value()], &CancellationToken::new())
+                .unwrap()
+        });
+        assert_eq!(coverage.keyed_lines, 32);
+        assert_eq!(coverage.covered_lines, 32);
+        assert_eq!(coverage.covered_books, ["id:1"]);
+        crate::line_source::reset_for_tests();
     }
 
     /// A line of 300 distinct words, some 2,000 characters: six windows.

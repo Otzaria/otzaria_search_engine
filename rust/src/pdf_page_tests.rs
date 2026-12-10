@@ -398,6 +398,8 @@ fn layout_metadata_preserves_anchors_after_merge_and_reopen() {
     }
     let dir = TempDir::new().unwrap();
     let mut e = SearchEngine::new(dir.path().to_str().unwrap());
+    // Keep the fixture's commits separate until the explicit merge being checked.
+    e.set_bulk_indexing(true).unwrap();
     for book in 0..10 {
         let pages = [
             (0, "ראש העמוד"),
