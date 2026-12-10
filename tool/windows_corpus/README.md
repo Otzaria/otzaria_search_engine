@@ -31,7 +31,7 @@ receipts, resource observations, an inventory of SHA-256 hashes, and
 `summary.json` only after all five rounds complete. An incomplete manifest and
 the underlying failure remain evidence, not a successful benchmark. The results
 and historical run bindings are documented in
-[`docs/benchmarks/windows-corpus-2996`](../../docs/benchmarks/windows-corpus-2996/README.md).
+[`doc/benchmarks/windows-corpus-2996`](../../doc/benchmarks/windows-corpus-2996/README.md).
 
 The cheap `Windows corpus harness controls` workflow runs 22 standard-library
 tests on Ubuntu/Python 3.12 whenever this harness or either corpus workflow
