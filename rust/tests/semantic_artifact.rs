@@ -5981,7 +5981,7 @@ fn semantic_embed_vectors_round_trip_through_nearest_for_each_role() {
     }
 }
 
-/// Issue #7318: a short line alone in its section — a heading followed directly by a
+/// Otzaria/otzaria#7318: a short line alone in its section — a heading followed directly by a
 /// sub-heading — is keyed from its own text alone, the same in every book that holds it.
 /// Such lines make no book covered, and a search in a book that shares only them with the set
 /// finds none of them; a book that copies a passage is still covered and found there, and the
@@ -6066,5 +6066,194 @@ fn a_short_line_alone_in_its_section_covers_no_book_and_is_found_only_where_reco
                 .any(|(path, snippet)| path == CHUMASH && snippet.contains("פרשת נשא")),
             "the set's own heading, without column: {without_column}: {own:?}"
         );
+    }
+}
+
+/// Otzaria/otzaria#7318: a blank line after a heading adds nothing to its key, so the heading
+/// is still keyed from its own short text alone, and still covers no book.
+#[test]
+fn a_short_line_with_only_blank_lines_of_its_section_beside_it_covers_no_book() {
+    const CHUMASH: &str = "/books/chumash.txt";
+    const PERSONAL: &str = "/books/personal.txt";
+    let official = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                    וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                    <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let personal = "<h1>חומש במדבר</h1>\n\n<h2>פרשת במדבר</h2>\n\n<h3>אות א</h3>\n\
+                    השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי\n\
+                    <h2>פרשת נשא</h2>\n  \n<h3>אות ב</h3>\n\
+                    ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר";
+    for without_column in [false, true] {
+        let mut books = default_books();
+        books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.to_string()));
+        let library = build_library_of(&books, without_column);
+        let mut engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        add_books(
+            &mut engine,
+            &[("ספר אישי", "/אישי", PERSONAL, 3, personal.to_string())],
+        );
+        let covered = engine
+            .semantic_covered_books(
+                dir_string(&library.vectors),
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            covered.file_paths,
+            [BERACHOT, CHUMASH, GENESIS].map(str::to_string),
+            "without column: {without_column}"
+        );
+        let scoped: Vec<(String, String)> = search(
+            &engine,
+            "פרשת נשא",
+            &["/אישי"],
+            SemanticRetrievalMode::SemanticOnly,
+        )
+        .results
+        .into_iter()
+        .map(|hit| (hit.file_path, hit.snippet_html))
+        .collect();
+        assert_eq!(scoped, [], "without column: {without_column}");
+    }
+}
+
+/// Otzaria/otzaria#7318: when the set's own book no longer holds a heading, a search finds the
+/// text where it moved to; a short line alone in its section of another book is not where it
+/// moved.
+#[test]
+fn a_short_line_alone_in_its_section_is_not_found_as_moved_text() {
+    const CHUMASH: &str = "/books/chumash.txt";
+    const PERSONAL: &str = "/books/personal.txt";
+    let official = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                    וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                    <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let changed = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                   וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                   <h2>פרשת נשא ובהעלותך</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let personal = "<h1>ספר אישי</h1>\n<h2>פרשת נשא</h2>\n<h3>אות ב</h3>\n\
+                    ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר";
+    let mut books = default_books();
+    books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.to_string()));
+    let library = build_library_of(&books, false);
+    let mut engine = library.engine();
+    engine.open_semantic_artifact(library.input()).unwrap();
+    add_books(
+        &mut engine,
+        &[("ספר אישי", "/אישי", PERSONAL, 3, personal.to_string())],
+    );
+    replace_book(
+        &mut engine,
+        ("חומש", "/מקרא/חומש", CHUMASH, 2, changed.to_string()),
+    );
+    let found: Vec<(String, String)> = search(
+        &engine,
+        "פרשת נשא",
+        &[],
+        SemanticRetrievalMode::SemanticOnly,
+    )
+    .results
+    .into_iter()
+    .map(|hit| (hit.file_path, hit.snippet_html))
+    .collect();
+    assert!(
+        found
+            .iter()
+            .all(|(path, snippet)| !(path == PERSONAL && snippet.contains("פרשת נשא"))),
+        "{found:?}"
+    );
+}
+
+/// Otzaria/otzaria#7318: what the first search and the coverage cost with thousands of short
+/// lines alone in their sections, each in a fresh session. A measurement, not a check:
+/// `cargo test --features semantic-mock --test semantic_artifact -- --ignored --nocapture
+/// short_lines_alone_timing`.
+#[test]
+#[ignore]
+fn short_lines_alone_timing() {
+    const OFFICIAL: &str = "/books/timing_official.txt";
+    const HELD: &str = "/books/timing_held.txt";
+    const UNHELD: &str = "/books/timing_unheld.txt";
+    let n = 3000;
+    let mut official = String::from("<h1>ספר רשמי לבדיקה</h1>\n");
+    let mut held = String::from("<h1>ספר אישי א</h1>\n");
+    let mut unheld = String::from("<h1>ספר אישי ב</h1>\n");
+    for i in 0..n {
+        official.push_str(&format!(
+            "<h2>סימן {i}</h2>\n<h3>סעיף א</h3>\nתוכן רשמי ארוך של הסימן מספר {i} שיש לו וקטור בסט\n"
+        ));
+        held.push_str(&format!(
+            "<h2>סימן {i}</h2>\n<h3>סעיף א</h3>\nתוכן אישי ארוך של הסימן מספר {i} שאין לו וקטור בסט\n"
+        ));
+        unheld.push_str(&format!(
+            "<h2>ענף {i}</h2>\n<h3>פסקה</h3>\nתוכן אישי ארוך של הענף מספר {i} שאין לו וקטור בסט\n"
+        ));
+    }
+    let mut books = default_books();
+    books.push(("רשמי", "/מקרא/רשמי", OFFICIAL, 2, official));
+    let library = build_library_of(&books, false);
+    {
+        let mut engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        add_books(
+            &mut engine,
+            &[
+                ("אישי א", "/אישיא", HELD, 3, held),
+                ("אישי ב", "/אישיב", UNHELD, 4, unheld),
+            ],
+        );
+    }
+    let fresh = || {
+        let engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        engine
+    };
+    let time = |label: &str, engine: &SearchEngine, facets: &[&str]| {
+        let started = std::time::Instant::now();
+        let found = search(
+            engine,
+            "סימן 17",
+            facets,
+            SemanticRetrievalMode::SemanticOnly,
+        );
+        eprintln!(
+            "timing {label}: {:?} ({} results)",
+            started.elapsed(),
+            found.results.len()
+        );
+    };
+    let covered = |engine: &SearchEngine| {
+        let started = std::time::Instant::now();
+        let covered = engine
+            .semantic_covered_books(
+                dir_string(&library.vectors),
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        eprintln!(
+            "timing covered books: {:?} {:?}",
+            started.elapsed(),
+            covered.file_paths
+        );
+    };
+    {
+        let engine = fresh();
+        covered(&engine);
+        covered(&engine);
+    }
+    {
+        let engine = fresh();
+        time("unscoped first", &engine, &[]);
+        time("unscoped second", &engine, &[]);
+    }
+    {
+        let engine = fresh();
+        time("scoped unheld first", &engine, &["/אישיב"]);
+        time("scoped unheld second", &engine, &["/אישיב"]);
+    }
+    {
+        let engine = fresh();
+        time("scoped held first", &engine, &["/אישיא"]);
+        covered(&engine);
+        covered(&engine);
     }
 }
