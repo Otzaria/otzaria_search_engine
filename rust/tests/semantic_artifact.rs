@@ -6257,3 +6257,113 @@ fn short_lines_alone_timing() {
         covered(&engine);
     }
 }
+
+/// Otzaria/otzaria#7318: a personal book (`uid:`) keeps its text in user_books.db. While that
+/// text cannot be read, its headings are taken as "not alone" and the book as covered. Once it
+/// can be read again, the same engine must answer as a fresh one does: no answer kept from the
+/// time it could not be read, in the coverage or in a search filtered to the book.
+#[test]
+fn an_answer_from_unreadable_text_is_not_kept_once_the_text_can_be_read() {
+    use search_engine::api::search_engine::configure_user_books_line_source;
+    const CHUMASH: &str = "/books/chumash.txt";
+    const UID: &str = "uid:1";
+    let rows = [
+        "<h1>חומש במדבר</h1>",
+        "",
+        "<h2>פרשת במדבר</h2>",
+        "",
+        "<h3>אות א</h3>",
+        "השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי",
+        "<h2>פרשת נשא</h2>",
+        "",
+        "<h3>אות ב</h3>",
+        "ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר",
+    ];
+    let official = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                    וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                    <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let db_dir = TempDir::new().unwrap();
+    let db = db_dir.path().join("user_books.db");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE line (id INTEGER PRIMARY KEY AUTOINCREMENT, bookId INTEGER NOT NULL,
+                                lineIndex INTEGER NOT NULL, content TEXT NOT NULL, heRef TEXT,
+                                tocEntryId INTEGER);
+             CREATE INDEX idx_line_book_index ON line(bookId, lineIndex);
+             CREATE TABLE zstd_dict (id INTEGER PRIMARY KEY, dict BLOB NOT NULL);",
+        )
+        .unwrap();
+        for (index, row) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO line (bookId, lineIndex, content) VALUES (1, ?1, ?2)",
+                rusqlite::params![index as i64, row],
+            )
+            .unwrap();
+        }
+    }
+    let mut books = default_books();
+    books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.to_string()));
+    let library = build_library_of(&books, false);
+    let covered = |engine: &SearchEngine| {
+        engine
+            .semantic_covered_books(
+                dir_string(&library.vectors),
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap()
+            .file_paths
+    };
+    let scoped = |engine: &SearchEngine| -> Vec<(String, String)> {
+        search(
+            engine,
+            "פרשת נשא",
+            &["/אישי"],
+            SemanticRetrievalMode::SemanticOnly,
+        )
+        .results
+        .into_iter()
+        .map(|hit| (hit.file_path, hit.snippet_html))
+        .collect()
+    };
+    let db_path = db.to_string_lossy().into_owned();
+    // Readable while indexing, so the book keeps its text in the database.
+    configure_user_books_line_source(Some(db_path.clone())).unwrap();
+    let mut engine = library.engine();
+    engine.open_semantic_artifact(library.input()).unwrap();
+    engine
+        .add_text_book(
+            "ספר אישי".to_string(),
+            "/אישי".to_string(),
+            UID.to_string(),
+            rows.join("\n"),
+            None,
+            TextStorage::LibraryDb,
+            None,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    // Unreadable for a moment (not configured yet, busy, failed): covered, as before the fix.
+    configure_user_books_line_source(None).unwrap();
+    let while_unreadable = covered(&engine);
+    configure_user_books_line_source(Some(db_path)).unwrap();
+    let after = (covered(&engine), scoped(&engine));
+    let fresh = library.engine();
+    fresh.open_semantic_artifact(library.input()).unwrap();
+    let expected = (covered(&fresh), scoped(&fresh));
+    configure_user_books_line_source(None).unwrap();
+    assert!(
+        while_unreadable.iter().any(|path| path == UID),
+        "{while_unreadable:?}"
+    );
+    assert_eq!(
+        expected,
+        (
+            [BERACHOT, CHUMASH, GENESIS].map(str::to_string).to_vec(),
+            Vec::new()
+        )
+    );
+    assert_eq!(after, expected);
+}

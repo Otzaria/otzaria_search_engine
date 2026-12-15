@@ -1201,6 +1201,62 @@ mod tests {
         }
     }
 
+    /// Otzaria/otzaria#7318: a heading is keyed alone exactly when its key is the key of its
+    /// own text alone, under every keyed recipe, whatever its section holds beside it: a
+    /// neighbour the recipe's normalization erases (a lone "׃" or "־" under Daas) adds
+    /// nothing, and one it keeps (an RLM, a "*") does.
+    #[test]
+    fn keyed_alone_short_is_exactly_a_key_of_the_line_alone() {
+        let beside = [
+            "", "׃", "־", "׃ ־", "ְ", "\u{feff}", "&nbsp;", "<br>", "<b></b>", "\u{200f}",
+            "\u{200b}", "*",
+        ];
+        for config in keyed_chunkings() {
+            let chunker = Chunker::new(config.clone()).unwrap();
+            let key = |lines: &[LineRef<'_>], index| {
+                chunker
+                    .embedded_windows_with_notes(lines, index, &[])
+                    .first()
+                    .map(|window| ChunkKey::of(&window.text))
+            };
+            for near in beside {
+                for raw in [
+                    vec!["<h2>פרשת נשא</h2>", near],
+                    vec!["<h2>פרשת נשא</h2>", near, near],
+                    vec!["<h1>חומש</h1>", "<h2>פרשת נשא</h2>", near],
+                ] {
+                    let sections = crate::semantic_source::sections(&raw);
+                    let texts: Vec<String> = raw
+                        .iter()
+                        .map(|line| crate::semantic_source::prepare_line(line).semantic_text)
+                        .collect();
+                    let lines: Vec<LineRef<'_>> = texts
+                        .iter()
+                        .zip(&sections)
+                        .map(|(text, &section)| LineRef { text, section })
+                        .collect();
+                    let at = raw.len()
+                        - 1
+                        - raw
+                            .iter()
+                            .rev()
+                            .position(|line| line.starts_with("<h2>"))
+                            .unwrap();
+                    let own = [LineRef {
+                        text: lines[at].text,
+                        section: 0,
+                    }];
+                    assert_eq!(
+                        keyed_alone_short(&lines, at, &config),
+                        key(&lines, at) == key(&own, 0),
+                        "{near:?} in {raw:?}, normalization {}",
+                        config.normalization_version
+                    );
+                }
+            }
+        }
+    }
+
     /// Random books of short, long, blank and padded lines across section breaks.
     #[test]
     fn streamed_keys_are_the_sidecar_keys() {
