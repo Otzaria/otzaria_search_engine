@@ -5980,3 +5980,91 @@ fn semantic_embed_vectors_round_trip_through_nearest_for_each_role() {
         }
     }
 }
+
+/// Issue #7318: a short line alone in its section — a heading followed directly by a
+/// sub-heading — is keyed from its own text alone, the same in every book that holds it.
+/// Such lines make no book covered, and a search in a book that shares only them with the set
+/// finds none of them; a book that copies a passage is still covered and found there, and the
+/// set's own book still finds its heading. From the column and without it.
+#[test]
+fn a_short_line_alone_in_its_section_covers_no_book_and_is_found_only_where_recorded() {
+    const CHUMASH: &str = "/books/chumash.txt";
+    const PERSONAL: &str = "/books/personal.txt";
+    const COPY: &str = "/books/copy.txt";
+    const PASSAGE: &str = "וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני";
+    let official = format!(
+        "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n{PASSAGE}\n\
+         <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם\n\
+         <h2>סימן פז</h2>\n<h3>סעיף א</h3>\nבראשית ברא אלהים את השמים ואת הארץ והארץ היתה תהו"
+    );
+    let personal = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>אות א</h3>\n\
+                    השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי\n\
+                    <h2>פרשת נשא</h2>\n<h3>אות ב</h3>\n\
+                    ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר\n\
+                    <h2>סימן פז</h2>\n<h3>אות ג</h3>\n\
+                    עוד קטע ארוך שנכתב בספר האישי בלבד ואין לו העתק בשום מקום";
+    let copy = format!("<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>אות א</h3>\n{PASSAGE}");
+    for without_column in [false, true] {
+        let mut books = default_books();
+        books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.clone()));
+        let library = build_library_of(&books, without_column);
+        let mut engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        add_books(
+            &mut engine,
+            &[
+                ("ספר אישי", "/אישי", PERSONAL, 3, personal.to_string()),
+                ("העתק", "/העתק", COPY, 4, copy.clone()),
+            ],
+        );
+        let token = SemanticCancellationToken::new();
+        let covered = engine
+            .semantic_covered_books(dir_string(&library.vectors), &token)
+            .unwrap();
+        assert_eq!(
+            covered.file_paths,
+            [BERACHOT, CHUMASH, COPY, GENESIS].map(str::to_string),
+            "without column: {without_column}"
+        );
+
+        let found = |query: &str, facet: &str| -> Vec<(String, String)> {
+            search(
+                &engine,
+                query,
+                &[facet],
+                SemanticRetrievalMode::SemanticOnly,
+            )
+            .results
+            .into_iter()
+            .map(|hit| (hit.file_path, hit.snippet_html))
+            .collect()
+        };
+        for query in [
+            "השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי",
+            "פרשת נשא",
+        ] {
+            assert_eq!(
+                found(query, "/אישי"),
+                [],
+                "{query}, without column: {without_column}"
+            );
+        }
+        // Without the column a filtered search plans no arrivals, so a copy is found only
+        // from the column.
+        if !without_column {
+            let copied = found(PASSAGE, "/העתק");
+            assert!(
+                copied
+                    .iter()
+                    .any(|(path, snippet)| path == COPY && snippet.contains("במדבר סיני")),
+                "the copied passage: {copied:?}"
+            );
+        }
+        let own = found("פרשת נשא", "/מקרא/חומש");
+        assert!(
+            own.iter()
+                .any(|(path, snippet)| path == CHUMASH && snippet.contains("פרשת נשא")),
+            "the set's own heading, without column: {without_column}: {own:?}"
+        );
+    }
+}
