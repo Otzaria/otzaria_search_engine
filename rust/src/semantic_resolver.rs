@@ -2062,12 +2062,14 @@ impl<'a> LiveResolver<'a> {
 
     /// Whether each line at `positions` of `book` is keyed from its own short text alone
     /// ([`crate::semantic_keys::keyed_alone_short`]), reading together only the lines the
-    /// columns do not answer for, each once for as long as the book is kept.
+    /// columns do not answer for, each once for as long as the book is kept. `None` while a
+    /// line it depends on cannot be read: that answer is not kept, so the line is read again
+    /// once its text can be (Otzaria/otzaria#7318).
     fn keyed_alone_short(
         &self,
         book: &BookLines,
         positions: &[usize],
-    ) -> Result<Vec<bool>, ResolveError> {
+    ) -> Result<Vec<Option<bool>>, ResolveError> {
         let mut answers: Vec<Option<bool>> = {
             let alone = book.alone.lock().unwrap_or_else(PoisonError::into_inner);
             positions
@@ -2092,23 +2094,21 @@ impl<'a> LiveResolver<'a> {
                         .first(address.doc_id)
                 },
                 |address| self.column_keyed(address),
-                self.chunker.config(),
+                &self.chunker,
             )
             .map_err(index_error)?;
             let mut read = read.into_iter();
             let mut alone = book.alone.lock().unwrap_or_else(PoisonError::into_inner);
             for (&position, answer) in positions.iter().zip(&mut answers) {
                 if answer.is_none() {
-                    let is_alone = read.next().unwrap_or(false);
-                    alone.insert(position, is_alone);
-                    *answer = Some(is_alone);
+                    *answer = read.next().flatten();
+                    if let Some(is_alone) = *answer {
+                        alone.insert(position, is_alone);
+                    }
                 }
             }
         }
-        Ok(answers
-            .into_iter()
-            .map(|answer| answer.unwrap_or(false))
-            .collect())
+        Ok(answers)
     }
 
     /// The book a document belongs to, and its position among the book's lines.
@@ -2288,13 +2288,16 @@ impl LiveResolver<'_> {
             }
         }
         // Read only for a book no other line covers: its candidates together, a batch at a
-        // time, until one is more than a short line's own text.
-        for book in books.values_mut() {
+        // time, until one is more than a short line's own text — or is not known to be, as a
+        // line that cannot be read now, or one the book's lines do not hold (a book that
+        // holds an ordinal twice keeps one document of it), covers as it did.
+        for (name, book) in &mut books {
             let candidates = std::mem::take(&mut book.candidates);
-            let Some(&first) = candidates.first() else {
+            if candidates.is_empty() {
                 continue;
-            };
-            let Some((lines, _)) = self.locate(first)? else {
+            }
+            let Some(lines) = self.book(name)? else {
+                book.covered = true;
                 continue;
             };
             let at: HashMap<DocAddress, usize> = lines
@@ -2303,10 +2306,14 @@ impl LiveResolver<'_> {
                 .enumerate()
                 .map(|(position, &address)| (address, position))
                 .collect();
-            let positions: Vec<usize> = candidates
+            let Some(positions) = candidates
                 .iter()
-                .filter_map(|address| at.get(address).copied())
-                .collect();
+                .map(|address| at.get(address).copied())
+                .collect::<Option<Vec<usize>>>()
+            else {
+                book.covered = true;
+                continue;
+            };
             let found = on_semantic_pool(|| {
                 positions
                     .par_chunks(256)
@@ -2314,7 +2321,10 @@ impl LiveResolver<'_> {
                         if cancel.is_cancelled() {
                             return Err(ResolveError::Cancelled);
                         }
-                        Ok(self.keyed_alone_short(&lines, batch)?.contains(&false))
+                        Ok(self
+                            .keyed_alone_short(&lines, batch)?
+                            .iter()
+                            .any(|answer| *answer != Some(true)))
                     })
                     .find_any(|covers| !matches!(covers, Ok(false)))
             });
@@ -2695,15 +2705,17 @@ impl LiveResolver<'_> {
                             })
                     })
                     .collect();
-                self.drop_alone_short(&name, &mut found, cancel)?;
+                let known_alone = self.drop_alone_short(&name, &mut found, cancel)?;
                 found.sort_unstable();
                 let found: Arc<[Arrival]> = found.into();
-                view.remember_arrivals(
-                    Arc::clone(&name),
-                    unread.postings,
-                    unread.text_hash,
-                    Known::Arrivals(Arc::clone(&found)),
-                );
+                if known_alone {
+                    view.remember_arrivals(
+                        Arc::clone(&name),
+                        unread.postings,
+                        unread.text_hash,
+                        Known::Arrivals(Arc::clone(&found)),
+                    );
+                }
                 count += found.len();
                 known.push((name, found));
             }
@@ -2736,17 +2748,19 @@ impl LiveResolver<'_> {
     /// keyed from its own short text alone: that text is the same in every book that holds
     /// it, not one that arrived here ([`crate::semantic_keys::keyed_alone_short`]). Asked only
     /// of what the set holds, so a book that shares nothing with the set reads nothing.
+    /// `false` when a line could not be read now: it is kept in `found`, and what is left is
+    /// an answer for this call only, not one to remember.
     fn drop_alone_short(
         &self,
         book: &str,
         found: &mut Vec<Arrival>,
         cancel: &CancellationToken,
-    ) -> Result<(), ResolveError> {
+    ) -> Result<bool, ResolveError> {
         if found.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let Some(lines) = self.book(book)? else {
-            return Ok(());
+            return Ok(true);
         };
         let mut positions: Vec<usize> = found
             .iter()
@@ -2756,18 +2770,23 @@ impl LiveResolver<'_> {
         positions.sort_unstable();
         positions.dedup();
         let mut alone: HashSet<u32> = HashSet::new();
+        let mut known = true;
         for batch in positions.chunks(1024) {
             if cancel.is_cancelled() {
                 return Err(ResolveError::Cancelled);
             }
-            for (&position, is_alone) in batch.iter().zip(self.keyed_alone_short(&lines, batch)?) {
-                if is_alone {
-                    alone.insert(lines.ordinals[position]);
+            for (&position, answer) in batch.iter().zip(self.keyed_alone_short(&lines, batch)?) {
+                match answer {
+                    Some(true) => {
+                        alone.insert(lines.ordinals[position]);
+                    }
+                    Some(false) => {}
+                    None => known = false,
                 }
             }
         }
         found.retain(|arrival| !alone.contains(&arrival.ordinal));
-        Ok(())
+        Ok(known)
     }
 
     /// `book`'s arrivals, when the view knows them for the book's postings — which reads
@@ -3504,7 +3523,7 @@ impl CandidateResolver for LiveResolver<'_> {
                     {
                         return Ok(false);
                     }
-                    Ok(self.keyed_alone_short(book, &[position])?[0])
+                    Ok(self.keyed_alone_short(book, &[position])?[0] == Some(true))
                 };
                 // As for records: a line of each book, then the books' other lines, by book
                 // and line, while the cap lasts. Each is held to the whole key.

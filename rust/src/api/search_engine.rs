@@ -1002,7 +1002,8 @@ pub struct SemanticCoverage {
     pub covered_lines: u64,
     /// Books with a line the recipe embeds.
     pub books_live: u32,
-    /// Books with a covered line.
+    /// Books with a covered line, as [`SearchEngine::semantic_covered_books`] counts them:
+    /// a short line keyed from its own text alone covers none.
     pub books_covered: u32,
     /// The library version the set stands at.
     pub vectors_library_version: u32,
@@ -8084,7 +8085,8 @@ impl SearchEngine {
     /// How much of the open index the set at `vectors_dir` covers: the live lines the
     /// recipe embeds, and how many of them the set holds a vector for. From the `chunkKey`
     /// column, one pass over it; on an index without the column, every book's keys are
-    /// recomputed from its stored text, which reads the whole store. Cancellable.
+    /// recomputed from its stored text, which reads the whole store. The covered books are
+    /// [`Self::semantic_covered_books`]'s, at its cost. Cancellable.
     ///
     /// A line is covered when a live slot of the generation the set serves holds its text's
     /// key, or an alias shares a live neighbour's vector with it: a slot a later delta
@@ -8155,8 +8157,9 @@ impl SearchEngine {
     /// over the index's `chunkKey` column; on an index without the column, every book's keys
     /// recomputed from its stored text, which reads the whole store. A book that only lines
     /// which may be such short lines cover has their text read too, once while the resolver
-    /// keeps the book. Call it off the UI
-    /// thread, and cache the answer by [`SemanticCoveredBooks::set_key`] and the state of the
+    /// keeps the book. A line whose text cannot be read now (a personal book's database not
+    /// configured, busy or missing) covers as it did, and that answer is not kept: the next
+    /// call reads the line again. Call it off the UI thread, and cache the answer by [`SemanticCoveredBooks::set_key`] and the state of the
     /// lexical index: recompute it only when either changed. Cancellable; the errors are
     /// [`Self::semantic_coverage`]'s.
     pub fn semantic_covered_books(

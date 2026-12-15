@@ -468,33 +468,34 @@ pub fn recompute_chunk_keys_with(
     recompute_chunk_keys_for(searcher, book, lines, chunker.config())
 }
 
-/// Whether the line at `index` is keyed from its own short text alone: shorter than the
-/// recipe's `min_meaningful_chars`, and every line of its section the recipe would join to it
-/// as context (up to `context_window_lines` on each side, until the section ends) is blank —
+/// Whether the line at `index` is keyed from its own short text alone: keyed, shorter than
+/// the recipe's `min_meaningful_chars`, and its key is the key of its own text alone, because
+/// every line of its section the recipe joins to it as context (up to `context_window_lines`
+/// on each side, until the section ends) adds nothing once the recipe normalizes the text —
 /// a heading followed directly by a sub-heading, or by a blank line, such as "פרשת במדבר" or
-/// "סימן פז". Its key is then the key of its own text alone, the same in every book that holds
-/// that short line, so it says nothing of the book: such a line makes no book covered, and is
-/// not found as a text copied into a book that no record of the set places it in. The key
-/// itself is not changed. Otzaria/otzaria#7318.
-pub fn keyed_alone_short(lines: &[LineRef<'_>], index: usize, config: &ChunkerConfig) -> bool {
+/// "סימן פז". That key is the same in every book that holds that short line, so it says
+/// nothing of the book: such a line makes no book covered, and is not found as a text copied
+/// into a book that no record of the set places it in. The key itself is not changed.
+/// Otzaria/otzaria#7318.
+pub fn keyed_alone_short(lines: &[LineRef<'_>], index: usize, chunker: &Chunker) -> bool {
     let line = &lines[index];
-    if line.text.trim().chars().count() >= config.min_meaningful_chars {
+    if line.text.trim().chars().count() >= chunker.config().min_meaningful_chars {
         return false;
     }
-    let reach = config.context_window_lines;
-    let same = |near: &usize| lines[*near].section == line.section;
-    let before = (index.saturating_sub(reach)..index).rev().take_while(same);
-    let after = (index + 1..lines.len().min(index + 1 + reach)).take_while(same);
-    before
-        .chain(after)
-        .all(|near| lines[near].text.trim().is_empty())
+    let own = [LineRef {
+        text: line.text,
+        section: line.section,
+    }];
+    let text = chunker.embedded_text(lines, index);
+    text.is_some() && text == chunker.embedded_text(&own, 0)
 }
 
-/// [`keyed_alone_short`] for each of `positions` of `book`, from the index. `section` gives a
-/// line's `sectionId`; `keyed` says a line holds a key, so its text is not blank. A line beside
-/// a keyed line of its section is answered without reading; the rest are read together, the
-/// line and its unkeyed neighbours of its section, with one loader. A line whose section or
-/// text cannot be read now is not alone: it keeps covering as it did.
+/// [`keyed_alone_short`] for each of `positions` of `book`, from the index: `Some` when it is
+/// known, `None` while a line it depends on cannot be read now — an answer that holds only
+/// until the text can be read, so the caller must not keep it. `section` gives a line's
+/// `sectionId`; `keyed` says a line holds a key, so its text adds to the key of a short line
+/// beside it. A line beside a keyed line of its section is answered without reading; the rest
+/// are read together, the line and its unkeyed neighbours of its section, with one loader.
 #[cfg(feature = "semantic-integration")]
 pub(crate) fn keyed_alone_short_at(
     searcher: &Searcher,
@@ -502,11 +503,14 @@ pub(crate) fn keyed_alone_short_at(
     positions: &[usize],
     section: impl Fn(DocAddress) -> Option<u64>,
     keyed: impl Fn(DocAddress) -> bool,
-    config: &ChunkerConfig,
-) -> Result<Vec<bool>> {
+    chunker: &Chunker,
+) -> Result<Vec<Option<bool>>> {
+    let config = chunker.config();
     let reach = config.context_window_lines;
-    // Per position: the window of its section around it, or `None` when it is not alone.
-    let windows: Vec<Option<(usize, Vec<u64>)>> = positions
+    // Per position: the window of its section around it to read (its first position and the
+    // sections in it), or the answer without it.
+    type Window = std::result::Result<(usize, Vec<u64>), Option<bool>>;
+    let windows: Vec<Window> = positions
         .iter()
         .map(|&at| {
             let start = at.saturating_sub(reach);
@@ -515,20 +519,22 @@ pub(crate) fn keyed_alone_short_at(
                 .iter()
                 .map(|&address| section(address))
                 .collect();
-            let sections = sections?;
+            let Some(sections) = sections else {
+                return Err(None);
+            };
             let own = sections[at - start];
             let same = |near: &usize| sections[*near - start] == own;
             let before = (start..at).rev().take_while(same);
             let after = (at + 1..=end).take_while(same);
             if before.chain(after).any(|near| keyed(book[near])) {
-                return None;
+                return Err(Some(false));
             }
-            Some((start, sections))
+            Ok((start, sections))
         })
         .collect();
     let mut wanted: Vec<usize> = Vec::new();
     for (&at, window) in positions.iter().zip(&windows) {
-        if let Some((start, sections)) = window {
+        if let Ok((start, sections)) = window {
             let own = sections[at - start];
             wanted.extend(
                 (*start..*start + sections.len()).filter(|&near| sections[near - start] == own),
@@ -559,17 +565,15 @@ pub(crate) fn keyed_alone_short_at(
         .iter()
         .zip(&windows)
         .map(|(&at, window)| {
-            let Some((start, sections)) = window else {
-                return false;
+            let (start, sections) = match window {
+                Ok(window) => window,
+                Err(answer) => return *answer,
             };
             let own = sections[at - start];
             let mut lines = Vec::with_capacity(sections.len());
             for (offset, &line_section) in sections.iter().enumerate() {
                 let text = if line_section == own {
-                    match texts.get(&(start + offset)) {
-                        Some(text) => text.as_str(),
-                        None => return false,
-                    }
+                    texts.get(&(start + offset))?.as_str()
                 } else {
                     ""
                 };
@@ -578,7 +582,7 @@ pub(crate) fn keyed_alone_short_at(
                     section: line_section,
                 });
             }
-            keyed_alone_short(&lines, at - start, config)
+            Some(keyed_alone_short(&lines, at - start, chunker))
         })
         .collect())
 }
@@ -1110,19 +1114,21 @@ mod tests {
             .zip(&sections)
             .map(|(text, &section)| LineRef { text, section })
             .collect();
+        let production = Chunker::new(production_chunking()).unwrap();
         let alone: Vec<bool> = (0..lines.len())
-            .map(|index| keyed_alone_short(&lines, index, &production_chunking()))
+            .map(|index| keyed_alone_short(&lines, index, &production))
             .collect();
-        // The headings with a sub-heading after them, and the last; not a heading with a
-        // line of its section after it, a line under one, nor a long heading alone.
+        // The headings with a sub-heading after them; not a heading with a line of its
+        // section after it, a line under one, a long heading alone, nor a line too short to
+        // be keyed at all ("קצרה", "סוף").
         assert_eq!(
             alone,
-            [true, true, false, false, true, false, false, false, true]
+            [true, true, false, false, true, false, false, false, false]
         );
         for config in keyed_chunkings() {
             let chunker = Chunker::new(config.clone()).unwrap();
             for (index, line) in lines.iter().enumerate() {
-                if !keyed_alone_short(&lines, index, &config) {
+                if !keyed_alone_short(&lines, index, &chunker) {
                     continue;
                 }
                 let own = [LineRef {
@@ -1181,8 +1187,9 @@ mod tests {
             .zip(&sections)
             .map(|(text, &section)| LineRef { text, section })
             .collect();
+        let production = Chunker::new(production_chunking()).unwrap();
         let alone: Vec<bool> = (0..lines.len())
-            .map(|index| keyed_alone_short(&lines, index, &production_chunking()))
+            .map(|index| keyed_alone_short(&lines, index, &production))
             .collect();
         assert_eq!(alone, [true, false, false, false, false, false]);
         for config in keyed_chunkings() {
@@ -1247,7 +1254,7 @@ mod tests {
                         section: 0,
                     }];
                     assert_eq!(
-                        keyed_alone_short(&lines, at, &config),
+                        keyed_alone_short(&lines, at, &chunker),
                         key(&lines, at) == key(&own, 0),
                         "{near:?} in {raw:?}, normalization {}",
                         config.normalization_version

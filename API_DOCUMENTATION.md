@@ -526,7 +526,9 @@ bytes the check had read, while it read them, is not damage: nothing is
 condemned, and the call throws `vectorsBusy`, to verify again once the install
 has finished. A cancelled verification records nothing. `semanticCoverage` counts the open index's live lines the
 recipe embeds and those the set holds a vector for: one pass over the `chunkKey`
-column, or, on an index without it, a read of the whole store. Only live vectors of
+column, or, on an index without it, a read of the whole store. Its `booksCovered`
+counts the books `semanticCoveredBooks` returns, and pays the same read of short
+lines' text. Only live vectors of
 the generation the set serves count: a vector a later delta deleted covers nothing,
 as a search returns nothing from it.
 `semanticCoveredBooks` makes the same pass and returns the `filePath` of every
@@ -536,7 +538,10 @@ attached library's copy of a covered book's text is covered too. A short line
 keyed from its own text alone — a heading followed by a sub-heading or by a blank
 line, such as "פרשת במדבר" — has the same key in every book that holds it, so it
 covers no book; for a book only such lines may cover, their text is read, once
-while the book is kept. Call it
+while the book is kept. A line whose text cannot be read now (a personal book's
+`user_books.db` not configured yet, busy or missing) covers its book as before,
+and the engine keeps nothing of that answer: the next call reads the line again.
+Call it
 off the UI thread and cache the answer. `setKey` (opaque, compare for equality)
 changes exactly when the vectors the set serves change: any install of a base
 or a delta, by this engine or another tool, a compaction, a fallback to
