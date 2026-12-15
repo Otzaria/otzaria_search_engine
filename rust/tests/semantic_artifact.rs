@@ -6388,3 +6388,77 @@ fn an_answer_from_unreadable_text_in_a_process_of_its_own() {
     );
     assert_eq!(after, expected);
 }
+
+/// Otzaria/otzaria#7318: what the coverage and the first search cost with many small books
+/// that share only short lines alone in their sections with the set, as a library of personal
+/// books does. A measurement, not a check:
+/// `cargo test --features semantic-mock --test semantic_artifact -- --ignored --nocapture
+/// many_books_of_short_lines_alone_timing`.
+#[test]
+#[ignore]
+fn many_books_of_short_lines_alone_timing() {
+    const OFFICIAL: &str = "/books/timing_official.txt";
+    let mut official = String::from("<h1>ספר רשמי לבדיקה</h1>\n");
+    for i in 0..200 {
+        official.push_str(&format!(
+            "<h2>סימן {i}</h2>\n<h3>סעיף א</h3>\nתוכן רשמי ארוך של הסימן מספר {i} שיש לו וקטור בסט\n"
+        ));
+    }
+    let mut books = default_books();
+    books.push(("רשמי", "/מקרא/רשמי", OFFICIAL, 2, official));
+    let library = build_library_of(&books, false);
+    let personal: Vec<Book> = (0..1500u32)
+        .map(|book| {
+            let path: &'static str =
+                Box::leak(format!("/books/timing_personal_{book}.txt").into_boxed_str());
+            let mut text = String::from("<h1>ספר אישי</h1>\n");
+            for line in 0..4 {
+                let heading = (book * 4 + line) % 200;
+                text.push_str(&format!(
+                    "<h2>סימן {heading}</h2>\n<h3>אות</h3>\nתוכן אישי ארוך מספר {book} {line} שאין לו וקטור בסט\n"
+                ));
+            }
+            ("אישי", "/אישי", path, 10 + book, text)
+        })
+        .collect();
+    {
+        let mut engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        add_books(&mut engine, &personal);
+    }
+    let fresh = || {
+        let engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        engine
+    };
+    let engine = fresh();
+    for round in ["first", "again"] {
+        let started = std::time::Instant::now();
+        let covered = engine
+            .semantic_covered_books(
+                dir_string(&library.vectors),
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        eprintln!(
+            "timing covered books {round}: {:?} ({} books)",
+            started.elapsed(),
+            covered.file_paths.len()
+        );
+    }
+    for (label, facets) in [("unscoped", &[][..]), ("scoped", &["/אישי"][..])] {
+        let engine = fresh();
+        let started = std::time::Instant::now();
+        let found = search(
+            &engine,
+            "סימן 17",
+            facets,
+            SemanticRetrievalMode::SemanticOnly,
+        );
+        eprintln!(
+            "timing {label} first: {:?} ({} results)",
+            started.elapsed(),
+            found.results.len()
+        );
+    }
+}
