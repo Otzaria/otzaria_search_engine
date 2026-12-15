@@ -379,7 +379,7 @@ Keeping the set, all on `SearchEngine` and all cheap except where noted:
 | `compactSemanticVectors` | merges the set into one segment when its policy (`SemanticCompactionPolicy`, the sidecar's defaults) asks, or when forced; given the open index's library version, moves every record onto the line that holds its text now. Needs about the set's size free |
 | `verifySemanticVectors` | reads every block of every segment against its checksum, the check opening leaves out; a damaged segment is marked and refused from then on. Reads the whole set |
 | `semanticCoverage` | the live lines the recipe embeds, and how many the set holds a vector for. One pass over the `chunkKey` column, or, without it, a read of the whole store |
-| `semanticCoveredBooks` | the `filePath` of every book with a line the set holds a vector for, a copy of a covered book's text included, and `setKey` to cache the answer by, with the lexical index's state, which the application tracks itself. The same pass as `semanticCoverage`: call it off the UI thread |
+| `semanticCoveredBooks` | the `filePath` of every book with a line the set holds a vector for, a copy of a covered book's text included, and `setKey` to cache the answer by, with the lexical index's state, which the application tracks itself. A short line keyed from its own text alone (a heading followed by a sub-heading or a blank line) covers no book. The pass of `semanticCoverage`, plus, for a book only such lines may cover, a read of those lines' text, once while the book is kept: call it off the UI thread |
 
 `SemanticStatus` reports the open set's `vectorsLibraryVersion`,
 `vectorSegments` and `needsCompaction`.

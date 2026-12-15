@@ -469,67 +469,118 @@ pub fn recompute_chunk_keys_with(
 }
 
 /// Whether the line at `index` is keyed from its own short text alone: shorter than the
-/// recipe's `min_meaningful_chars`, with no line of its section within the context window to
-/// borrow from — a heading followed directly by a sub-heading, such as "פרשת במדבר" or
-/// "סימן פז". Its key is then the same in every book that holds that short line, so it says
-/// nothing of the book: such a line makes no book covered, and is not found as a text copied
-/// into a book that no record of the set places it in. The key itself is not changed.
+/// recipe's `min_meaningful_chars`, and every line of its section the recipe would join to it
+/// as context (up to `context_window_lines` on each side, until the section ends) is blank —
+/// a heading followed directly by a sub-heading, or by a blank line, such as "פרשת במדבר" or
+/// "סימן פז". Its key is then the key of its own text alone, the same in every book that holds
+/// that short line, so it says nothing of the book: such a line makes no book covered, and is
+/// not found as a text copied into a book that no record of the set places it in. The key
+/// itself is not changed. Otzaria/otzaria#7318.
 pub fn keyed_alone_short(lines: &[LineRef<'_>], index: usize, config: &ChunkerConfig) -> bool {
     let line = &lines[index];
     if line.text.trim().chars().count() >= config.min_meaningful_chars {
         return false;
     }
     let reach = config.context_window_lines;
-    let start = index.saturating_sub(reach);
-    let end = index.saturating_add(reach).min(lines.len() - 1);
-    (start..=end).all(|near| near == index || lines[near].section != line.section)
+    let same = |near: &usize| lines[*near].section == line.section;
+    let before = (index.saturating_sub(reach)..index).rev().take_while(same);
+    let after = (index + 1..lines.len().min(index + 1 + reach)).take_while(same);
+    before
+        .chain(after)
+        .all(|near| lines[near].text.trim().is_empty())
 }
 
-/// [`keyed_alone_short`] for each `(book, position)` of `lines`, read from the index: the line
-/// and its neighbours on each side within the window.
+/// [`keyed_alone_short`] for each of `positions` of `book`, from the index. `section` gives a
+/// line's `sectionId`; `keyed` says a line holds a key, so its text is not blank. A line beside
+/// a keyed line of its section is answered without reading; the rest are read together, the
+/// line and its unkeyed neighbours of its section, with one loader. A line whose section or
+/// text cannot be read now is not alone: it keeps covering as it did.
 #[cfg(feature = "semantic-integration")]
 pub(crate) fn keyed_alone_short_at(
     searcher: &Searcher,
-    lines: &[(&[DocAddress], usize)],
+    book: &[DocAddress],
+    positions: &[usize],
+    section: impl Fn(DocAddress) -> Option<u64>,
+    keyed: impl Fn(DocAddress) -> bool,
     config: &ChunkerConfig,
 ) -> Result<Vec<bool>> {
     let reach = config.context_window_lines;
-    let mut section_columns: Vec<Option<crate::derived_columns::SectionIdColumn>> =
-        vec![None; searcher.segment_readers().len()];
-    let mut loader = crate::doc_store::DocumentLoader::new(searcher);
-    lines
+    // Per position: the window of its section around it, or `None` when it is not alone.
+    let windows: Vec<Option<(usize, Vec<u64>)>> = positions
         .iter()
-        .map(|&(book, at)| {
+        .map(|&at| {
             let start = at.saturating_sub(reach);
             let end = at.saturating_add(reach).min(book.len() - 1);
-            let mut documents = Vec::with_capacity(end - start + 1);
-            let mut sections = Vec::with_capacity(end - start + 1);
-            for &address in &book[start..=end] {
-                let document: TantivyDocument = loader
-                    .load(address)
-                    .with_context(|| format!("reading the document at {address:?}"))?;
-                documents.push((address, document));
-                let column = match &mut section_columns[address.segment_ord as usize] {
-                    Some(column) => column,
-                    unopened => unopened.insert(crate::derived_columns::SectionIdColumn::open(
-                        searcher.segment_reader(address.segment_ord),
-                    )?),
-                };
-                sections.push(
-                    column
-                        .first(address.doc_id)
-                        .with_context(|| format!("the document at {address:?} has no sectionId"))?,
-                );
-            }
-            let texts = key_texts_for(searcher, config, &documents)?;
-            let window: Vec<LineRef<'_>> = texts
+            let sections: Option<Vec<u64>> = book[start..=end]
                 .iter()
-                .zip(&sections)
-                .map(|(text, &section)| LineRef { text, section })
+                .map(|&address| section(address))
                 .collect();
-            Ok(keyed_alone_short(&window, at - start, config))
+            let sections = sections?;
+            let own = sections[at - start];
+            let same = |near: &usize| sections[*near - start] == own;
+            let before = (start..at).rev().take_while(same);
+            let after = (at + 1..=end).take_while(same);
+            if before.chain(after).any(|near| keyed(book[near])) {
+                return None;
+            }
+            Some((start, sections))
         })
-        .collect()
+        .collect();
+    let mut wanted: Vec<usize> = Vec::new();
+    for (&at, window) in positions.iter().zip(&windows) {
+        if let Some((start, sections)) = window {
+            let own = sections[at - start];
+            wanted.extend(
+                (*start..*start + sections.len()).filter(|&near| sections[near - start] == own),
+            );
+        }
+    }
+    wanted.sort_unstable();
+    wanted.dedup();
+    let mut loader = crate::doc_store::DocumentLoader::new(searcher);
+    let documents = wanted
+        .iter()
+        .map(|&position| {
+            let address = book[position];
+            let document: TantivyDocument = loader
+                .load(address)
+                .with_context(|| format!("reading the document at {address:?}"))?;
+            Ok((address, document))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let texts: HashMap<usize, String> =
+        semantic_texts(searcher, &documents, config.embedding_text_version == 4)?
+            .into_iter()
+            .zip(&wanted)
+            .filter(|(line, _)| line.status != TextStatus::Unavailable)
+            .map(|(line, &position)| (position, line.text))
+            .collect();
+    Ok(positions
+        .iter()
+        .zip(&windows)
+        .map(|(&at, window)| {
+            let Some((start, sections)) = window else {
+                return false;
+            };
+            let own = sections[at - start];
+            let mut lines = Vec::with_capacity(sections.len());
+            for (offset, &line_section) in sections.iter().enumerate() {
+                let text = if line_section == own {
+                    match texts.get(&(start + offset)) {
+                        Some(text) => text.as_str(),
+                        None => return false,
+                    }
+                } else {
+                    ""
+                };
+                lines.push(LineRef {
+                    text,
+                    section: line_section,
+                });
+            }
+            keyed_alone_short(&lines, at - start, config)
+        })
+        .collect())
 }
 
 #[cfg(feature = "semantic-integration")]
@@ -1034,7 +1085,7 @@ mod tests {
     use tantivy::Index;
     use tempfile::TempDir;
 
-    /// Issue #7318: a line [`keyed_alone_short`] names is keyed from its own text alone, under
+    /// Otzaria/otzaria#7318: a line [`keyed_alone_short`] names is keyed from its own text alone, under
     /// every keyed recipe: the same key in every book that holds the line, whatever surrounds it.
     #[test]
     fn a_line_keyed_alone_short_is_keyed_from_its_own_text_alone() {
@@ -1106,6 +1157,48 @@ mod tests {
                 "0000000000000000",
             ]
         );
+    }
+
+    /// Otzaria/otzaria#7318: a blank line of a short line's section adds nothing to its key,
+    /// so the line is keyed from its own text alone still; a line with text beside it is not.
+    #[test]
+    fn a_short_line_with_only_blank_lines_of_its_section_beside_it_is_keyed_alone() {
+        let raw = [
+            "<h2>פרשת נשא</h2>",
+            "",
+            "  ",
+            "<h3>אות ב</h3>",
+            "",
+            "ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר",
+        ];
+        let sections = crate::semantic_source::sections(&raw);
+        let texts: Vec<String> = raw
+            .iter()
+            .map(|line| crate::semantic_source::prepare_line(line).semantic_text)
+            .collect();
+        let lines: Vec<LineRef<'_>> = texts
+            .iter()
+            .zip(&sections)
+            .map(|(text, &section)| LineRef { text, section })
+            .collect();
+        let alone: Vec<bool> = (0..lines.len())
+            .map(|index| keyed_alone_short(&lines, index, &production_chunking()))
+            .collect();
+        assert_eq!(alone, [true, false, false, false, false, false]);
+        for config in keyed_chunkings() {
+            let chunker = Chunker::new(config.clone()).unwrap();
+            let own = [LineRef {
+                text: lines[0].text,
+                section: 0,
+            }];
+            let key = |lines: &[LineRef<'_>], index| {
+                chunker
+                    .embedded_windows_with_notes(lines, index, &[])
+                    .first()
+                    .map(|window| ChunkKey::of(&window.text))
+            };
+            assert_eq!(key(&lines, 0), key(&own, 0));
+        }
     }
 
     /// Random books of short, long, blank and padded lines across section breaks.
