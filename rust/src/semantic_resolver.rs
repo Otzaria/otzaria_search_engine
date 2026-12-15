@@ -2290,48 +2290,56 @@ impl LiveResolver<'_> {
         // Read only for a book no other line covers: its candidates together, a batch at a
         // time, until one is more than a short line's own text — or is not known to be, as a
         // line that cannot be read now, or one the book's lines do not hold (a book that
-        // holds an ordinal twice keeps one document of it), covers as it did.
-        for (name, book) in &mut books {
-            let candidates = std::mem::take(&mut book.candidates);
-            if candidates.is_empty() {
-                continue;
-            }
-            let Some(lines) = self.book(name)? else {
+        // holds an ordinal twice keeps one document of it), covers as it did. The books side
+        // by side: a library of many small personal books has a few candidates in each.
+        let pending: Vec<(&String, Vec<DocAddress>)> = books
+            .iter_mut()
+            .filter(|(_, book)| !book.candidates.is_empty())
+            .map(|(name, book)| (name, std::mem::take(&mut book.candidates)))
+            .collect();
+        let covering = on_semantic_pool(|| {
+            pending
+                .par_iter()
+                .map(|(name, candidates)| {
+                    let Some(lines) = self.book(name)? else {
+                        return Ok(Some(name.to_string()));
+                    };
+                    let at: HashMap<DocAddress, usize> = lines
+                        .docs
+                        .iter()
+                        .enumerate()
+                        .map(|(position, &address)| (address, position))
+                        .collect();
+                    let Some(positions) = candidates
+                        .iter()
+                        .map(|address| at.get(address).copied())
+                        .collect::<Option<Vec<usize>>>()
+                    else {
+                        return Ok(Some(name.to_string()));
+                    };
+                    let found = positions
+                        .par_chunks(256)
+                        .map(|batch| {
+                            if cancel.is_cancelled() {
+                                return Err(ResolveError::Cancelled);
+                            }
+                            Ok(self
+                                .keyed_alone_short(&lines, batch)?
+                                .iter()
+                                .any(|answer| *answer != Some(true)))
+                        })
+                        .find_any(|covers| !matches!(covers, Ok(false)));
+                    match found {
+                        Some(Err(err)) => Err(err),
+                        Some(Ok(_)) => Ok(Some(name.to_string())),
+                        None => Ok(None),
+                    }
+                })
+                .collect::<Result<Vec<_>, ResolveError>>()
+        })?;
+        for name in covering.into_iter().flatten() {
+            if let Some(book) = books.get_mut(&name) {
                 book.covered = true;
-                continue;
-            };
-            let at: HashMap<DocAddress, usize> = lines
-                .docs
-                .iter()
-                .enumerate()
-                .map(|(position, &address)| (address, position))
-                .collect();
-            let Some(positions) = candidates
-                .iter()
-                .map(|address| at.get(address).copied())
-                .collect::<Option<Vec<usize>>>()
-            else {
-                book.covered = true;
-                continue;
-            };
-            let found = on_semantic_pool(|| {
-                positions
-                    .par_chunks(256)
-                    .map(|batch| {
-                        if cancel.is_cancelled() {
-                            return Err(ResolveError::Cancelled);
-                        }
-                        Ok(self
-                            .keyed_alone_short(&lines, batch)?
-                            .iter()
-                            .any(|answer| *answer != Some(true)))
-                    })
-                    .find_any(|covers| !matches!(covers, Ok(false)))
-            });
-            match found {
-                Some(Err(err)) => return Err(err),
-                Some(Ok(_)) => book.covered = true,
-                None => {}
             }
         }
         coverage.books_live = books.values().filter(|book| book.keyed).count() as u32;
