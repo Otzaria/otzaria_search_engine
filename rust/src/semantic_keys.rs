@@ -467,6 +467,71 @@ pub fn recompute_chunk_keys_with(
 ) -> Result<Vec<Option<ChunkKey>>> {
     recompute_chunk_keys_for(searcher, book, lines, chunker.config())
 }
+
+/// Whether the line at `index` is keyed from its own short text alone: shorter than the
+/// recipe's `min_meaningful_chars`, with no line of its section within the context window to
+/// borrow from — a heading followed directly by a sub-heading, such as "פרשת במדבר" or
+/// "סימן פז". Its key is then the same in every book that holds that short line, so it says
+/// nothing of the book: such a line makes no book covered, and is not found as a text copied
+/// into a book that no record of the set places it in. The key itself is not changed.
+pub fn keyed_alone_short(lines: &[LineRef<'_>], index: usize, config: &ChunkerConfig) -> bool {
+    let line = &lines[index];
+    if line.text.trim().chars().count() >= config.min_meaningful_chars {
+        return false;
+    }
+    let reach = config.context_window_lines;
+    let start = index.saturating_sub(reach);
+    let end = index.saturating_add(reach).min(lines.len() - 1);
+    (start..=end).all(|near| near == index || lines[near].section != line.section)
+}
+
+/// [`keyed_alone_short`] for each `(book, position)` of `lines`, read from the index: the line
+/// and its neighbours on each side within the window.
+#[cfg(feature = "semantic-integration")]
+pub(crate) fn keyed_alone_short_at(
+    searcher: &Searcher,
+    lines: &[(&[DocAddress], usize)],
+    config: &ChunkerConfig,
+) -> Result<Vec<bool>> {
+    let reach = config.context_window_lines;
+    let mut section_columns: Vec<Option<crate::derived_columns::SectionIdColumn>> =
+        vec![None; searcher.segment_readers().len()];
+    let mut loader = crate::doc_store::DocumentLoader::new(searcher);
+    lines
+        .iter()
+        .map(|&(book, at)| {
+            let start = at.saturating_sub(reach);
+            let end = at.saturating_add(reach).min(book.len() - 1);
+            let mut documents = Vec::with_capacity(end - start + 1);
+            let mut sections = Vec::with_capacity(end - start + 1);
+            for &address in &book[start..=end] {
+                let document: TantivyDocument = loader
+                    .load(address)
+                    .with_context(|| format!("reading the document at {address:?}"))?;
+                documents.push((address, document));
+                let column = match &mut section_columns[address.segment_ord as usize] {
+                    Some(column) => column,
+                    unopened => unopened.insert(crate::derived_columns::SectionIdColumn::open(
+                        searcher.segment_reader(address.segment_ord),
+                    )?),
+                };
+                sections.push(
+                    column
+                        .first(address.doc_id)
+                        .with_context(|| format!("the document at {address:?} has no sectionId"))?,
+                );
+            }
+            let texts = key_texts_for(searcher, config, &documents)?;
+            let window: Vec<LineRef<'_>> = texts
+                .iter()
+                .zip(&sections)
+                .map(|(text, &section)| LineRef { text, section })
+                .collect();
+            Ok(keyed_alone_short(&window, at - start, config))
+        })
+        .collect()
+}
+
 #[cfg(feature = "semantic-integration")]
 pub(crate) fn recompute_chunk_keys_at_with(
     searcher: &Searcher,
@@ -968,6 +1033,80 @@ mod tests {
     use crate::api::search_engine::{SearchEngine, TextStorage};
     use tantivy::Index;
     use tempfile::TempDir;
+
+    /// Issue #7318: a line [`keyed_alone_short`] names is keyed from its own text alone, under
+    /// every keyed recipe: the same key in every book that holds the line, whatever surrounds it.
+    #[test]
+    fn a_line_keyed_alone_short_is_keyed_from_its_own_text_alone() {
+        let raw = [
+            "<h1>חומש במדבר</h1>",
+            "<h2>פרשת במדבר</h2>",
+            "<h3>פרק א</h3>",
+            "וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני",
+            "<h2>סימן פז</h2>",
+            "<h3>סעיף א</h3>",
+            "קצרה",
+            "<h2>הלכות שבת ויום טוב ושאר מועדים</h2>",
+            "<h2>סוף</h2>",
+        ];
+        let sections = crate::semantic_source::sections(&raw);
+        let texts: Vec<String> = raw
+            .iter()
+            .map(|line| crate::semantic_source::prepare_line(line).semantic_text)
+            .collect();
+        let lines: Vec<LineRef<'_>> = texts
+            .iter()
+            .zip(&sections)
+            .map(|(text, &section)| LineRef { text, section })
+            .collect();
+        let alone: Vec<bool> = (0..lines.len())
+            .map(|index| keyed_alone_short(&lines, index, &production_chunking()))
+            .collect();
+        // The headings with a sub-heading after them, and the last; not a heading with a
+        // line of its section after it, a line under one, nor a long heading alone.
+        assert_eq!(
+            alone,
+            [true, true, false, false, true, false, false, false, true]
+        );
+        for config in keyed_chunkings() {
+            let chunker = Chunker::new(config.clone()).unwrap();
+            for (index, line) in lines.iter().enumerate() {
+                if !keyed_alone_short(&lines, index, &config) {
+                    continue;
+                }
+                let own = [LineRef {
+                    text: line.text,
+                    section: 0,
+                }];
+                let key = |lines: &[LineRef<'_>], index| {
+                    chunker
+                        .embedded_windows_with_notes(lines, index, &[])
+                        .first()
+                        .map(|window| ChunkKey::of(&window.text))
+                };
+                assert_eq!(key(&lines, index), key(&own, 0), "{:?}", raw[index]);
+            }
+        }
+        // The keys themselves are what they were: the fix reads them, and changes none.
+        let keys: Vec<String> = column_values(&lines)
+            .iter()
+            .map(|value| format!("{value:016x}"))
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "7dd57408b0c00528",
+                "9a3fcfd83601d509",
+                "60f18e2c17f3efd5",
+                "26f04da1cee049f1",
+                "21ff73563778fdde",
+                "3756190161030982",
+                "0000000000000000",
+                "dd72b3778874758e",
+                "0000000000000000",
+            ]
+        );
+    }
 
     /// Random books of short, long, blank and padded lines across section breaks.
     #[test]

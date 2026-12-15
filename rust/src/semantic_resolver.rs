@@ -70,8 +70,8 @@
 //! kept with the set's view, under the book's postings and its text hash, across generations.
 
 use crate::semantic_keys::{
-    production_chunking, recompute_chunk_keys_at_with, recompute_chunk_keys_with,
-    recompute_window_keys_at_with, KeySpan, WindowKeys,
+    keyed_alone_short_at, production_chunking, recompute_chunk_keys_at_with,
+    recompute_chunk_keys_with, recompute_window_keys_at_with, KeySpan, WindowKeys,
 };
 use crate::semantic_moves::{Arrival, Known, Postings, SetView};
 use lru::LruCache;
@@ -2023,6 +2023,42 @@ impl<'a> LiveResolver<'a> {
         Ok(found)
     }
 
+    /// Whether a live document beside this one in its segment has its `sectionId`, which
+    /// names the book too: then its line has a line of its section next to it, and is not
+    /// keyed from its own short text alone ([`crate::semantic_keys::keyed_alone_short`]),
+    /// without reading either. A book's lines are written in order, so this answers for
+    /// nearly every line that is not alone in its section.
+    fn shares_section(&self, address: DocAddress) -> bool {
+        if self.chunker.config().context_window_lines == 0 {
+            return false;
+        }
+        let reader = self.searcher.segment_reader(address.segment_ord);
+        let section = &self.columns[address.segment_ord as usize].section;
+        let Some(own) = section.first(address.doc_id) else {
+            return false;
+        };
+        [address.doc_id.checked_sub(1), address.doc_id.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .filter(|&doc| doc < reader.max_doc() && !reader.is_deleted(doc))
+            .any(|doc| section.first(doc) == Some(own))
+    }
+
+    /// Whether the line at `position` of `book` is keyed from its own short text alone
+    /// ([`crate::semantic_keys::keyed_alone_short`]): read only for a line that may be alone
+    /// in its section.
+    fn keyed_alone_short(&self, book: &BookLines, position: usize) -> Result<bool, ResolveError> {
+        if self.shares_section(book.docs[position]) {
+            return Ok(false);
+        }
+        Ok(keyed_alone_short_at(
+            &self.searcher,
+            &[(&book.docs, position)],
+            self.chunker.config(),
+        )
+        .map_err(index_error)?[0])
+    }
+
     /// The book a document belongs to, and its position among the book's lines.
     fn locate(&self, address: DocAddress) -> Result<Option<(Arc<BookLines>, usize)>, ResolveError> {
         let Some(name) = self.book_of(address)? else {
@@ -2071,8 +2107,40 @@ pub(crate) struct Coverage {
     pub(crate) books_live: u32,
     /// Books with a covered line.
     pub(crate) books_covered: u32,
-    /// The `filePath` of each book with a covered line, sorted.
+    /// The `filePath` of each book with a covered line, sorted. A line keyed from its own
+    /// short text alone covers no book ([`crate::semantic_keys::keyed_alone_short`]).
     pub(crate) covered_books: Vec<String>,
+}
+
+/// One book as [`LiveResolver::coverage`] counts it.
+#[derive(Clone, Default)]
+struct BookCoverage {
+    keyed: bool,
+    covered: bool,
+    /// Until a line covers the book: its covered lines that may be alone in their section,
+    /// and so keyed from their own short text alone.
+    candidates: Vec<DocAddress>,
+}
+
+impl BookCoverage {
+    fn cover(&mut self, address: DocAddress, may_be_alone: bool) {
+        if may_be_alone {
+            self.candidates.push(address);
+        } else {
+            self.covered = true;
+            self.candidates = Vec::new();
+        }
+    }
+
+    fn merge(&mut self, other: BookCoverage) {
+        self.keyed |= other.keyed;
+        self.covered |= other.covered;
+        if self.covered {
+            self.candidates = Vec::new();
+        } else {
+            self.candidates.extend(other.candidates);
+        }
+    }
 }
 
 impl LiveResolver<'_> {
@@ -2091,15 +2159,19 @@ impl LiveResolver<'_> {
         keys: &[u64],
         cancel: &CancellationToken,
     ) -> Result<Coverage, ResolveError> {
-        // Per book: whether a line is keyed, and whether one is covered.
-        let mut books: HashMap<String, (bool, bool)> = HashMap::new();
+        // Per book: whether a line is keyed, whether one covers it, and, until one does, its
+        // covered lines that may be alone in their section: a line keyed from its own short
+        // text alone is one of them, and covers no book (`keyed_alone_short`).
+        let mut books: HashMap<String, BookCoverage> = HashMap::new();
         let mut coverage = Coverage::default();
-        let mut count = |book: &mut (bool, bool), value: u64| {
+        let mut count = |book: &mut BookCoverage, value: u64, address: DocAddress| {
             coverage.keyed_lines += 1;
-            book.0 = true;
+            book.keyed = true;
             if keys.binary_search(&value).is_ok() {
                 coverage.covered_lines += 1;
-                book.1 = true;
+                if !book.covered {
+                    book.cover(address, !self.shares_section(address));
+                }
             }
         };
         if self.column {
@@ -2112,7 +2184,7 @@ impl LiveResolver<'_> {
                     .str("filePath")
                     .map_err(index_error)?
                     .ok_or_else(|| index_error("the index has no filePath column"))?;
-                let mut by_ord = vec![(false, false); paths.num_terms()];
+                let mut by_ord = vec![BookCoverage::default(); paths.num_terms()];
                 for (checked, doc) in reader.doc_ids_alive().enumerate() {
                     if checked % 65_536 == 0 && cancel.is_cancelled() {
                         return Err(ResolveError::Cancelled);
@@ -2122,19 +2194,18 @@ impl LiveResolver<'_> {
                         continue;
                     };
                     if value != 0 {
-                        count(&mut by_ord[ord as usize], value);
+                        let address = DocAddress::new(segment_ord as u32, doc);
+                        count(&mut by_ord[ord as usize], value, address);
                     }
                 }
                 let mut name = String::new();
-                for (ord, (keyed, covered)) in by_ord.into_iter().enumerate() {
-                    if keyed {
+                for (ord, read) in by_ord.into_iter().enumerate() {
+                    if read.keyed {
                         name.clear();
                         paths
                             .ord_to_str(ord as u64, &mut name)
                             .map_err(index_error)?;
-                        let book = books.entry(name.clone()).or_default();
-                        book.0 = true;
-                        book.1 |= covered;
+                        books.entry(name.clone()).or_default().merge(read);
                     }
                 }
             }
@@ -2157,15 +2228,33 @@ impl LiveResolver<'_> {
                 })
                 .map_err(index_error)?;
                 let book = books.entry(name.to_string()).or_default();
-                for key in book_keys.into_iter().flatten() {
-                    count(book, key.column_value());
+                for (position, key) in book_keys.into_iter().enumerate() {
+                    if let Some(key) = key {
+                        count(book, key.column_value(), lines.docs[position]);
+                    }
                 }
             }
         }
-        coverage.books_live = books.values().filter(|(keyed, _)| *keyed).count() as u32;
+        // Read only for a book no other line covers: each of its candidates, until one is
+        // more than a short line's own text.
+        for book in books.values_mut() {
+            for &address in &std::mem::take(&mut book.candidates) {
+                if cancel.is_cancelled() {
+                    return Err(ResolveError::Cancelled);
+                }
+                let Some((lines, position)) = self.locate(address)? else {
+                    continue;
+                };
+                if !self.keyed_alone_short(&lines, position)? {
+                    book.covered = true;
+                    break;
+                }
+            }
+        }
+        coverage.books_live = books.values().filter(|book| book.keyed).count() as u32;
         coverage.covered_books = books
             .into_iter()
-            .filter(|(_, (_, covered))| *covered)
+            .filter(|(_, book)| book.covered)
             .map(|(name, _)| name)
             .collect();
         coverage.covered_books.sort_unstable();
@@ -2603,8 +2692,8 @@ impl LiveResolver<'_> {
         }
         let mut text_hash: Option<u64> = None;
         let mut one_text = true;
-        // `(value, ordinal)` of every keyed live line.
-        let mut live: Vec<(u64, u32)> = Vec::new();
+        // `(value, ordinal, document)` of every keyed live line.
+        let mut live: Vec<(u64, u32, DocAddress)> = Vec::new();
         for (segment_ord, reader) in self.searcher.segment_readers().iter().enumerate() {
             let inverted = reader.inverted_index(self.file_path).map_err(index_error)?;
             let Some(mut postings) = inverted
@@ -2635,7 +2724,11 @@ impl LiveResolver<'_> {
                     if let (Some(value), Some(id)) = (value, columns.id.first(doc)) {
                         if value != 0 {
                             // Ids compose `bookNumber << 32` and `ordinal + 1`.
-                            live.push((value, (id & 0xFFFF_FFFF).saturating_sub(1) as u32));
+                            live.push((
+                                value,
+                                (id & 0xFFFF_FFFF).saturating_sub(1) as u32,
+                                DocAddress::new(segment_ord as u32, doc),
+                            ));
                         }
                     }
                 }
@@ -2649,14 +2742,40 @@ impl LiveResolver<'_> {
         }
         // Each value once, at the first line that holds it.
         live.sort_unstable();
-        live.dedup_by_key(|(value, _)| *value);
+        live.dedup_by_key(|(value, _, _)| *value);
         let mut records = Vec::new();
         view.recorded(book, &mut records);
         let mut recorded: Vec<u64> = records.iter().map(|(key, _)| key.column_value()).collect();
         recorded.sort_unstable();
-        let mut values: Vec<(u64, u32)> = live
+        let mut unplaced: Vec<(u64, u32, bool)> = live
             .into_iter()
-            .filter(|(value, _)| recorded.binary_search(value).is_err())
+            .filter(|(value, _, _)| recorded.binary_search(value).is_err())
+            .map(|(value, ordinal, address)| (value, ordinal, !self.shares_section(address)))
+            .collect();
+        // A short line's own text alone is the same in every book that holds it: not a text
+        // that arrived here (`keyed_alone_short`). Every line of such a value is one, so its
+        // first line answers for it; only a line that may be alone in its section is read.
+        if unplaced.iter().any(|(_, _, alone)| *alone) {
+            if let Some(lines) = self.book(book)? {
+                let mut kept = Vec::with_capacity(unplaced.len());
+                for (value, ordinal, may_be_alone) in unplaced {
+                    if cancel.is_cancelled() {
+                        return Err(ResolveError::Cancelled);
+                    }
+                    let alone = match lines.position(ordinal).filter(|_| may_be_alone) {
+                        Some(position) => self.keyed_alone_short(&lines, position)?,
+                        None => false,
+                    };
+                    if !alone {
+                        kept.push((value, ordinal, may_be_alone));
+                    }
+                }
+                unplaced = kept;
+            }
+        }
+        let mut values: Vec<(u64, u32)> = unplaced
+            .into_iter()
+            .map(|(value, ordinal, _)| (value, ordinal))
             .collect();
         // A parent anchor can already be recorded while the rest of its line changes,
         // bringing in windows recorded only in another book (or under another parent).
@@ -3293,6 +3412,18 @@ impl CandidateResolver for LiveResolver<'_> {
                 let Some(places) = found.get(&key.column_value()) else {
                     continue;
                 };
+                // A short line's own text alone is found only in a book a record places it in
+                // (`keyed_alone_short`).
+                let elsewhere_alone = |book: &BookLines, position: usize| {
+                    if hits[hit_index]
+                        .records
+                        .iter()
+                        .any(|record| *record.book == *book.name)
+                    {
+                        return Ok(false);
+                    }
+                    self.keyed_alone_short(book, position)
+                };
                 // As for records: a line of each book, then the books' other lines, by book
                 // and line, while the cap lasts. Each is held to the whole key.
                 let mut emitted = 0usize;
@@ -3315,6 +3446,9 @@ impl CandidateResolver for LiveResolver<'_> {
                         others.push((book, position));
                         continue;
                     }
+                    if elsewhere_alone(&book, position)? {
+                        continue;
+                    }
                     if self.verified(&book, position, key)? {
                         taken.insert(address);
                         lines.push(self.describe(hit_index, &book, position, 0)?);
@@ -3328,7 +3462,10 @@ impl CandidateResolver for LiveResolver<'_> {
                         break;
                     }
                     let address = book.docs[position];
-                    if !taken.contains(&address) && self.verified(&book, position, key)? {
+                    if !taken.contains(&address)
+                        && !elsewhere_alone(&book, position)?
+                        && self.verified(&book, position, key)?
+                    {
                         taken.insert(address);
                         lines.push(self.describe(hit_index, &book, position, 0)?);
                         emitted += 1;
