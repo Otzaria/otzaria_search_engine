@@ -6262,8 +6262,29 @@ fn short_lines_alone_timing() {
 /// text cannot be read, its headings are taken as "not alone" and the book as covered. Once it
 /// can be read again, the same engine must answer as a fresh one does: no answer kept from the
 /// time it could not be read, in the coverage or in a search filtered to the book.
+///
+/// It configures the process-wide personal-books line source, and each change of it restarts
+/// every kept search session of the process (`query_cache_generation`): run beside the other
+/// tests of this file, it made their continuations restart. So it runs in a process of its own.
 #[test]
 fn an_answer_from_unreadable_text_is_not_kept_once_the_text_can_be_read() {
+    let name = "an_answer_from_unreadable_text_in_a_process_of_its_own";
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", name, "--test-threads=1"])
+        .output()
+        .unwrap();
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("1 passed"), "{report}");
+}
+
+#[test]
+#[ignore = "run alone by an_answer_from_unreadable_text_is_not_kept_once_the_text_can_be_read"]
+fn an_answer_from_unreadable_text_in_a_process_of_its_own() {
     use search_engine::api::search_engine::configure_user_books_line_source;
     const CHUMASH: &str = "/books/chumash.txt";
     const UID: &str = "uid:1";
