@@ -2416,7 +2416,9 @@ impl LiveResolver<'_> {
             });
         // Past the window budget no plan is complete: remember that outcome among the
         // recent filters, under this generation and view, rather than caching a partial plan.
-        let Some((slots, arrivals)) = self.gather_arrivals(books, view, usize::MAX, cancel)? else {
+        let Some((slots, arrivals, all_known)) =
+            self.gather_arrivals(books, view, usize::MAX, cancel)?
+        else {
             self.cache
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -2451,12 +2453,14 @@ impl LiveResolver<'_> {
             unreached,
             set_generation: view.generation(),
         });
-        self.cache
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .at(generation)
-            .plans()
-            .put(key, Some(Arc::clone(&plan)));
+        if all_known {
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .at(generation)
+                .plans()
+                .put(key, Some(Arc::clone(&plan)));
+        }
         self.keep_plan(plan_key(Some(filters)), Some(Arc::clone(&plan)));
         Ok(Some(plan))
     }
@@ -2481,19 +2485,21 @@ impl LiveResolver<'_> {
         let plan = match kept {
             Some(plan) => plan,
             None => {
-                let plan = match self.build_library_plan(view, cancel) {
+                let (plan, all_known) = match self.build_library_plan(view, cancel) {
                     Err(ResolveError::Cancelled) => return Err(ResolveError::Cancelled),
                     Err(error) => {
                         log::warn!("unfiltered semantic searches go unplanned: {error}");
-                        None
+                        (None, true)
                     }
                     Ok(plan) => plan,
                 };
-                self.cache
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .at(generation)
-                    .library = Some((view.id(), plan.clone()));
+                if all_known {
+                    self.cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .at(generation)
+                        .library = Some((view.id(), plan.clone()));
+                }
                 plan
             }
         };
@@ -2505,7 +2511,7 @@ impl LiveResolver<'_> {
         &self,
         view: &SetView,
         cancel: &CancellationToken,
-    ) -> Result<Option<Arc<ScanPlan>>, ResolveError> {
+    ) -> Result<(Option<Arc<ScanPlan>>, bool), ResolveError> {
         #[cfg(test)]
         if FAIL_PLANS.with(std::cell::Cell::get) {
             return Err(index_error("a test made planning fail"));
@@ -2515,21 +2521,24 @@ impl LiveResolver<'_> {
         #[cfg(not(test))]
         let cap = LIBRARY_ARRIVALS;
         let books = self.library_postings()?;
-        let Some((_, arrivals)) =
+        let Some((_, arrivals, all_known)) =
             self.gather_arrivals(books.into_par_iter().map(Ok), view, cap, cancel)?
         else {
             log::warn!(
                 "more than {cap} texts arrived in books since the vector set was built; \
                  unfiltered semantic searches go unplanned until it is updated"
             );
-            return Ok(None);
+            return Ok((None, true));
         };
-        Ok(Some(Arc::new(ScanPlan {
-            books: None,
-            arrivals,
-            unreached: Vec::new(),
-            set_generation: view.generation(),
-        })))
+        Ok((
+            Some(Arc::new(ScanPlan {
+                books: None,
+                arrivals,
+                unreached: Vec::new(),
+                set_generation: view.generation(),
+            })),
+            all_known,
+        ))
     }
 
     /// Every book with a `filePath` term in the index, in name order, with its postings:
@@ -2644,6 +2653,9 @@ impl LiveResolver<'_> {
         if count > cap {
             return Ok(None);
         }
+        // Whether every "alone" answer the plan rests on was known: one that is not is for
+        // this call only, so the plan made from it is not kept for the generation.
+        let mut all_known = true;
         if !unknown.is_empty() {
             #[cfg(test)]
             {
@@ -2714,6 +2726,7 @@ impl LiveResolver<'_> {
                     })
                     .collect();
                 let known_alone = self.drop_alone_short(&name, &mut found, cancel)?;
+                all_known &= known_alone;
                 found.sort_unstable();
                 let found: Arc<[Arrival]> = found.into();
                 if known_alone {
@@ -2749,7 +2762,7 @@ impl LiveResolver<'_> {
             books.sort_by(|a, b| a.0.cmp(&b.0));
             books.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         }
-        Ok(Some((slots, arrivals)))
+        Ok(Some((slots, arrivals, all_known)))
     }
 
     /// Drops from `found`, the texts the set holds that arrived in `book`, each held by a line
@@ -2958,8 +2971,9 @@ impl LiveResolver<'_> {
 /// By column value, the books a text arrived in, each with its first line of it.
 type PlanArrivals = HashMap<u64, Vec<(Arc<str>, u32)>>;
 
-/// By column value, the live slots of each arrival's vector, and its books.
-type Gathered = (HashMap<u64, Vec<SlotRef>>, PlanArrivals);
+/// By column value, the live slots of each arrival's vector, and its books; and whether
+/// every "alone" answer they rest on was known, so the plan made from them may be kept.
+type Gathered = (HashMap<u64, Vec<SlotRef>>, PlanArrivals, bool);
 
 /// A book's arrivals as [`LiveResolver::arrivals`] finds them.
 enum BookArrivals {
