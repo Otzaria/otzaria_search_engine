@@ -6389,6 +6389,132 @@ fn an_answer_from_unreadable_text_in_a_process_of_its_own() {
     assert_eq!(after, expected);
 }
 
+/// Otzaria/otzaria#7318: a search made while a personal book's text cannot be read plans with
+/// its headings as "not alone", an answer for that call only. Under a legacy anchor-family set
+/// with the `chunkKey` column, whose plans do not read text to discover windows, the plan must
+/// not be kept: once the text can be read, a filtered and an unfiltered search answer as a fresh
+/// engine does, not with the personal book's headings.
+#[test]
+fn a_plan_made_while_the_text_cannot_be_read_is_not_kept() {
+    // It configures the process-wide personal-books line source, so it runs in a process of
+    // its own, as an_answer_from_unreadable_text_is_not_kept_once_the_text_can_be_read does.
+    let name = "a_plan_made_while_the_text_cannot_be_read_in_a_process_of_its_own";
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", name, "--test-threads=1"])
+        .output()
+        .unwrap();
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("1 passed"), "{report}");
+}
+
+#[test]
+#[ignore = "run alone by a_plan_made_while_the_text_cannot_be_read_is_not_kept"]
+fn a_plan_made_while_the_text_cannot_be_read_in_a_process_of_its_own() {
+    use search_engine::api::search_engine::configure_user_books_line_source;
+    const CHUMASH: &str = "/books/chumash.txt";
+    const UID: &str = "uid:1";
+    let rows = [
+        "<h1>חומש במדבר</h1>",
+        "",
+        "<h2>פרשת במדבר</h2>",
+        "",
+        "<h3>אות א</h3>",
+        "השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי",
+        "<h2>פרשת נשא</h2>",
+        "",
+        "<h3>אות ב</h3>",
+        "ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר",
+    ];
+    let official = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                    וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                    <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let db_dir = TempDir::new().unwrap();
+    let db = db_dir.path().join("user_books.db");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE line (id INTEGER PRIMARY KEY AUTOINCREMENT, bookId INTEGER NOT NULL,
+                                lineIndex INTEGER NOT NULL, content TEXT NOT NULL, heRef TEXT,
+                                tocEntryId INTEGER);
+             CREATE INDEX idx_line_book_index ON line(bookId, lineIndex);
+             CREATE TABLE zstd_dict (id INTEGER PRIMARY KEY, dict BLOB NOT NULL);",
+        )
+        .unwrap();
+        for (index, row) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO line (bookId, lineIndex, content) VALUES (1, ?1, ?2)",
+                rusqlite::params![index as i64, row],
+            )
+            .unwrap();
+        }
+    }
+    let mut books = default_books();
+    books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.to_string()));
+    let library = build_library_under(&books, false, production_chunking().anchor());
+    // The personal book's hits; a search that fails while the text cannot be read has none.
+    let personal = |engine: &SearchEngine, facets: &[&str]| -> Vec<(String, String)> {
+        engine
+            .search_semantic(
+                "פרשת נשא".to_string(),
+                facets.iter().map(|facet| facet.to_string()).collect(),
+                10,
+                0,
+                SemanticLexicalMode::Exact,
+                0,
+                SemanticRetrievalMode::SemanticOnly,
+                None,
+                false,
+                false,
+                None,
+                &SemanticCancellationToken::new(),
+                None,
+            )
+            .unwrap()
+            .results
+            .into_iter()
+            .filter(|hit| hit.file_path == UID)
+            .map(|hit| (hit.file_path, hit.snippet_html))
+            .collect()
+    };
+    let db_path = db.to_string_lossy().into_owned();
+    // Readable while indexing, so the book keeps its text in the database.
+    configure_user_books_line_source(Some(db_path.clone())).unwrap();
+    let mut engine = library.engine();
+    engine.open_semantic_artifact(library.input()).unwrap();
+    engine
+        .add_text_book(
+            "ספר אישי".to_string(),
+            "/אישי".to_string(),
+            UID.to_string(),
+            rows.join("\n"),
+            None,
+            TextStorage::LibraryDb,
+            None,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    // Unreadable for a moment (not configured yet, busy, failed): a filtered and an unfiltered
+    // search are made, and plan.
+    configure_user_books_line_source(None).unwrap();
+    personal(&engine, &["/אישי"]);
+    personal(&engine, &[]);
+    configure_user_books_line_source(Some(db_path)).unwrap();
+    let after = (personal(&engine, &["/אישי"]), personal(&engine, &[]));
+    let fresh = library.engine();
+    fresh.open_semantic_artifact(library.input()).unwrap();
+    let expected = (personal(&fresh, &["/אישי"]), personal(&fresh, &[]));
+    configure_user_books_line_source(None).unwrap();
+    assert_eq!(expected, (Vec::new(), Vec::new()));
+    assert_eq!(after, expected);
+}
+
 /// Otzaria/otzaria#7318: what the coverage and the first search cost with many small books
 /// that share only short lines alone in their sections with the set, as a library of personal
 /// books does. A measurement, not a check:
