@@ -12683,6 +12683,7 @@ impl SseDecode for crate::api::search_engine::SemanticVectorsInfo {
         let mut var_present = <bool>::sse_decode(deserializer);
         let mut var_identityDigest = <String>::sse_decode(deserializer);
         let mut var_modelFamilyId = <String>::sse_decode(deserializer);
+        let mut var_chunkingIdentity = <Option<u64>>::sse_decode(deserializer);
         let mut var_libraryVersion = <u32>::sse_decode(deserializer);
         let mut var_libraryReleaseTag = <String>::sse_decode(deserializer);
         let mut var_generation = <u64>::sse_decode(deserializer);
@@ -12697,6 +12698,7 @@ impl SseDecode for crate::api::search_engine::SemanticVectorsInfo {
             present: var_present,
             identity_digest: var_identityDigest,
             model_family_id: var_modelFamilyId,
+            chunking_identity: var_chunkingIdentity,
             library_version: var_libraryVersion,
             library_release_tag: var_libraryReleaseTag,
             generation: var_generation,
@@ -12718,12 +12720,14 @@ impl SseDecode for crate::api::search_engine::SemanticVectorsInstallInput {
         let mut var_manifestJson = <String>::sse_decode(deserializer);
         let mut var_publishedManifestSha256 = <Option<String>>::sse_decode(deserializer);
         let mut var_modelIdentityJson = <String>::sse_decode(deserializer);
+        let mut var_updateFromIdentityDigest = <Option<String>>::sse_decode(deserializer);
         return crate::api::search_engine::SemanticVectorsInstallInput {
             vectors_dir: var_vectorsDir,
             segment_path: var_segmentPath,
             manifest_json: var_manifestJson,
             published_manifest_sha256: var_publishedManifestSha256,
             model_identity_json: var_modelIdentityJson,
+            update_from_identity_digest: var_updateFromIdentityDigest,
         };
     }
 }
@@ -15293,6 +15297,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::search_engine::SemanticVector
             self.present.into_into_dart().into_dart(),
             self.identity_digest.into_into_dart().into_dart(),
             self.model_family_id.into_into_dart().into_dart(),
+            self.chunking_identity.into_into_dart().into_dart(),
             self.library_version.into_into_dart().into_dart(),
             self.library_release_tag.into_into_dart().into_dart(),
             self.generation.into_into_dart().into_dart(),
@@ -15326,6 +15331,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::search_engine::SemanticVector
             self.manifest_json.into_into_dart().into_dart(),
             self.published_manifest_sha256.into_into_dart().into_dart(),
             self.model_identity_json.into_into_dart().into_dart(),
+            self.update_from_identity_digest
+                .into_into_dart()
+                .into_dart(),
         ]
         .into_dart()
     }
@@ -17722,6 +17730,7 @@ impl SseEncode for crate::api::search_engine::SemanticVectorsInfo {
         <bool>::sse_encode(self.present, serializer);
         <String>::sse_encode(self.identity_digest, serializer);
         <String>::sse_encode(self.model_family_id, serializer);
+        <Option<u64>>::sse_encode(self.chunking_identity, serializer);
         <u32>::sse_encode(self.library_version, serializer);
         <String>::sse_encode(self.library_release_tag, serializer);
         <u64>::sse_encode(self.generation, serializer);
@@ -17745,6 +17754,7 @@ impl SseEncode for crate::api::search_engine::SemanticVectorsInstallInput {
         <String>::sse_encode(self.manifest_json, serializer);
         <Option<String>>::sse_encode(self.published_manifest_sha256, serializer);
         <String>::sse_encode(self.model_identity_json, serializer);
+        <Option<String>>::sse_encode(self.update_from_identity_digest, serializer);
     }
 }
 

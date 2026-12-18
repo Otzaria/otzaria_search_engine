@@ -16628,6 +16628,7 @@ mod semantic_verification {
                     .unwrap(),
                 published_manifest_sha256: Some(built.manifest_sha256.clone()),
                 model_identity_json: serde_json::to_string(&built.model).unwrap(),
+                update_from_identity_digest: None,
             },
             &SemanticCancellationToken::new(),
         );

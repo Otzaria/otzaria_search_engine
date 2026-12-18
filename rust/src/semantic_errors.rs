@@ -497,6 +497,10 @@ fn artifact_kind(error: &ArtifactError, vectors_dir: &Path) -> (SemanticErrorKin
         ArtifactError::DeltaDoesNotApply { field, .. } => {
             (K::ArtifactIncompatible, Some((*field).to_string()))
         }
+        ArtifactError::UpdatePreconditionFailed { .. } => (
+            K::ArtifactIncompatible,
+            Some("update_from_identity_digest".to_string()),
+        ),
         // A version the set has installed, published again with other bytes: a sound
         // release, and a sound set that keeps what it serves. Not damage — downloading it
         // again would be refused the same way, every time.

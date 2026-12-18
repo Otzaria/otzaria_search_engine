@@ -2406,6 +2406,7 @@ impl Library {
             manifest_json: manifest_json.to_string(),
             published_manifest_sha256,
             model_identity_json: self.model_json(),
+            update_from_identity_digest: None,
         }
     }
 }
@@ -4086,6 +4087,7 @@ impl Pipeline {
             manifest_json: manifest,
             published_manifest_sha256: Some(digest),
             model_identity_json: serde_json::to_string(&self.model).unwrap(),
+            update_from_identity_digest: None,
         }
     }
 }

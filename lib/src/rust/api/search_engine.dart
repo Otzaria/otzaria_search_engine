@@ -5046,11 +5046,14 @@ class SemanticVectorsInfo {
   /// Whether anything is installed there; every other field is empty when not.
   final bool present;
 
-  /// The set's identity as 64 hex digits: what a release must name to be installed.
+  /// The set's identity as 64 hex digits.
   final String identityDigest;
 
   /// The model family bound into the installed set's identity, empty when absent.
   final String modelFamilyId;
+
+  /// The active vector set's chunking recipe, absent when there is no set.
+  final BigInt? chunkingIdentity;
   final int libraryVersion;
   final String libraryReleaseTag;
   final BigInt generation;
@@ -5067,6 +5070,7 @@ class SemanticVectorsInfo {
     required this.present,
     required this.identityDigest,
     required this.modelFamilyId,
+    this.chunkingIdentity,
     required this.libraryVersion,
     required this.libraryReleaseTag,
     required this.generation,
@@ -5083,6 +5087,7 @@ class SemanticVectorsInfo {
       present.hashCode ^
       identityDigest.hashCode ^
       modelFamilyId.hashCode ^
+      chunkingIdentity.hashCode ^
       libraryVersion.hashCode ^
       libraryReleaseTag.hashCode ^
       generation.hashCode ^
@@ -5101,6 +5106,7 @@ class SemanticVectorsInfo {
           present == other.present &&
           identityDigest == other.identityDigest &&
           modelFamilyId == other.modelFamilyId &&
+          chunkingIdentity == other.chunkingIdentity &&
           libraryVersion == other.libraryVersion &&
           libraryReleaseTag == other.libraryReleaseTag &&
           generation == other.generation &&
@@ -5137,12 +5143,18 @@ class SemanticVectorsInstallInput {
   /// installed.
   final String modelIdentityJson;
 
+  /// The installed identity digest for update-only mode. The set must have a readable
+  /// CURRENT with this digest and a lower library version than the release when the
+  /// set lock is acquired. None permits the usual base replacement and repair.
+  final String? updateFromIdentityDigest;
+
   const SemanticVectorsInstallInput({
     required this.vectorsDir,
     required this.segmentPath,
     required this.manifestJson,
     this.publishedManifestSha256,
     required this.modelIdentityJson,
+    this.updateFromIdentityDigest,
   });
 
   @override
@@ -5151,7 +5163,8 @@ class SemanticVectorsInstallInput {
       segmentPath.hashCode ^
       manifestJson.hashCode ^
       publishedManifestSha256.hashCode ^
-      modelIdentityJson.hashCode;
+      modelIdentityJson.hashCode ^
+      updateFromIdentityDigest.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -5162,7 +5175,8 @@ class SemanticVectorsInstallInput {
           segmentPath == other.segmentPath &&
           manifestJson == other.manifestJson &&
           publishedManifestSha256 == other.publishedManifestSha256 &&
-          modelIdentityJson == other.modelIdentityJson;
+          modelIdentityJson == other.modelIdentityJson &&
+          updateFromIdentityDigest == other.updateFromIdentityDigest;
 }
 
 /// What [`SearchEngine::install_semantic_vectors`] did.
