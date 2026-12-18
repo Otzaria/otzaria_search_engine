@@ -14321,6 +14321,7 @@ mod semantic_verification {
             &InstallExpectation {
                 identity: built.identity.clone(),
                 published_manifest_sha256: Some(built.manifest_sha256.clone()),
+                update_from_identity_digest: None,
             },
             &CancellationToken::new(),
         )
@@ -15699,6 +15700,7 @@ mod semantic_verification {
             &InstallExpectation {
                 identity,
                 published_manifest_sha256: None,
+                update_from_identity_digest: None,
             },
             &CancellationToken::new(),
         )

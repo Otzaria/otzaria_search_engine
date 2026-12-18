@@ -1446,6 +1446,7 @@ mod tests {
                     store: readable_store_identity(),
                 },
                 published_manifest_sha256: Some(report.manifest_sha256.clone()),
+                update_from_identity_digest: None,
             },
             &CancellationToken::new(),
         )

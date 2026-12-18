@@ -327,6 +327,7 @@ mod line_ranges {
                 &InstallExpectation {
                     identity: built.identity.clone(),
                     published_manifest_sha256: Some(built.manifest_sha256.clone()),
+                    update_from_identity_digest: None,
                 },
                 &cancel,
             )
