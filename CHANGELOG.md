@@ -1,5 +1,22 @@
 # Changelog
 
+## 7.6.2 – 2026-12-19
+
+### Fixed
+
+- `SemanticVectorsInstallInput.updateFromIdentityDigest` optionally requires a
+  readable installed vector set with the expected identity and a library version
+  below the incoming release. The check runs under the set lock, so a stale mirror
+  package cannot overwrite a newer release. A failed precondition reports
+  `ArtifactIncompatible` with field `update_from_identity_digest` and preserves the
+  installed generation. Omitting the condition keeps existing Base replacement
+  and repair behavior.
+
+### Added
+
+- `SemanticVectorsInfo.chunkingIdentity` exposes the installed generation's
+  chunking recipe, including after a codec change within the same model family.
+
 ## 7.6.1 – 2026-12-11
 
 ### Changed
