@@ -392,6 +392,7 @@ fn read_only_handles_refuse_sidecar_mutation_even_without_an_enabled_backend() {
                 manifest_json: "invalid manifest".into(),
                 published_manifest_sha256: None,
                 model_identity_json: "invalid identity".into(),
+                update_from_identity_digest: None,
             },
             &SemanticCancellationToken::new(),
         )

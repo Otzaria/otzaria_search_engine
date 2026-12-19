@@ -842,6 +842,10 @@ pub struct SemanticVectorsInstallInput {
     /// [`SemanticArtifactInput::model_identity_json`]: a release it would not open is not
     /// installed.
     pub model_identity_json: String,
+    /// The installed identity digest for update-only mode. The set must have a readable
+    /// CURRENT with this digest and a lower library version than the release when the
+    /// set lock is acquired. None permits the usual base replacement and repair.
+    pub update_from_identity_digest: Option<String>,
 }
 
 /// What a segment is to the set it joins.
@@ -968,10 +972,12 @@ pub struct SemanticSegmentInfo {
 pub struct SemanticVectorsInfo {
     /// Whether anything is installed there; every other field is empty when not.
     pub present: bool,
-    /// The set's identity as 64 hex digits: what a release must name to be installed.
+    /// The set's identity as 64 hex digits.
     pub identity_digest: String,
     /// The model family bound into the installed set's identity, empty when absent.
     pub model_family_id: String,
+    /// The active vector set's chunking recipe, absent when there is no set.
+    pub chunking_identity: Option<u64>,
     pub library_version: u32,
     pub library_release_tag: String,
     pub generation: u64,
@@ -2070,6 +2076,7 @@ fn vectors_info(
             present: false,
             identity_digest: String::new(),
             model_family_id: String::new(),
+            chunking_identity: None,
             library_version: 0,
             library_release_tag: String::new(),
             generation: 0,
@@ -2085,6 +2092,7 @@ fn vectors_info(
         present: true,
         identity_digest: info.identity_digest,
         model_family_id: info.identity.model.family_id,
+        chunking_identity: Some(info.identity.model.chunking_identity),
         library_version: info.library_version,
         library_release_tag: info.library_release_tag,
         generation: info.generation,
@@ -7716,6 +7724,7 @@ impl SearchEngine {
             let expectation = InstallExpectation {
                 identity: installation_identity(model, &release.identity.store),
                 published_manifest_sha256: input.published_manifest_sha256,
+                update_from_identity_digest: input.update_from_identity_digest,
             };
             let installed = waiting_for_set_lock(cancel, SET_LOCK_WAIT, || {
                 segment_set::install_package(&vectors_dir, &source, &expectation, cancel)

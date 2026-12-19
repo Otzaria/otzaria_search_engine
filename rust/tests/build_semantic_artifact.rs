@@ -225,6 +225,7 @@ fn the_build_binary_turns_an_index_and_a_model_into_a_package_that_installs() {
                 store: readable_store_identity(),
             },
             published_manifest_sha256: Some(published),
+            update_from_identity_digest: None,
         },
         &CancellationToken::new(),
     )

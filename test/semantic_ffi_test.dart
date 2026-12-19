@@ -1390,6 +1390,39 @@ Future<void> main() async {
       },
     );
 
+    test('update-only mode refuses a base at the current version', () async {
+      final vectorsDir = '${root.path}/vectors';
+      final current = await engine.semanticVectorsInfo(vectorsDir: vectorsDir);
+      expect(current.chunkingIdentity, BigInt.from(chunkingIdentity));
+      final manifest = File(
+        '${root.path}/package/release.json',
+      ).readAsStringSync();
+      final token = SemanticCancellationToken();
+      addTearDown(token.dispose);
+
+      await expectLater(
+        engine.installSemanticVectors(
+          input: SemanticVectorsInstallInput(
+            vectorsDir: vectorsDir,
+            segmentPath: '${root.path}/package/segment.oxv',
+            manifestJson: manifest,
+            modelIdentityJson: jsonEncode(identity),
+            updateFromIdentityDigest: current.identityDigest,
+          ),
+          cancellation: token,
+        ),
+        throwsA(
+          isSemanticError(
+            SemanticErrorKind.artifactIncompatible,
+            field: 'update_from_identity_digest',
+          ),
+        ),
+      );
+      final after = await engine.semanticVectorsInfo(vectorsDir: vectorsDir);
+      expect(after.generation, current.generation);
+      expect(after.libraryVersion, current.libraryVersion);
+    });
+
     test('a missing vector set is refused as missing, by kind', () async {
       Object? thrown;
       try {

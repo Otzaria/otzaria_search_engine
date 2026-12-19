@@ -186,6 +186,7 @@ fn main() {
                     store: readable_store_for(&report.manifest.identity.store),
                 },
                 published_manifest_sha256: Some(report.manifest_sha256.clone()),
+                update_from_identity_digest: None,
             },
             &CancellationToken::new(),
         )

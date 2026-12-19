@@ -13340,21 +13340,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SemanticVectorsInfo dco_decode_semantic_vectors_info(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return SemanticVectorsInfo(
       present: dco_decode_bool(arr[0]),
       identityDigest: dco_decode_String(arr[1]),
       modelFamilyId: dco_decode_String(arr[2]),
-      libraryVersion: dco_decode_u_32(arr[3]),
-      libraryReleaseTag: dco_decode_String(arr[4]),
-      generation: dco_decode_u_64(arr[5]),
-      segments: dco_decode_list_semantic_segment_info(arr[6]),
-      slotsLive: dco_decode_u_64(arr[7]),
-      slotsDead: dco_decode_u_64(arr[8]),
-      bytesOnDisk: dco_decode_u_64(arr[9]),
-      needsCompaction: dco_decode_bool(arr[10]),
-      recoveredFromPrevious: dco_decode_bool(arr[11]),
+      chunkingIdentity: dco_decode_opt_box_autoadd_u_64(arr[3]),
+      libraryVersion: dco_decode_u_32(arr[4]),
+      libraryReleaseTag: dco_decode_String(arr[5]),
+      generation: dco_decode_u_64(arr[6]),
+      segments: dco_decode_list_semantic_segment_info(arr[7]),
+      slotsLive: dco_decode_u_64(arr[8]),
+      slotsDead: dco_decode_u_64(arr[9]),
+      bytesOnDisk: dco_decode_u_64(arr[10]),
+      needsCompaction: dco_decode_bool(arr[11]),
+      recoveredFromPrevious: dco_decode_bool(arr[12]),
     );
   }
 
@@ -13364,14 +13365,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return SemanticVectorsInstallInput(
       vectorsDir: dco_decode_String(arr[0]),
       segmentPath: dco_decode_String(arr[1]),
       manifestJson: dco_decode_String(arr[2]),
       publishedManifestSha256: dco_decode_opt_String(arr[3]),
       modelIdentityJson: dco_decode_String(arr[4]),
+      updateFromIdentityDigest: dco_decode_opt_String(arr[5]),
     );
   }
 
@@ -16521,6 +16523,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_present = sse_decode_bool(deserializer);
     var var_identityDigest = sse_decode_String(deserializer);
     var var_modelFamilyId = sse_decode_String(deserializer);
+    var var_chunkingIdentity = sse_decode_opt_box_autoadd_u_64(deserializer);
     var var_libraryVersion = sse_decode_u_32(deserializer);
     var var_libraryReleaseTag = sse_decode_String(deserializer);
     var var_generation = sse_decode_u_64(deserializer);
@@ -16534,6 +16537,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       present: var_present,
       identityDigest: var_identityDigest,
       modelFamilyId: var_modelFamilyId,
+      chunkingIdentity: var_chunkingIdentity,
       libraryVersion: var_libraryVersion,
       libraryReleaseTag: var_libraryReleaseTag,
       generation: var_generation,
@@ -16556,12 +16560,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_manifestJson = sse_decode_String(deserializer);
     var var_publishedManifestSha256 = sse_decode_opt_String(deserializer);
     var var_modelIdentityJson = sse_decode_String(deserializer);
+    var var_updateFromIdentityDigest = sse_decode_opt_String(deserializer);
     return SemanticVectorsInstallInput(
       vectorsDir: var_vectorsDir,
       segmentPath: var_segmentPath,
       manifestJson: var_manifestJson,
       publishedManifestSha256: var_publishedManifestSha256,
       modelIdentityJson: var_modelIdentityJson,
+      updateFromIdentityDigest: var_updateFromIdentityDigest,
     );
   }
 
@@ -19397,6 +19403,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.present, serializer);
     sse_encode_String(self.identityDigest, serializer);
     sse_encode_String(self.modelFamilyId, serializer);
+    sse_encode_opt_box_autoadd_u_64(self.chunkingIdentity, serializer);
     sse_encode_u_32(self.libraryVersion, serializer);
     sse_encode_String(self.libraryReleaseTag, serializer);
     sse_encode_u_64(self.generation, serializer);
@@ -19419,6 +19426,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.manifestJson, serializer);
     sse_encode_opt_String(self.publishedManifestSha256, serializer);
     sse_encode_String(self.modelIdentityJson, serializer);
+    sse_encode_opt_String(self.updateFromIdentityDigest, serializer);
   }
 
   @protected
