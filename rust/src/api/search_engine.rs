@@ -20329,6 +20329,32 @@ impl SearchEngine {
             let before = hits.groups.values().filter(|acc| best(acc) < first).count();
             return Ok(Some(before as u32));
         }
+        if let Some(sort) = self.order_sort(order)?.1 {
+            // מיון לפי ספר: שני מעברים בזיכרון קבוע, במקום דירוג כל התוצאות
+            // (TopDocs מקצה 2×limit לכל סגמנט). התוצאה הראשונה של [target]
+            // בתוך [query] בסדר העמודים, ואז ספירת התוצאות שלפניה: מפתח קטן
+            // יותר, ובשוויון DocAddress קטן יותר, כמו שבירת השוויון של TopDocs.
+            let kind = sort.kind;
+            let tables = Arc::clone(&sort.tables);
+            let both = BooleanQuery::intersection(vec![query.box_clone(), target.box_clone()]);
+            let first =
+                searcher.search(&both, &TopDocs::with_limit(1).order_by((sort, Order::Asc)))?;
+            crate::lexical_cancellation::check_current()?;
+            let Some(&(key, address)) = first.first() else {
+                return Ok(None);
+            };
+            let before = searcher.search(
+                query,
+                &RankedBeforeCollector {
+                    tables,
+                    kind,
+                    key,
+                    address,
+                },
+            )?;
+            crate::lexical_cancellation::check_current()?;
+            return Ok(Some(before as u32));
+        }
         let wanted = searcher.search(target, &tantivy::collector::DocSetCollector)?;
         crate::lexical_cancellation::check_current()?;
         if wanted.is_empty() {
@@ -20340,18 +20366,12 @@ impl SearchEngine {
             return Ok(None);
         }
         let top = TopDocs::with_limit(total);
-        let ranked: Vec<DocAddress> = match self.order_sort(order)?.1 {
-            Some(sort) => searcher
-                .search(query, &top.order_by((sort, Order::Asc)))?
-                .into_iter()
-                .map(|(_, address)| address)
-                .collect(),
-            None => searcher
-                .search(query, &top.order_by_score())?
-                .into_iter()
-                .map(|(_, address)| address)
-                .collect(),
-        };
+        // לפי רלוונטיות: דירוג מלא לפי ציון, כמו העמודים.
+        let ranked: Vec<DocAddress> = searcher
+            .search(query, &top.order_by_score())?
+            .into_iter()
+            .map(|(_, address)| address)
+            .collect();
         crate::lexical_cancellation::check_current()?;
         Ok(ranked
             .iter()
@@ -24595,6 +24615,71 @@ impl SegmentCollector for GroupKeySegmentCollector {
 
     fn harvest(self) -> Self::Fruit {
         self.keys
+    }
+}
+
+/// כמה מסמכים מדורגים לפני `(key, address)` במיון לפי ספר (סדר עולה של
+/// [`BookOrderSort`], מסמך בלי מפתח אחרון, ובשוויון DocAddress עולה — כמו
+/// TopDocs). לאיתור בחיפוש שטוח בלי לדרג את כל התוצאות.
+struct RankedBeforeCollector {
+    tables: Arc<OrderTables>,
+    kind: OrderKind,
+    key: Option<u64>,
+    address: DocAddress,
+}
+
+struct RankedBeforeSegmentCollector {
+    column: BookOrderColumn,
+    seg_ord: SegmentOrdinal,
+    key: Option<u64>,
+    address: DocAddress,
+    count: usize,
+}
+
+impl Collector for RankedBeforeCollector {
+    type Fruit = usize;
+    type Child = RankedBeforeSegmentCollector;
+
+    fn for_segment(
+        &self,
+        seg_ord: SegmentOrdinal,
+        reader: &SegmentReader,
+    ) -> tantivy::Result<RankedBeforeSegmentCollector> {
+        Ok(RankedBeforeSegmentCollector {
+            column: BookOrderColumn::open(reader, Arc::clone(&self.tables), self.kind)?,
+            seg_ord,
+            key: self.key,
+            address: self.address,
+            count: 0,
+        })
+    }
+
+    fn requires_scoring(&self) -> bool {
+        false
+    }
+
+    fn merge_fruits(&self, per_segment: Vec<usize>) -> tantivy::Result<usize> {
+        Ok(per_segment.into_iter().sum())
+    }
+}
+
+impl SegmentCollector for RankedBeforeSegmentCollector {
+    type Fruit = usize;
+
+    fn collect(&mut self, doc_id: DocId, _score: Score) {
+        let key = self.column.first(doc_id);
+        // None (מסמך בלי מפתח) אחרון בסדר העולה.
+        let rank = |key: Option<u64>| (key.is_none(), key.unwrap_or(0));
+        let before = match rank(key).cmp(&rank(self.key)) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Equal => DocAddress::new(self.seg_ord, doc_id) < self.address,
+            std::cmp::Ordering::Greater => false,
+        };
+        self.count += before as usize;
+    }
+
+    fn harvest(self) -> usize {
+        self.count
     }
 }
 

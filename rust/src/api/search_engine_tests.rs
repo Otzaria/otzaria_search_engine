@@ -17613,6 +17613,66 @@ const RANKING_ORDERS: [ResultsOrder; 3] = [
     ResultsOrder::Relevance,
 ];
 
+/// כמה סגמנטים, מסמכים מחוקים וספרים עם אותו מקום בסדר הדורות: המיקום עדיין
+/// שווה למיקום בעמודים (האיתור בסדר לפי ספר סופר את מה שלפני היעד בלי לדרג).
+#[test]
+fn locate_matches_the_paged_ranking_across_segments_and_deletes() {
+    let (mut engine, _dir) = make_engine();
+    let shared = "אמר רבי עקיבא כל ישראל יש להם חלק לעולם הבא";
+    for (book, topic) in RANKING_BOOKS {
+        for n in 1..=3u64 {
+            let text = if n == 2 {
+                shared.to_string()
+            } else {
+                format!("עקיבא בשורה {n} של ספר {book}")
+            };
+            add_with_facets(
+                &mut engine,
+                (book << 32) + n,
+                &text,
+                topic,
+                &format!("book:{book}"),
+                &[],
+            );
+        }
+        engine.commit().unwrap();
+    }
+    // השורה הראשונה של כל ספר, וכל ספר 1 (ספר 3 נשאר ב-/root/a).
+    for (book, _) in RANKING_BOOKS {
+        engine.delete_document_by_id((book << 32) + 1).unwrap();
+    }
+    engine.delete_documents_by_file_path("book:1").unwrap();
+    engine.commit().unwrap();
+    engine
+        .set_book_order(
+            RANKING_BOOKS
+                .iter()
+                .map(|(book, _)| BookOrderEntry {
+                    file_path: format!("book:{book}"),
+                    catalogue_order: (7 - *book) as u32,
+                    generation_order: (*book % 2) as u32,
+                })
+                .collect(),
+        )
+        .unwrap();
+    assert!(engine.index_reader.searcher().segment_readers().len() > 1);
+
+    for order in RANKING_ORDERS {
+        for grouping in RANKING_GROUPINGS {
+            let page = full_page(&engine, "עקיבא", copy_order(&order), grouping);
+            assert!(page.results.iter().all(|r| r.file_path != "book:1"));
+            for target in RANKING_TARGETS {
+                assert_eq!(
+                    locate(&engine, "עקיבא", target, copy_order(&order), grouping),
+                    expected_position(&page.results, target),
+                    "{target} grouped={}",
+                    grouping.is_some()
+                );
+            }
+        }
+    }
+}
+
 /// המקורב והמתקדם: המיקום שווה למיקום בעמודים של אותו סוג חיפוש.
 #[test]
 fn locate_fuzzy_and_advanced_match_their_paged_ranking() {
