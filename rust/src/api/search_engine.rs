@@ -14372,8 +14372,8 @@ impl SearchEngine {
     }
 
     /// מיקום התוצאה (או הקבוצה) הראשונה מתוך [target_facets] בדירוג של
-    /// חיפוש מדויק על [facets] — בלי לטעון את העמודים שלפניה. ראו
-    /// [`Self::locate_in`].
+    /// חיפוש מדויק על [facets] — בלי לטעון את העמודים שלפניה. אותם פרמטרים
+    /// כמו [`Self::search_exact`], בלי limit/offset. ראו [`Self::locate_in`].
     #[allow(clippy::too_many_arguments)]
     pub fn locate_facet_exact(
         &self,
@@ -14385,20 +14385,212 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<Option<u32>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        self.locate_with(
+            cancel_request_id,
+            &facets,
+            &target_facets,
+            &order,
+            grouping.as_ref(),
+            |facets| Ok(self.build_exact_query(&query, facets, &voc, &ranges)?.0),
+        )
+    }
+
+    /// כמו [`Self::locate_facet_exact`], לחיפוש המתקדם: אותם פרמטרים כמו
+    /// [`Self::search_advanced`], בלי limit/offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn locate_facet_advanced(
+        &self,
+        query: String,
+        negative_query: String,
+        facets: Vec<String>,
+        target_facets: Vec<String>,
+        distance: u32,
+        negative_distance: u32,
+        custom_spacing: HashMap<String, String>,
+        negative_custom_spacing: HashMap<String, String>,
+        alternative_words: HashMap<u32, Vec<String>>,
+        negative_alternative_words: HashMap<u32, Vec<String>>,
+        search_options: HashMap<String, HashMap<String, bool>>,
+        negative_search_options: HashMap<String, HashMap<String, bool>>,
+        order: ResultsOrder,
+        match_nikud: bool,
+        match_taamim: bool,
+        scope: SearchScope,
+        negative_scope: SearchScope,
+        grouping: Option<ResultGrouping>,
+        word_match_mode: Option<WordMatchMode>,
+        word_match_count: Option<u32>,
+        any_order: Option<bool>,
+        cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<Option<u32>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
+        self.locate_with(
+            cancel_request_id,
+            &facets,
+            &target_facets,
+            &order,
+            grouping.as_ref(),
+            |facets| {
+                let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                    query: &query,
+                    negative_query: &negative_query,
+                    facets,
+                    distance,
+                    negative_distance,
+                    custom_spacing: &custom_spacing,
+                    negative_custom_spacing: &negative_custom_spacing,
+                    alternative_words: &alternative_words,
+                    negative_alternative_words: &negative_alternative_words,
+                    search_options: &search_options,
+                    negative_search_options: &negative_search_options,
+                    voc,
+                    scope: &scope,
+                    negative_scope: &negative_scope,
+                    match_mode: &match_mode,
+                    any_order: any_order.unwrap_or(false),
+                    rank: matches!(order, ResultsOrder::Relevance),
+                    ranges: &ranges,
+                })?;
+                Ok(plan.query())
+            },
+        )
+    }
+
+    /// כמו [`Self::locate_facet_exact`], לחיפוש המקורב: אותם פרמטרים כמו
+    /// [`Self::search_fuzzy`], בלי limit/offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn locate_facet_fuzzy(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        target_facets: Vec<String>,
+        max_distance: u8,
+        order: ResultsOrder,
+        match_nikud: bool,
+        match_taamim: bool,
+        grouping: Option<ResultGrouping>,
+        cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<Option<u32>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        let field = self.search_text_field(&voc)?;
+        if voc.any() {
+            return self.locate_with(
+                cancel_request_id,
+                &facets,
+                &target_facets,
+                &order,
+                grouping.as_ref(),
+                |facets| {
+                    Ok(self
+                        .build_fuzzy_query_vocalized(&query, facets, max_distance, &voc, &ranges)?
+                        .0)
+                },
+            );
+        }
+        let token_texts = self.index_token_texts(&query)?;
+        let phrases = self.quoted_phrase_token_groups(&query)?;
+        let rank = matches!(order, ResultsOrder::Relevance);
+        self.locate_with(
+            cancel_request_id,
+            &facets,
+            &target_facets,
+            &order,
+            grouping.as_ref(),
+            |facets| {
+                self.build_fuzzy_search_query(
+                    &token_texts,
+                    &phrases,
+                    facets,
+                    max_distance,
+                    rank,
+                    field,
+                    &ranges,
+                )
+            },
+        )
+    }
+
+    /// כמו [`Self::locate_facet_exact`], לביטוי רגולרי (`/…/`): אותם פרמטרים
+    /// כמו [`Self::search_user_regex_stream`], בלי limit/offset. ביטוי שנבדק
+    /// שורה-שורה (`RegexKind::Line`) אינו שאילתת אינדקס, ומחזיר `None`.
+    pub fn locate_facet_user_regex(
+        &self,
+        raw: String,
+        facets: Vec<String>,
+        target_facets: Vec<String>,
+        order: ResultsOrder,
+        cancellation: &UserRegexCancellationToken,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<Option<u32>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let regex = Self::user_regex(&raw)?;
+        if regex.kind == crate::user_regex::RegexKind::Line {
+            return Ok(None);
+        }
+        let searcher = self.index_reader.searcher();
+        let build = |facets: &[String]| -> Result<Box<dyn Query>> {
+            Ok(self
+                .user_regex_term_query(
+                    &searcher,
+                    &regex,
+                    facets,
+                    &cancellation.flag,
+                    bold_only.unwrap_or(false),
+                    &ranges,
+                )?
+                .0)
+        };
+        let all: Box<dyn Query> = build(&facets)?;
+        let target: Box<dyn Query> = build(&target_facets)?;
+        let located = self.locate_in(&searcher, &*all, &*target, &order, None);
+        anyhow::ensure!(
+            !cancellation.flag.load(Ordering::Relaxed),
+            crate::user_regex::CANCELLED
+        );
+        located
+    }
+
+    /// [`Self::locate_in`] על שאילתה ש-[build] בונה פעם על [facets] (הדירוג)
+    /// ופעם על [target_facets] (הקטגוריה המבוקשת), עם ביטול כמו בחיפוש.
+    fn locate_with(
+        &self,
+        cancel_request_id: Option<u32>,
+        facets: &[String],
+        target_facets: &[String],
+        order: &ResultsOrder,
+        grouping: Option<&ResultGrouping>,
+        build: impl Fn(&[String]) -> Result<Box<dyn Query>>,
     ) -> Result<Option<u32>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let ranges = crate::line_ranges::LineRanges::new(&[])?;
-            let voc = SearchText::new(match_nikud, match_taamim);
-            let (all, _) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
-            let (target, _) = self.build_exact_query(&query, &target_facets, &voc, &ranges)?;
+            let all = build(facets)?;
+            let target = build(target_facets)?;
             let searcher = self.index_reader.searcher();
             self.locate_in(
                 &searcher,
                 &*request.wrap(all),
                 &*request.wrap(target),
-                &order,
-                grouping.as_ref(),
+                order,
+                grouping,
             )
         })
     }
