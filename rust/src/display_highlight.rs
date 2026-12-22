@@ -1721,6 +1721,37 @@ mod tests {
     }
 
     #[test]
+    fn multi_word_alternative_paints_pdf_words() {
+        // מסך החיפוש ב-PDF צובע מילים דרך find_pdf_word_matches: גם המילה
+        // שהוקלדה וגם הביטוי החלופי נצבעים (Otzaria/otzaria#6351).
+        let hl = build_display_highlight_from_terms(
+            "בשנת י\"א למלכו",
+            0,
+            &HashMap::new(),
+            &HashMap::from([(1u32, vec!["אחד עשר".to_string()])]),
+            &HashMap::new(),
+            &[
+                vec!["בשנת".to_string()],
+                vec!["י\"א".to_string()],
+                vec!["למלכו".to_string()],
+            ],
+            false,
+        )
+        .unwrap();
+        let all = |n: usize| n;
+        let typed =
+            hl.matcher
+                .find_pdf_word_matches("בשנת י\"א למלכו", &hl.word_boundary_eligible, &all);
+        assert_eq!(typed.len(), 3);
+        let phrase = hl.matcher.find_pdf_word_matches(
+            "בשנת אחד עשר למלכו",
+            &hl.word_boundary_eligible,
+            &all,
+        );
+        assert_eq!(phrase.len(), 4);
+    }
+
+    #[test]
     fn multi_word_alternative_paints_with_matched_terms_too() {
         let hl = build_display_highlight_from_terms(
             "בשנת י\"א למלכו",

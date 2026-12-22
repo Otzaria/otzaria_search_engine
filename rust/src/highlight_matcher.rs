@@ -340,8 +340,28 @@ impl PreparedHighlightMatcher {
         &self,
         data: &str,
         require_boundaries: &[bool],
-        min_words: impl FnOnce(usize) -> usize,
+        min_words: &dyn Fn(usize) -> usize,
     ) -> Vec<Match> {
+        // חלופות-ביטוי: לכל שכתוב מילים משלו, וצובעים כל קבוצה שנמצאה.
+        if self.any_group {
+            let mut offset = 0;
+            let mut ranges = Vec::new();
+            for group in &self.groups {
+                let end = offset + group.boundary_eligible.len();
+                let boundaries = require_boundaries.get(offset..end).unwrap_or(&[]);
+                ranges.extend(
+                    group
+                        .find_pdf_word_matches(data, boundaries, min_words)
+                        .into_iter()
+                        .map(|m| Range {
+                            start: m.start,
+                            end: m.end,
+                        }),
+                );
+                offset = end;
+            }
+            return Self::word_matches(ranges);
+        }
         let mut text = MappedText::default();
         let mut line_ends = Vec::new();
         let mut end = 0;

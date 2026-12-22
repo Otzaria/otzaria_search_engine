@@ -3789,7 +3789,7 @@ impl HighlightMatcher {
         convert_highlight_matches(self.plan.find_pdf_word_matches(
             &data,
             &require_token_boundaries,
-            |word_count| mode.min_words(word_count),
+            &|word_count| mode.min_words(word_count),
         ))
     }
 }
