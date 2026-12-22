@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- An advanced-search alternative that tokenizes to several words (`אחד עשר` for
+  `י"א`) matches as an adjacent, ordered phrase in place of its word, also inside
+  a longer query: per-pair spacing, the other words' alternatives and options
+  move with the words after it. Search, counts, facets, the negative query,
+  result snippets and the in-book display highlight all use the same rewrite.
+  Single-word alternatives are unchanged. Otzaria/otzaria#6351
+
 ## 7.6.2 – 2026-12-19
 
 ### Fixed
