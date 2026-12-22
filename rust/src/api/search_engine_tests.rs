@@ -17491,6 +17491,8 @@ const RANKING_BOOKS: [(u64, &str); 6] = [
 
 fn ranking_fixture() -> (SearchEngine, TempDir) {
     let (mut engine, dir) = make_engine();
+    // העמוד והאיתור צריכים לקרוא את אותה תמונת אינדקס.
+    disable_auto_merge(&mut engine);
     let shared = "אמר רבי עקיבא כל ישראל יש להם חלק לעולם הבא";
     // ספר → קטגוריה; שורות שונות, חלקן זהות בין ספרים, ספירות שונות לציון.
     let books = RANKING_BOOKS;
@@ -17618,6 +17620,9 @@ const RANKING_ORDERS: [ResultsOrder; 3] = [
 #[test]
 fn locate_matches_the_paged_ranking_across_segments_and_deletes() {
     let (mut engine, _dir) = make_engine();
+    // בלי מיזוג ברקע: מיזוג שמנקה את המחוקים משנה את תמונת האינדקס בין העמוד
+    // לאיתור (סדר הסגמנטים ונתוני BM25), והבדיקה משווה שתי תמונות שונות.
+    disable_auto_merge(&mut engine);
     let shared = "אמר רבי עקיבא כל ישראל יש להם חלק לעולם הבא";
     for (book, topic) in RANKING_BOOKS {
         for n in 1..=3u64 {
