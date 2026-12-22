@@ -17505,3 +17505,195 @@ fn multi_word_negative_alternative_excludes_the_phrase() {
         .unwrap();
     assert_eq!(ids(results), Vec::<u64>::new());
 }
+
+// ── QA 6351e: מקרי קצה של חלופה רב-מילית ─────────────────────────────────
+
+fn qa_search(
+    engine: &SearchEngine,
+    query: &str,
+    distance: u32,
+    spacing: HashMap<String, String>,
+    alts: HashMap<u32, Vec<String>>,
+    options: HashMap<String, HashMap<String, bool>>,
+    any_order: Option<bool>,
+) -> Vec<u64> {
+    ids(engine
+        .search_advanced(
+            query.to_string(),
+            String::new(),
+            vec!["/root".to_string()],
+            100,
+            0,
+            distance,
+            distance,
+            spacing,
+            HashMap::new(),
+            alts,
+            HashMap::new(),
+            options,
+            HashMap::new(),
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            SearchScope::WordDistance,
+            SearchScope::WordDistance,
+            None,
+            None,
+            None,
+            any_order,
+            None,
+            None,
+            None,
+        )
+        .unwrap())
+}
+
+fn qa_engine() -> (SearchEngine, TempDir) {
+    let (mut engine, dir) = make_engine();
+    add(&mut engine, 1, "בשנת י\"א למלכו", "/books/a.txt");
+    add(&mut engine, 2, "בשנת אחד עשר למלכו", "/books/b.txt");
+    add(&mut engine, 3, "בשנת אחד גדול עשר למלכו", "/books/c.txt");
+    add(&mut engine, 4, "בשנת אחד עשר שנים למלכו", "/books/d.txt");
+    add(&mut engine, 5, "למלכו בשנת אחד עשר", "/books/e.txt");
+    add(&mut engine, 6, "אחד עשר עשר", "/books/f.txt");
+    add(&mut engine, 7, "אחד עשר", "/books/g.txt");
+    add(&mut engine, 8, "שנים עשר ושלשה עשר", "/books/h.txt");
+    add(&mut engine, 9, "שנת אחד עשר ושלשה עשר", "/books/i.txt");
+    add(&mut engine, 10, "אחד עשר למלך", "/books/j.txt");
+    engine.commit().unwrap();
+    (engine, dir)
+}
+
+#[test]
+fn qa_6351_global_slop_keeps_the_phrase_adjacent() {
+    let (engine, _dir) = qa_engine();
+    let alts = HashMap::from([(1u32, vec!["אחד עשר".to_string()])]);
+    // מרחק 1: מילה אחת מותרת בין בשנת/החלופה/למלכו, אבל לא בתוך הביטוי.
+    let got = qa_search(
+        &engine,
+        "בשנת י\"א למלכו",
+        1,
+        HashMap::new(),
+        alts,
+        HashMap::new(),
+        None,
+    );
+    assert_eq!(got, vec![1, 2, 4]);
+}
+
+#[test]
+fn qa_6351_any_order_main_query_unchanged() {
+    let (engine, _dir) = qa_engine();
+    let alts = HashMap::from([(1u32, vec!["אחד עשר".to_string()])]);
+    let got = qa_search(
+        &engine,
+        "בשנת י\"א למלכו",
+        0,
+        HashMap::new(),
+        alts,
+        HashMap::new(),
+        Some(true),
+    );
+    // "בכל סדר" חל על השאילתה הראשית; בשכתוב הביטוי הסדר נשמר (מגבלה מתועדת),
+    // ולכן 5 ("למלכו בשנת אחד עשר") לא נמצא.
+    assert_eq!(got, vec![1, 2]);
+}
+
+#[test]
+fn qa_6351_word_in_phrase_and_query() {
+    let (engine, _dir) = qa_engine();
+    // "עשר" גם בחלופה וגם בשאילתה: צריך "אחד עשר עשר" (מופע נפרד של עשר).
+    let alts = HashMap::from([(0u32, vec!["אחד עשר".to_string()])]);
+    let got = qa_search(
+        &engine,
+        "י\"א עשר",
+        0,
+        HashMap::new(),
+        alts,
+        HashMap::new(),
+        None,
+    );
+    assert_eq!(got, vec![6]);
+}
+
+#[test]
+fn qa_6351_two_positions_with_phrases() {
+    let (mut engine, _dir) = make_engine();
+    add(&mut engine, 1, "י\"א י\"ג", "/books/a.txt");
+    add(&mut engine, 2, "אחד עשר י\"ג", "/books/b.txt");
+    add(&mut engine, 3, "י\"א שלשה עשר", "/books/c.txt");
+    add(&mut engine, 4, "אחד עשר שלשה עשר", "/books/d.txt");
+    add(&mut engine, 5, "אחד שלשה עשר עשר", "/books/e.txt");
+    engine.commit().unwrap();
+    let alts = HashMap::from([
+        (0u32, vec!["אחד עשר".to_string()]),
+        (1u32, vec!["שלשה עשר".to_string()]),
+    ]);
+    let got = qa_search(
+        &engine,
+        "י\"א י\"ג",
+        0,
+        HashMap::new(),
+        alts,
+        HashMap::new(),
+        None,
+    );
+    assert_eq!(got, vec![1, 2, 3, 4]);
+}
+
+#[test]
+fn qa_6351_options_move_with_later_words() {
+    let (engine, _dir) = qa_engine();
+    let alts = HashMap::from([(0u32, vec!["אחד עשר".to_string()])]);
+    let options = HashMap::from([(
+        "מלך_1".to_string(),
+        HashMap::from([("קידומות".to_string(), true)]),
+    )]);
+    let got = qa_search(&engine, "י\"א מלך", 0, HashMap::new(), alts, options, None);
+    // 10 = "אחד עשר למלך" (קידומת ל' על המילה שאחרי החלופה).
+    assert_eq!(got, vec![10]);
+}
+
+#[test]
+fn qa_6351_count_matches_results() {
+    let (engine, _dir) = qa_engine();
+    let alts = HashMap::from([(1u32, vec!["אחד עשר".to_string()])]);
+    let count = count_advanced_default(
+        &engine,
+        "בשנת י\"א למלכו".to_string(),
+        vec!["/root".to_string()],
+        0,
+        HashMap::new(),
+        alts,
+        HashMap::new(),
+        false,
+        false,
+        SearchScope::WordDistance,
+    )
+    .unwrap();
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn qa_6351_single_word_alternative_identical() {
+    let (engine, _dir) = qa_engine();
+    let alts = HashMap::from([(1u32, vec!["יא".to_string()])]);
+    assert!(crate::hebrew_query::phrase_alternative_variants(
+        "בשנת י\"א למלכו",
+        &HashMap::new(),
+        &alts,
+        &HashMap::new(),
+        false
+    )
+    .is_none());
+    let got = qa_search(
+        &engine,
+        "בשנת י\"א למלכו",
+        0,
+        HashMap::new(),
+        alts,
+        HashMap::new(),
+        None,
+    );
+    assert_eq!(got, vec![1]);
+}
