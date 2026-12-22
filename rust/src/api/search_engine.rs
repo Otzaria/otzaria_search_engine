@@ -6175,6 +6175,10 @@ pub struct SearchEngine {
     index: Index,
     index_writer: Option<IndexWriter>,
     writer_closed: bool,
+    /// The no-merge writer of a compaction between [`SearchEngine::begin_compaction`] and
+    /// [`SearchEngine::end_compaction`]; [`SearchEngine::compaction_step`] merges with it
+    /// under `&self`, so searches keep running.
+    compaction_writer: std::sync::Mutex<Option<IndexWriter>>,
     // This handle may read an app-owned index but can never create a writer or
     // mutate index/order/vector files, even if a caller invokes a write API.
     read_only: bool,
@@ -6421,6 +6425,7 @@ impl SearchEngine {
             index,
             index_writer,
             writer_closed: false,
+            compaction_writer: std::sync::Mutex::new(None),
             read_only: false,
             writer_heap_size: DEFAULT_WRITER_HEAP_SIZE,
             economy_indexing: false,
@@ -6543,6 +6548,7 @@ impl SearchEngine {
             index,
             index_writer: None,
             writer_closed: false,
+            compaction_writer: std::sync::Mutex::new(None),
             read_only: true,
             writer_heap_size: DEFAULT_WRITER_HEAP_SIZE,
             economy_indexing: false,
@@ -13744,6 +13750,95 @@ impl SearchEngine {
         self.schema.get_field(bold_text::TEXT_FIELD).is_ok()
     }
 
+    /// Starts a compaction that does not hold the engine while it merges. The same
+    /// merges as [`Self::optimize`], split in three calls:
+    ///
+    /// 1. `begin_compaction` (`&mut self`, short): commits pending changes and puts a
+    ///    no-merge maintenance writer in place of the writer. `false` (and nothing
+    ///    changes) when the committed segments need no merge.
+    /// 2. [`Self::compaction_step`] (`&self`): one merge, while searches run on the
+    ///    current snapshot; repeat until it returns `false`.
+    /// 3. [`Self::end_compaction`] (`&mut self`, short): restores the writer and
+    ///    publishes the merged segments to searches.
+    ///
+    /// Between begin and end the writer is not available: writes, commits and
+    /// `optimize` fail with an error that names the compaction, and nothing is lost.
+    /// `optimize` itself is unchanged.
+    pub fn begin_compaction(&mut self) -> Result<bool> {
+        self.ensure_write_access()?;
+        anyhow::ensure!(!self.compacting(), "a compaction is already in progress");
+        if self.next_compaction()?.is_none() {
+            return Ok(false);
+        }
+        let mut writer = self.take_writer()?;
+        let prepared = (|| -> Result<IndexWriter> {
+            // Dropping the writer discards its RAM buffer; flush pending
+            // changes first so a compaction never silently loses documents.
+            writer.commit()?;
+            writer.wait_merging_threads()?;
+            self.open_writer_no_merge()
+        })();
+        match prepared {
+            Ok(maintenance) => {
+                *self.compaction_writer_guard() = Some(maintenance);
+                Ok(true)
+            }
+            Err(err) => match self.restore_writer() {
+                Ok(()) => Err(err),
+                Err(restore_err) => {
+                    Err(restore_err.context(format!("begin_compaction also failed: {err:#}")))
+                }
+            },
+        }
+    }
+
+    /// One merge of a compaction started by [`Self::begin_compaction`], chosen as
+    /// [`Self::optimize`] chooses (same memory limit). Runs under `&self`: searches
+    /// keep using the snapshot they have, and see the merge after
+    /// [`Self::end_compaction`]. `false` when nothing is left to merge. After an error
+    /// the compaction is still in progress; `end_compaction` restores the writer.
+    pub fn compaction_step(&self) -> Result<bool> {
+        let mut guard = self.compaction_writer_guard();
+        let writer = guard
+            .as_mut()
+            .context("no compaction in progress: call begin_compaction first")?;
+        let Some(ids) = self.next_compaction()? else {
+            return Ok(false);
+        };
+        writer.merge(&ids).wait()?;
+        Ok(true)
+    }
+
+    /// Ends a compaction: restores the writer, reloads the reader and removes the files
+    /// of merged-away segments, as at the end of [`Self::optimize`]. Without a
+    /// compaction in progress it does nothing. After [`Self::close_index_writer`] the
+    /// writer stays closed.
+    pub fn end_compaction(&mut self) -> Result<()> {
+        let Some(maintenance) = self.compaction_writer_guard().take() else {
+            return Ok(());
+        };
+        maintenance.wait_merging_threads()?;
+        if self.writer_closed {
+            self.index_reader.reload()?;
+            return Ok(());
+        }
+        self.restore_writer()?;
+        self.index_reader.reload()?;
+        self.retain_current_snapshot();
+        self.collect_garbage_after_optimize();
+        Ok(())
+    }
+
+    fn compaction_writer_guard(&self) -> std::sync::MutexGuard<'_, Option<IndexWriter>> {
+        self.compaction_writer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn compacting(&self) -> bool {
+        self.compaction_writer_guard().is_some()
+    }
+
     pub fn get_segment_count(&self) -> Result<u32> {
         Ok(self.index.searchable_segment_ids()?.len() as u32)
     }
@@ -16373,6 +16468,10 @@ impl SearchEngine {
 
     fn ensure_writer(&mut self) -> Result<()> {
         if self.index_writer.is_none() {
+            anyhow::ensure!(
+                !self.compacting(),
+                "a compaction is in progress: call end_compaction first"
+            );
             debug!("writer: reopening lazily");
             self.index_writer = Some(self.open_writer()?);
             self.numbers_stale.store(true, Ordering::Release);
@@ -16450,50 +16549,53 @@ impl SearchEngine {
 
     fn optimize_committed_segments(&self) -> Result<()> {
         let mut maintenance_writer = self.open_writer_no_merge()?;
-        loop {
-            let metas = self.index.searchable_segment_metas()?;
-            let sized_metas = sized_segment_metas(&self.index_path, metas)?;
-            let max_docs =
-                crate::memory_budget::merge_doc_limit(crate::memory_budget::merge_memory());
-            let selection_limit = if self.bulk_indexing {
-                u64::MAX
-            } else {
-                max_docs
-            };
-            let choice = select_segments_to_compact(&sized_metas, selection_limit);
-            let exceeded_budget = max_docs != u64::MAX
-                && if self.bulk_indexing {
-                    choice.is_some() && choice != select_segments_to_compact(&sized_metas, max_docs)
-                } else {
-                    choice.is_none() && select_segments_to_compact(&sized_metas, u64::MAX).is_some()
-                };
-            if exceeded_budget {
-                warn!(
-                    "optimize: the next merge exceeds the memory limit of {max_docs} docs; {}",
-                    if self.bulk_indexing {
-                        "bulk indexing merges it anyway"
-                    } else {
-                        "stopping with more segments"
-                    }
-                );
-            }
-            let Some(merge_ids) = choice else {
-                debug!(
-                    "optimize: {} segments, nothing to compact within {max_docs} docs",
-                    sized_metas.len()
-                );
-                break;
-            };
-            debug!(
-                "optimize: merging {} of {} segments",
-                merge_ids.len(),
-                sized_metas.len()
-            );
+        while let Some(merge_ids) = self.next_compaction()? {
             maintenance_writer.merge(&merge_ids).wait()?;
         }
         let wait_result = maintenance_writer.wait_merging_threads();
         wait_result?;
         Ok(())
+    }
+
+    /// The next merge of [`Self::optimize`] and of a compaction, or `None` when done.
+    fn next_compaction(&self) -> Result<Option<Vec<SegmentId>>> {
+        let metas = self.index.searchable_segment_metas()?;
+        let sized_metas = sized_segment_metas(&self.index_path, metas)?;
+        let max_docs = crate::memory_budget::merge_doc_limit(crate::memory_budget::merge_memory());
+        let selection_limit = if self.bulk_indexing {
+            u64::MAX
+        } else {
+            max_docs
+        };
+        let choice = select_segments_to_compact(&sized_metas, selection_limit);
+        let exceeded_budget = max_docs != u64::MAX
+            && if self.bulk_indexing {
+                choice.is_some() && choice != select_segments_to_compact(&sized_metas, max_docs)
+            } else {
+                choice.is_none() && select_segments_to_compact(&sized_metas, u64::MAX).is_some()
+            };
+        if exceeded_budget {
+            warn!(
+                "optimize: the next merge exceeds the memory limit of {max_docs} docs; {}",
+                if self.bulk_indexing {
+                    "bulk indexing merges it anyway"
+                } else {
+                    "stopping with more segments"
+                }
+            );
+        }
+        match &choice {
+            Some(merge_ids) => debug!(
+                "optimize: merging {} of {} segments",
+                merge_ids.len(),
+                sized_metas.len()
+            ),
+            None => debug!(
+                "optimize: {} segments, nothing to compact within {max_docs} docs",
+                sized_metas.len()
+            ),
+        }
+        Ok(choice)
     }
 
     fn restore_writer(&mut self) -> Result<()> {

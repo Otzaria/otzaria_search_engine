@@ -307,6 +307,9 @@ Future<void> upsertDocumentsBatch({required List<DocumentInput> docs})
 Future<void> deleteDocumentById({required BigInt id})
 Future<void> rollback()                           // discard writes since last commit
 Future<void> optimize()                           // commit pending + merge all segments
+Future<bool> beginCompaction()                    // optimize without holding the engine: commit, park the writer; false = nothing to merge
+Future<bool> compactionStep()                     // one merge while searches run; false = done
+Future<void> endCompaction()                      // restore the writer, publish, remove merged files
 Future<BigInt> getDocumentCount()
 Future<int> getSegmentCount()
 Future<List<FacetCount>> getFacetCounts({...})    // per-child facet counts for a prefix
