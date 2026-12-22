@@ -20290,7 +20290,8 @@ impl SearchEngine {
     /// (limit/offset) מחזירים אותו: אינדקס התוצאה בחיפוש שטוח, ואינדקס
     /// הקבוצה בחיפוש מקובץ — גם כשהמופע של [target] הוא חבר מאוחד שמעבר
     /// ל-[`MERGED_SIBLINGS_CAP`] (issue #7625). `None` כשאין ל-[target]
-    /// תוצאות, או כשתקרת הקבוצות נחצתה והמיקום אינו מדויק.
+    /// תוצאות, או כשהקבוצה הראשונה שלו מחוץ ל-[`GROUP_COLLECTOR_MAX_GROUPS`]
+    /// הקבוצות הטובות (שם גם העמודים נקצצים).
     ///
     /// אותם אוספים כמו בדפדוף, ולכן הסדר (כולל שוויונות) זהה בהגדרה.
     fn locate_in(
@@ -20319,11 +20320,12 @@ impl SearchEngine {
                 .map(best)
                 .min()
             else {
+                // מעל התקרה: הקבוצה מחוץ ל-GROUP_COLLECTOR_MAX_GROUPS הטובות,
+                // וגם העמודים לא מגיעים אליה.
                 return Ok(None);
             };
-            if hits.truncated {
-                return Ok(None);
-            }
+            // גם כשהתקרה נחצתה: BoundedGroups שומרת בדיוק את הקבוצות הטובות
+            // ביותר, עם הנציג הטוב האמיתי, וכל קבוצה שלפני היעד ביניהן.
             let before = hits.groups.values().filter(|acc| best(acc) < first).count();
             return Ok(Some(before as u32));
         }

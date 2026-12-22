@@ -17782,10 +17782,19 @@ fn locate_user_regex_matches_its_stream_and_honours_cancel() {
         .is_err());
 }
 
-/// מעל תקרת הקבוצות הדירוג המקובץ חלקי, ולכן אין מיקום מדויק: None.
+/// מעל תקרת הקבוצות: קבוצה בין הטובות ביותר מקבלת מיקום מדויק (כמו בעמודים),
+/// וקבוצה שנקצצה מחוץ לתקרה — None.
 #[test]
-fn locate_grouped_is_none_above_the_group_cap() {
+fn locate_grouped_above_the_group_cap() {
     let (mut engine, _dir) = make_engine();
+    add_with_facets(
+        &mut engine,
+        (3 << 32) + 1,
+        "עקיבא בראש",
+        "/root/c",
+        "book:3",
+        &[],
+    );
     for line in 0..=(GROUP_COLLECTOR_MAX_GROUPS as u64) {
         add_with_facets(
             &mut engine,
@@ -17796,19 +17805,59 @@ fn locate_grouped_is_none_above_the_group_cap() {
             &[],
         );
     }
+    add_with_facets(
+        &mut engine,
+        (2 << 32) + 1,
+        "עקיבא בסוף",
+        "/root/b",
+        "book:2",
+        &[],
+    );
     engine.commit().unwrap();
-    for order in RANKING_ORDERS {
-        assert_eq!(
-            locate(
-                &engine,
-                "עקיבא",
-                "/root/a",
+    engine
+        .set_book_order(
+            [(3u64, 0u32), (1, 1), (2, 2)]
+                .iter()
+                .map(|(book, order)| BookOrderEntry {
+                    file_path: format!("book:{book}"),
+                    catalogue_order: *order,
+                    generation_order: *order,
+                })
+                .collect(),
+        )
+        .unwrap();
+    for order in [ResultsOrder::Catalogue, ResultsOrder::Generation] {
+        let grouping = Some(ResultGrouping::IdenticalText);
+        let page = engine
+            .search_and_count_exact(
+                "עקיבא".into(),
+                vec![],
+                3,
+                0,
                 order,
-                Some(ResultGrouping::IdenticalText)
-            ),
-            None,
-            "{order:?}"
+                false,
+                false,
+                grouping,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(page.truncated, "{order:?}");
+        assert_eq!(page.results[0].file_path, "book:3");
+        assert_eq!(page.results[1].file_path, "book:1");
+        assert_eq!(
+            locate(&engine, "עקיבא", "/root/c", order, grouping),
+            Some(0)
         );
-        assert_eq!(locate(&engine, "עקיבא", "/root/a", order, None), Some(0));
+        assert_eq!(
+            locate(&engine, "עקיבא", "/root/a", order, grouping),
+            Some(1)
+        );
+        assert_eq!(locate(&engine, "עקיבא", "/root/b", order, grouping), None);
+        assert_eq!(
+            locate(&engine, "עקיבא", "/root/b", order, None),
+            Some(GROUP_COLLECTOR_MAX_GROUPS as u32 + 2)
+        );
     }
 }
