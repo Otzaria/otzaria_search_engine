@@ -21,6 +21,9 @@ pub(crate) struct PreparedHighlightMatcher {
     boundary_eligible: Vec<bool>,
     pdf_word_slots: Vec<usize>,
     groups: Vec<Self>,
+    /// The groups are alternatives (a multi-word alternative's rewrites,
+    /// Otzaria/otzaria#6351): a phrase match needs any one of them, not all.
+    any_group: bool,
     cross_line: bool,
 }
 
@@ -114,6 +117,7 @@ impl PreparedHighlightMatcher {
             boundary_eligible,
             pdf_word_slots: (0..word_count).collect(),
             groups: Vec::new(),
+            any_group: false,
             cross_line: true,
         })
     }
@@ -130,7 +134,17 @@ impl PreparedHighlightMatcher {
                 .collect(),
             pdf_word_slots: Vec::new(),
             groups,
+            any_group: false,
             cross_line,
+        }
+    }
+
+    /// Like [`Self::from_groups`], but each group is an alternative phrase:
+    /// the matches of every group that matches are painted.
+    pub(crate) fn from_alternatives(groups: Vec<Self>) -> Self {
+        Self {
+            any_group: true,
+            ..Self::from_groups(groups, true)
         }
     }
 
@@ -221,7 +235,7 @@ impl PreparedHighlightMatcher {
         allowed: Option<&[std::ops::Range<usize>]>,
     ) -> Vec<Match> {
         if !self.groups.is_empty() {
-            return self.find_group_matches(data, require_boundaries, true, allowed);
+            return self.find_group_matches(data, require_boundaries, !self.any_group, allowed);
         }
         if self.words.is_empty() || data.is_empty() {
             return Vec::new();

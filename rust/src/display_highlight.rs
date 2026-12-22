@@ -429,6 +429,25 @@ pub fn build_display_highlight(
     search_options: &HashMap<String, HashMap<String, bool>>,
     any_order: bool,
 ) -> Option<DisplayHighlight> {
+    // חלופה רב-מילית: אותו שכתוב כמו בחיפוש — כל ביטוי הוא קבוצה שלמה
+    // משלו, והמתאם מאחד את הקבוצות (Otzaria/otzaria#6351).
+    if let Some((singles, variants)) = crate::hebrew_query::phrase_alternative_variants(
+        query,
+        custom_spacing,
+        alternative_words,
+        search_options,
+        true,
+    ) {
+        let main = build_display_highlight(
+            query,
+            distance,
+            custom_spacing,
+            &singles,
+            search_options,
+            any_order,
+        );
+        return with_phrase_alternatives(main, &variants, distance, any_order);
+    }
     let words = split_query_words(query);
     if words.is_empty() {
         return None;
@@ -517,6 +536,47 @@ fn assemble_display_highlight(
         word_patterns,
         word_boundary_eligible,
         matcher,
+    })
+}
+
+/// `main` (the typed query, single-word alternatives only) together with the
+/// query-shape highlight of every multi-word alternative's rewrite, as one
+/// matcher that paints whichever phrase occurs (Otzaria/otzaria#6351).
+fn with_phrase_alternatives(
+    main: Option<DisplayHighlight>,
+    variants: &[crate::hebrew_query::PhraseVariant],
+    distance: u32,
+    any_order: bool,
+) -> Option<DisplayHighlight> {
+    let groups: Vec<DisplayHighlight> = main
+        .into_iter()
+        .chain(variants.iter().filter_map(|variant| {
+            build_display_highlight(
+                &variant.query,
+                distance,
+                &variant.custom_spacing,
+                &variant.alternative_words,
+                &variant.search_options,
+                any_order,
+            )
+        }))
+        .collect();
+    if groups.len() <= 1 {
+        return groups.into_iter().next();
+    }
+    let mut word_patterns = Vec::new();
+    let mut word_boundary_eligible = Vec::new();
+    let mut matchers = Vec::new();
+    for group in groups {
+        word_patterns.extend(group.word_patterns);
+        word_boundary_eligible.extend(group.word_boundary_eligible);
+        matchers.push(group.matcher);
+    }
+    Some(DisplayHighlight {
+        combined_pattern: "(?!)".to_string(),
+        word_patterns,
+        word_boundary_eligible,
+        matcher: crate::highlight_matcher::PreparedHighlightMatcher::from_alternatives(matchers),
     })
 }
 
@@ -610,6 +670,24 @@ pub fn build_display_highlight_from_terms(
     per_word_terms: &[Vec<String>],
     any_order: bool,
 ) -> Option<DisplayHighlight> {
+    if let Some((singles, variants)) = crate::hebrew_query::phrase_alternative_variants(
+        query,
+        custom_spacing,
+        alternative_words,
+        search_options,
+        false,
+    ) {
+        let main = build_display_highlight_from_terms(
+            query,
+            distance,
+            custom_spacing,
+            &singles,
+            search_options,
+            per_word_terms,
+            any_order,
+        );
+        return with_phrase_alternatives(main, &variants, distance, any_order);
+    }
     let normalized = normalize_for_index(query);
     let words = split_query_words(&normalized);
     if words.is_empty() {
@@ -1606,6 +1684,64 @@ mod tests {
         assert!(hl
             .combined_pattern
             .contains(&charwise_display_pattern("חכם")));
+    }
+
+    #[test]
+    fn multi_word_alternative_paints_the_adjacent_phrase() {
+        // Otzaria/otzaria#6351: "אחד עשר" כחלופה ל-י"א, גם בתוך שאילתה.
+        let alternatives = HashMap::from([(1u32, vec!["אחד עשר".to_string()])]);
+        let hl = build_display_highlight(
+            "בשנת י\"א למלכו",
+            0,
+            &HashMap::new(),
+            &alternatives,
+            &HashMap::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(hl.matcher.find_matches("בשנת אחד עשר למלכו", &[]).len(), 1);
+        assert_eq!(hl.matcher.find_matches("בשנת י\"א למלכו", &[]).len(), 1);
+        assert!(hl
+            .matcher
+            .find_matches("בשנת אחד ועשר למלכו", &[])
+            .is_empty());
+        let single = build_display_highlight(
+            "י\"א",
+            0,
+            &HashMap::new(),
+            &HashMap::from([(0u32, vec!["אחד עשר".to_string()])]),
+            &HashMap::new(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            single.matcher.find_matches("ויהי אחד עשר יום", &[]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn multi_word_alternative_paints_with_matched_terms_too() {
+        let hl = build_display_highlight_from_terms(
+            "בשנת י\"א למלכו",
+            0,
+            &HashMap::new(),
+            &HashMap::from([(1u32, vec!["אחד עשר".to_string()])]),
+            &HashMap::new(),
+            &[
+                vec!["בשנת".to_string()],
+                vec!["י\"א".to_string()],
+                vec!["למלכו".to_string()],
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!(hl.matcher.find_matches("בשנת אחד עשר למלכו", &[]).len(), 1);
+        assert_eq!(hl.matcher.find_matches("בשנת י\"א למלכו", &[]).len(), 1);
+        assert!(hl
+            .matcher
+            .find_matches("בשנת אחד ועשר למלכו", &[])
+            .is_empty());
     }
 
     #[test]
