@@ -22087,7 +22087,8 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
   /// How much of the open index the set at `vectors_dir` covers: the live lines the
   /// recipe embeds, and how many of them the set holds a vector for. From the `chunkKey`
   /// column, one pass over it; on an index without the column, every book's keys are
-  /// recomputed from its stored text, which reads the whole store. Cancellable.
+  /// recomputed from its stored text, which reads the whole store. The covered books are
+  /// [`Self::semantic_covered_books`]'s, at its cost. Cancellable.
   ///
   /// A line is covered when a live slot of the generation the set serves holds its text's
   /// key, or an alias shares a live neighbour's vector with it: a slot a later delta
@@ -22105,12 +22106,17 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
   /// every book with a live line whose text the set holds a vector for, as
   /// [`Self::semantic_coverage`] counts them, and the set's state the answer is for. A copy
   /// of a covered book's text is covered wherever it is — a personal book, an attached
-  /// library — since vectors are keyed by text, not by book.
+  /// library — since vectors are keyed by text, not by book. A short line keyed from its own
+  /// text alone covers no book: its key is the same in every book that holds it
+  /// ([`crate::semantic_keys::keyed_alone_short`], Otzaria/otzaria#7318).
   ///
   /// It costs what [`Self::semantic_coverage`] does: every key of the set read, and one pass
   /// over the index's `chunkKey` column; on an index without the column, every book's keys
-  /// recomputed from its stored text, which reads the whole store. Call it off the UI
-  /// thread, and cache the answer by [`SemanticCoveredBooks::set_key`] and the state of the
+  /// recomputed from its stored text, which reads the whole store. A book that only lines
+  /// which may be such short lines cover has their text read too, once while the resolver
+  /// keeps the book. A line whose text cannot be read now (a personal book's database not
+  /// configured, busy or missing) covers as it did, and that answer is not kept: the next
+  /// call reads the line again. Call it off the UI thread, and cache the answer by [`SemanticCoveredBooks::set_key`] and the state of the
   /// lexical index: recompute it only when either changed. Cancellable; the errors are
   /// [`Self::semantic_coverage`]'s.
   Future<SemanticCoveredBooks> semanticCoveredBooks({
