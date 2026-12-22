@@ -5982,3 +5982,611 @@ fn semantic_embed_vectors_round_trip_through_nearest_for_each_role() {
         }
     }
 }
+
+/// Otzaria/otzaria#7318: a short line alone in its section — a heading followed directly by a
+/// sub-heading — is keyed from its own text alone, the same in every book that holds it.
+/// Such lines make no book covered, and a search in a book that shares only them with the set
+/// finds none of them; a book that copies a passage is still covered and found there, and the
+/// set's own book still finds its heading. From the column and without it.
+#[test]
+fn a_short_line_alone_in_its_section_covers_no_book_and_is_found_only_where_recorded() {
+    const CHUMASH: &str = "/books/chumash.txt";
+    const PERSONAL: &str = "/books/personal.txt";
+    const COPY: &str = "/books/copy.txt";
+    const PASSAGE: &str = "וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני";
+    let official = format!(
+        "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n{PASSAGE}\n\
+         <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם\n\
+         <h2>סימן פז</h2>\n<h3>סעיף א</h3>\nבראשית ברא אלהים את השמים ואת הארץ והארץ היתה תהו"
+    );
+    let personal = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>אות א</h3>\n\
+                    השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי\n\
+                    <h2>פרשת נשא</h2>\n<h3>אות ב</h3>\n\
+                    ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר\n\
+                    <h2>סימן פז</h2>\n<h3>אות ג</h3>\n\
+                    עוד קטע ארוך שנכתב בספר האישי בלבד ואין לו העתק בשום מקום";
+    let copy = format!("<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>אות א</h3>\n{PASSAGE}");
+    for without_column in [false, true] {
+        let mut books = default_books();
+        books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.clone()));
+        let library = build_library_of(&books, without_column);
+        let mut engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        add_books(
+            &mut engine,
+            &[
+                ("ספר אישי", "/אישי", PERSONAL, 3, personal.to_string()),
+                ("העתק", "/העתק", COPY, 4, copy.clone()),
+            ],
+        );
+        let token = SemanticCancellationToken::new();
+        let covered = engine
+            .semantic_covered_books(dir_string(&library.vectors), &token)
+            .unwrap();
+        assert_eq!(
+            covered.file_paths,
+            [BERACHOT, CHUMASH, COPY, GENESIS].map(str::to_string),
+            "without column: {without_column}"
+        );
+
+        let found = |query: &str, facet: &str| -> Vec<(String, String)> {
+            search(
+                &engine,
+                query,
+                &[facet],
+                SemanticRetrievalMode::SemanticOnly,
+            )
+            .results
+            .into_iter()
+            .map(|hit| (hit.file_path, hit.snippet_html))
+            .collect()
+        };
+        for query in [
+            "השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי",
+            "פרשת נשא",
+        ] {
+            assert_eq!(
+                found(query, "/אישי"),
+                [],
+                "{query}, without column: {without_column}"
+            );
+        }
+        // Without the column a filtered search plans no arrivals, so a copy is found only
+        // from the column.
+        if !without_column {
+            let copied = found(PASSAGE, "/העתק");
+            assert!(
+                copied
+                    .iter()
+                    .any(|(path, snippet)| path == COPY && snippet.contains("במדבר סיני")),
+                "the copied passage: {copied:?}"
+            );
+        }
+        let own = found("פרשת נשא", "/מקרא/חומש");
+        assert!(
+            own.iter()
+                .any(|(path, snippet)| path == CHUMASH && snippet.contains("פרשת נשא")),
+            "the set's own heading, without column: {without_column}: {own:?}"
+        );
+    }
+}
+
+/// Otzaria/otzaria#7318: a blank line after a heading adds nothing to its key, so the heading
+/// is still keyed from its own short text alone, and still covers no book.
+#[test]
+fn a_short_line_with_only_blank_lines_of_its_section_beside_it_covers_no_book() {
+    const CHUMASH: &str = "/books/chumash.txt";
+    const PERSONAL: &str = "/books/personal.txt";
+    let official = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                    וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                    <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let personal = "<h1>חומש במדבר</h1>\n\n<h2>פרשת במדבר</h2>\n\n<h3>אות א</h3>\n\
+                    השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי\n\
+                    <h2>פרשת נשא</h2>\n  \n<h3>אות ב</h3>\n\
+                    ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר";
+    for without_column in [false, true] {
+        let mut books = default_books();
+        books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.to_string()));
+        let library = build_library_of(&books, without_column);
+        let mut engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        add_books(
+            &mut engine,
+            &[("ספר אישי", "/אישי", PERSONAL, 3, personal.to_string())],
+        );
+        let covered = engine
+            .semantic_covered_books(
+                dir_string(&library.vectors),
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            covered.file_paths,
+            [BERACHOT, CHUMASH, GENESIS].map(str::to_string),
+            "without column: {without_column}"
+        );
+        let scoped: Vec<(String, String)> = search(
+            &engine,
+            "פרשת נשא",
+            &["/אישי"],
+            SemanticRetrievalMode::SemanticOnly,
+        )
+        .results
+        .into_iter()
+        .map(|hit| (hit.file_path, hit.snippet_html))
+        .collect();
+        assert_eq!(scoped, [], "without column: {without_column}");
+    }
+}
+
+/// Otzaria/otzaria#7318: when the set's own book no longer holds a heading, a search finds the
+/// text where it moved to; a short line alone in its section of another book is not where it
+/// moved.
+#[test]
+fn a_short_line_alone_in_its_section_is_not_found_as_moved_text() {
+    const CHUMASH: &str = "/books/chumash.txt";
+    const PERSONAL: &str = "/books/personal.txt";
+    let official = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                    וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                    <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let changed = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                   וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                   <h2>פרשת נשא ובהעלותך</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let personal = "<h1>ספר אישי</h1>\n<h2>פרשת נשא</h2>\n<h3>אות ב</h3>\n\
+                    ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר";
+    let mut books = default_books();
+    books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.to_string()));
+    let library = build_library_of(&books, false);
+    let mut engine = library.engine();
+    engine.open_semantic_artifact(library.input()).unwrap();
+    add_books(
+        &mut engine,
+        &[("ספר אישי", "/אישי", PERSONAL, 3, personal.to_string())],
+    );
+    replace_book(
+        &mut engine,
+        ("חומש", "/מקרא/חומש", CHUMASH, 2, changed.to_string()),
+    );
+    let found: Vec<(String, String)> = search(
+        &engine,
+        "פרשת נשא",
+        &[],
+        SemanticRetrievalMode::SemanticOnly,
+    )
+    .results
+    .into_iter()
+    .map(|hit| (hit.file_path, hit.snippet_html))
+    .collect();
+    assert!(
+        found
+            .iter()
+            .all(|(path, snippet)| !(path == PERSONAL && snippet.contains("פרשת נשא"))),
+        "{found:?}"
+    );
+}
+
+/// Otzaria/otzaria#7318: what the first search and the coverage cost with thousands of short
+/// lines alone in their sections, each in a fresh session. A measurement, not a check:
+/// `cargo test --features semantic-mock --test semantic_artifact -- --ignored --nocapture
+/// short_lines_alone_timing`.
+#[test]
+#[ignore]
+fn short_lines_alone_timing() {
+    const OFFICIAL: &str = "/books/timing_official.txt";
+    const HELD: &str = "/books/timing_held.txt";
+    const UNHELD: &str = "/books/timing_unheld.txt";
+    let n = 3000;
+    let mut official = String::from("<h1>ספר רשמי לבדיקה</h1>\n");
+    let mut held = String::from("<h1>ספר אישי א</h1>\n");
+    let mut unheld = String::from("<h1>ספר אישי ב</h1>\n");
+    for i in 0..n {
+        official.push_str(&format!(
+            "<h2>סימן {i}</h2>\n<h3>סעיף א</h3>\nתוכן רשמי ארוך של הסימן מספר {i} שיש לו וקטור בסט\n"
+        ));
+        held.push_str(&format!(
+            "<h2>סימן {i}</h2>\n<h3>סעיף א</h3>\nתוכן אישי ארוך של הסימן מספר {i} שאין לו וקטור בסט\n"
+        ));
+        unheld.push_str(&format!(
+            "<h2>ענף {i}</h2>\n<h3>פסקה</h3>\nתוכן אישי ארוך של הענף מספר {i} שאין לו וקטור בסט\n"
+        ));
+    }
+    let mut books = default_books();
+    books.push(("רשמי", "/מקרא/רשמי", OFFICIAL, 2, official));
+    let library = build_library_of(&books, false);
+    {
+        let mut engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        add_books(
+            &mut engine,
+            &[
+                ("אישי א", "/אישיא", HELD, 3, held),
+                ("אישי ב", "/אישיב", UNHELD, 4, unheld),
+            ],
+        );
+    }
+    let fresh = || {
+        let engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        engine
+    };
+    let time = |label: &str, engine: &SearchEngine, facets: &[&str]| {
+        let started = std::time::Instant::now();
+        let found = search(
+            engine,
+            "סימן 17",
+            facets,
+            SemanticRetrievalMode::SemanticOnly,
+        );
+        eprintln!(
+            "timing {label}: {:?} ({} results)",
+            started.elapsed(),
+            found.results.len()
+        );
+    };
+    let covered = |engine: &SearchEngine| {
+        let started = std::time::Instant::now();
+        let covered = engine
+            .semantic_covered_books(
+                dir_string(&library.vectors),
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        eprintln!(
+            "timing covered books: {:?} {:?}",
+            started.elapsed(),
+            covered.file_paths
+        );
+    };
+    {
+        let engine = fresh();
+        covered(&engine);
+        covered(&engine);
+    }
+    {
+        let engine = fresh();
+        time("unscoped first", &engine, &[]);
+        time("unscoped second", &engine, &[]);
+    }
+    {
+        let engine = fresh();
+        time("scoped unheld first", &engine, &["/אישיב"]);
+        time("scoped unheld second", &engine, &["/אישיב"]);
+    }
+    {
+        let engine = fresh();
+        time("scoped held first", &engine, &["/אישיא"]);
+        covered(&engine);
+        covered(&engine);
+    }
+}
+
+/// Otzaria/otzaria#7318: a personal book (`uid:`) keeps its text in user_books.db. While that
+/// text cannot be read, its headings are taken as "not alone" and the book as covered. Once it
+/// can be read again, the same engine must answer as a fresh one does: no answer kept from the
+/// time it could not be read, in the coverage or in a search filtered to the book.
+///
+/// It configures the process-wide personal-books line source, and each change of it restarts
+/// every kept search session of the process (`query_cache_generation`): run beside the other
+/// tests of this file, it made their continuations restart. So it runs in a process of its own.
+#[test]
+fn an_answer_from_unreadable_text_is_not_kept_once_the_text_can_be_read() {
+    let name = "an_answer_from_unreadable_text_in_a_process_of_its_own";
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", name, "--test-threads=1"])
+        .output()
+        .unwrap();
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("1 passed"), "{report}");
+}
+
+#[test]
+#[ignore = "run alone by an_answer_from_unreadable_text_is_not_kept_once_the_text_can_be_read"]
+fn an_answer_from_unreadable_text_in_a_process_of_its_own() {
+    use search_engine::api::search_engine::configure_user_books_line_source;
+    const CHUMASH: &str = "/books/chumash.txt";
+    const UID: &str = "uid:1";
+    let rows = [
+        "<h1>חומש במדבר</h1>",
+        "",
+        "<h2>פרשת במדבר</h2>",
+        "",
+        "<h3>אות א</h3>",
+        "השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי",
+        "<h2>פרשת נשא</h2>",
+        "",
+        "<h3>אות ב</h3>",
+        "ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר",
+    ];
+    let official = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                    וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                    <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let db_dir = TempDir::new().unwrap();
+    let db = db_dir.path().join("user_books.db");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE line (id INTEGER PRIMARY KEY AUTOINCREMENT, bookId INTEGER NOT NULL,
+                                lineIndex INTEGER NOT NULL, content TEXT NOT NULL, heRef TEXT,
+                                tocEntryId INTEGER);
+             CREATE INDEX idx_line_book_index ON line(bookId, lineIndex);
+             CREATE TABLE zstd_dict (id INTEGER PRIMARY KEY, dict BLOB NOT NULL);",
+        )
+        .unwrap();
+        for (index, row) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO line (bookId, lineIndex, content) VALUES (1, ?1, ?2)",
+                rusqlite::params![index as i64, row],
+            )
+            .unwrap();
+        }
+    }
+    let mut books = default_books();
+    books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.to_string()));
+    let library = build_library_of(&books, false);
+    let covered = |engine: &SearchEngine| {
+        engine
+            .semantic_covered_books(
+                dir_string(&library.vectors),
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap()
+            .file_paths
+    };
+    let scoped = |engine: &SearchEngine| -> Vec<(String, String)> {
+        search(
+            engine,
+            "פרשת נשא",
+            &["/אישי"],
+            SemanticRetrievalMode::SemanticOnly,
+        )
+        .results
+        .into_iter()
+        .map(|hit| (hit.file_path, hit.snippet_html))
+        .collect()
+    };
+    let db_path = db.to_string_lossy().into_owned();
+    // Readable while indexing, so the book keeps its text in the database.
+    configure_user_books_line_source(Some(db_path.clone())).unwrap();
+    let mut engine = library.engine();
+    engine.open_semantic_artifact(library.input()).unwrap();
+    engine
+        .add_text_book(
+            "ספר אישי".to_string(),
+            "/אישי".to_string(),
+            UID.to_string(),
+            rows.join("\n"),
+            None,
+            TextStorage::LibraryDb,
+            None,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    // Unreadable for a moment (not configured yet, busy, failed): covered, as before the fix.
+    configure_user_books_line_source(None).unwrap();
+    let while_unreadable = covered(&engine);
+    configure_user_books_line_source(Some(db_path)).unwrap();
+    let after = (covered(&engine), scoped(&engine));
+    let fresh = library.engine();
+    fresh.open_semantic_artifact(library.input()).unwrap();
+    let expected = (covered(&fresh), scoped(&fresh));
+    configure_user_books_line_source(None).unwrap();
+    assert!(
+        while_unreadable.iter().any(|path| path == UID),
+        "{while_unreadable:?}"
+    );
+    assert_eq!(
+        expected,
+        (
+            [BERACHOT, CHUMASH, GENESIS].map(str::to_string).to_vec(),
+            Vec::new()
+        )
+    );
+    assert_eq!(after, expected);
+}
+
+/// Otzaria/otzaria#7318: a search made while a personal book's text cannot be read plans with
+/// its headings as "not alone", an answer for that call only. Under a legacy anchor-family set
+/// with the `chunkKey` column, whose plans do not read text to discover windows, the plan must
+/// not be kept: once the text can be read, a filtered and an unfiltered search answer as a fresh
+/// engine does, not with the personal book's headings.
+#[test]
+fn a_plan_made_while_the_text_cannot_be_read_is_not_kept() {
+    // It configures the process-wide personal-books line source, so it runs in a process of
+    // its own, as an_answer_from_unreadable_text_is_not_kept_once_the_text_can_be_read does.
+    let name = "a_plan_made_while_the_text_cannot_be_read_in_a_process_of_its_own";
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", name, "--test-threads=1"])
+        .output()
+        .unwrap();
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("1 passed"), "{report}");
+}
+
+#[test]
+#[ignore = "run alone by a_plan_made_while_the_text_cannot_be_read_is_not_kept"]
+fn a_plan_made_while_the_text_cannot_be_read_in_a_process_of_its_own() {
+    use search_engine::api::search_engine::configure_user_books_line_source;
+    const CHUMASH: &str = "/books/chumash.txt";
+    const UID: &str = "uid:1";
+    let rows = [
+        "<h1>חומש במדבר</h1>",
+        "",
+        "<h2>פרשת במדבר</h2>",
+        "",
+        "<h3>אות א</h3>",
+        "השפע הבא מן המקור הראשון טוב יותר מן השפע העובר דרך אמצעי",
+        "<h2>פרשת נשא</h2>",
+        "",
+        "<h3>אות ב</h3>",
+        "ענין אחר לגמרי שאין לו שום וקטור בסט הזה כלל ועיקר",
+    ];
+    let official = "<h1>חומש במדבר</h1>\n<h2>פרשת במדבר</h2>\n<h3>פרק א</h3>\n\
+                    וידבר יהוה אל משה במדבר סיני באהל מועד באחד לחדש השני\n\
+                    <h2>פרשת נשא</h2>\n<h3>פרק ד</h3>\nנשא את ראש בני גרשון גם הם לבית אבתם למשפחתם";
+    let db_dir = TempDir::new().unwrap();
+    let db = db_dir.path().join("user_books.db");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE line (id INTEGER PRIMARY KEY AUTOINCREMENT, bookId INTEGER NOT NULL,
+                                lineIndex INTEGER NOT NULL, content TEXT NOT NULL, heRef TEXT,
+                                tocEntryId INTEGER);
+             CREATE INDEX idx_line_book_index ON line(bookId, lineIndex);
+             CREATE TABLE zstd_dict (id INTEGER PRIMARY KEY, dict BLOB NOT NULL);",
+        )
+        .unwrap();
+        for (index, row) in rows.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO line (bookId, lineIndex, content) VALUES (1, ?1, ?2)",
+                rusqlite::params![index as i64, row],
+            )
+            .unwrap();
+        }
+    }
+    let mut books = default_books();
+    books.push(("חומש", "/מקרא/חומש", CHUMASH, 2, official.to_string()));
+    let library = build_library_under(&books, false, production_chunking().anchor());
+    // The personal book's hits; a search that fails while the text cannot be read has none.
+    let personal = |engine: &SearchEngine, facets: &[&str]| -> Vec<(String, String)> {
+        engine
+            .search_semantic(
+                "פרשת נשא".to_string(),
+                facets.iter().map(|facet| facet.to_string()).collect(),
+                10,
+                0,
+                SemanticLexicalMode::Exact,
+                0,
+                SemanticRetrievalMode::SemanticOnly,
+                None,
+                false,
+                false,
+                None,
+                &SemanticCancellationToken::new(),
+                None,
+            )
+            .unwrap()
+            .results
+            .into_iter()
+            .filter(|hit| hit.file_path == UID)
+            .map(|hit| (hit.file_path, hit.snippet_html))
+            .collect()
+    };
+    let db_path = db.to_string_lossy().into_owned();
+    // Readable while indexing, so the book keeps its text in the database.
+    configure_user_books_line_source(Some(db_path.clone())).unwrap();
+    let mut engine = library.engine();
+    engine.open_semantic_artifact(library.input()).unwrap();
+    engine
+        .add_text_book(
+            "ספר אישי".to_string(),
+            "/אישי".to_string(),
+            UID.to_string(),
+            rows.join("\n"),
+            None,
+            TextStorage::LibraryDb,
+            None,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    // Unreadable for a moment (not configured yet, busy, failed): a filtered and an unfiltered
+    // search are made, and plan.
+    configure_user_books_line_source(None).unwrap();
+    personal(&engine, &["/אישי"]);
+    personal(&engine, &[]);
+    configure_user_books_line_source(Some(db_path)).unwrap();
+    let after = (personal(&engine, &["/אישי"]), personal(&engine, &[]));
+    let fresh = library.engine();
+    fresh.open_semantic_artifact(library.input()).unwrap();
+    let expected = (personal(&fresh, &["/אישי"]), personal(&fresh, &[]));
+    configure_user_books_line_source(None).unwrap();
+    assert_eq!(expected, (Vec::new(), Vec::new()));
+    assert_eq!(after, expected);
+}
+
+/// Otzaria/otzaria#7318: what the coverage and the first search cost with many small books
+/// that share only short lines alone in their sections with the set, as a library of personal
+/// books does. A measurement, not a check:
+/// `cargo test --features semantic-mock --test semantic_artifact -- --ignored --nocapture
+/// many_books_of_short_lines_alone_timing`.
+#[test]
+#[ignore]
+fn many_books_of_short_lines_alone_timing() {
+    const OFFICIAL: &str = "/books/timing_official.txt";
+    let mut official = String::from("<h1>ספר רשמי לבדיקה</h1>\n");
+    for i in 0..200 {
+        official.push_str(&format!(
+            "<h2>סימן {i}</h2>\n<h3>סעיף א</h3>\nתוכן רשמי ארוך של הסימן מספר {i} שיש לו וקטור בסט\n"
+        ));
+    }
+    let mut books = default_books();
+    books.push(("רשמי", "/מקרא/רשמי", OFFICIAL, 2, official));
+    let library = build_library_of(&books, false);
+    let personal: Vec<Book> = (0..1500u32)
+        .map(|book| {
+            let path: &'static str =
+                Box::leak(format!("/books/timing_personal_{book}.txt").into_boxed_str());
+            let mut text = String::from("<h1>ספר אישי</h1>\n");
+            for line in 0..4 {
+                let heading = (book * 4 + line) % 200;
+                text.push_str(&format!(
+                    "<h2>סימן {heading}</h2>\n<h3>אות</h3>\nתוכן אישי ארוך מספר {book} {line} שאין לו וקטור בסט\n"
+                ));
+            }
+            ("אישי", "/אישי", path, 10 + book, text)
+        })
+        .collect();
+    {
+        let mut engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        add_books(&mut engine, &personal);
+    }
+    let fresh = || {
+        let engine = library.engine();
+        engine.open_semantic_artifact(library.input()).unwrap();
+        engine
+    };
+    let engine = fresh();
+    for round in ["first", "again"] {
+        let started = std::time::Instant::now();
+        let covered = engine
+            .semantic_covered_books(
+                dir_string(&library.vectors),
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        eprintln!(
+            "timing covered books {round}: {:?} ({} books)",
+            started.elapsed(),
+            covered.file_paths.len()
+        );
+    }
+    for (label, facets) in [("unscoped", &[][..]), ("scoped", &["/אישי"][..])] {
+        let engine = fresh();
+        let started = std::time::Instant::now();
+        let found = search(
+            &engine,
+            "סימן 17",
+            facets,
+            SemanticRetrievalMode::SemanticOnly,
+        );
+        eprintln!(
+            "timing {label} first: {:?} ({} results)",
+            started.elapsed(),
+            found.results.len()
+        );
+    }
+}
