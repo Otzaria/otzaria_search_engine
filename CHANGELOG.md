@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `beginCompaction`, `compactionStep` and `endCompaction` merge the index like
+  `optimize`, without holding the engine while they merge (Otzaria/otzaria#7783).
+  `beginCompaction` and `endCompaction` are short and exclusive; `compactionStep`
+  runs one merge under a shared borrow, so searches keep running on the current
+  snapshot. `beginCompaction` returns `false` when nothing needs merging. Until
+  `endCompaction`, writes, `commit` and `optimize` fail with an error that names
+  the compaction. Merges, memory limit and disk use are those of `optimize`, which
+  is unchanged.
+
 ## 7.6.2 – 2026-12-19
 
 ### Fixed
