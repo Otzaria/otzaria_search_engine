@@ -3608,8 +3608,13 @@ type AdvancedQueryBuild = (
     Vec<String>,
     Proximity,
     bool,
-    Vec<Vec<String>>,
+    Vec<HighlightAlternative>,
 );
+
+/// A whole-query alternative's per-word patterns and its own proximity, for
+/// the highlight builders: an acronym expansion (adjacent) or a multi-word
+/// alternative's rewrite (Otzaria/otzaria#6351).
+pub(crate) type HighlightAlternative = (Vec<String>, Proximity);
 
 /// Prepared highlighting for displayed book text, including HTML and nikud.
 /// Use `matcher.find_matches` for phrases or `matcher.find_word_matches` for
@@ -3784,7 +3789,7 @@ impl HighlightMatcher {
         convert_highlight_matches(self.plan.find_pdf_word_matches(
             &data,
             &require_token_boundaries,
-            |word_count| mode.min_words(word_count),
+            &|word_count| mode.min_words(word_count),
         ))
     }
 }
@@ -18949,6 +18954,63 @@ impl SearchEngine {
         // receives the GLOBAL flags only (folding options into them would
         // bind every word's typed marks).
         let voc_mode = voc.or(hebrew_query::options_vocalized_flags(search_options));
+        // חלופה רב-מילית ("אחד עשר" ל-י"א) היא ביטוי צמוד במקום המילה: השאילתה
+        // הראשית רצה עם החלופות החד-מילתיות, וכל שכתוב עם ביטוי מצטרף כ-OR
+        // (Otzaria/otzaria#6351).
+        if let Some((singles, variants)) = hebrew_query::phrase_alternative_variants(
+            query,
+            custom_spacing,
+            alternative_words,
+            search_options,
+            voc_mode.any(),
+        ) {
+            let (main_query, regex_terms, proximity, mut truncated, mut alternatives) = self
+                .build_advanced_query_ranked(
+                    query,
+                    distance,
+                    custom_spacing,
+                    any_order,
+                    &singles,
+                    search_options,
+                    facets.clone(),
+                    voc,
+                    scope,
+                    match_mode,
+                    cross_line,
+                    rank,
+                    ranges,
+                )?;
+            let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Should, main_query)];
+            for variant in variants {
+                let (variant_query, terms, variant_proximity, variant_truncated, nested) = self
+                    .build_advanced_query_ranked(
+                        &variant.query,
+                        distance,
+                        &variant.custom_spacing,
+                        any_order,
+                        &variant.alternative_words,
+                        &variant.search_options,
+                        facets.clone(),
+                        voc,
+                        scope,
+                        match_mode,
+                        cross_line,
+                        rank,
+                        ranges,
+                    )?;
+                clauses.push((Occur::Should, variant_query));
+                truncated |= variant_truncated;
+                alternatives.push((terms, variant_proximity));
+                alternatives.extend(nested);
+            }
+            return Ok((
+                Box::new(BooleanQuery::new(clauses)),
+                regex_terms,
+                proximity,
+                truncated,
+                alternatives,
+            ));
+        }
         // "תרגום ארמי": מילה שסומנה לה האפשרות מקבלת את תרגומיה מהמילון
         // כמילים-חלופיות — ומשם הן זורמות בכל המסלולים הקיימים (ענפי
         // תבנית, המסלול המנוקד, איסוף טרמים להדגשה).
@@ -19076,9 +19138,10 @@ impl SearchEngine {
             let mut alt_patterns = Vec::with_capacity(acronym_alts.len());
             clauses.push((Occur::Should, main_query));
             for (alt_query, alt_truncated, patterns) in acronym_alts {
+                let patterns_len = patterns.len();
                 clauses.push((Occur::Should, alt_query));
                 truncated |= alt_truncated;
-                alt_patterns.push(patterns);
+                alt_patterns.push((patterns, Proximity::adjacent(patterns_len)));
             }
             (
                 Box::new(BooleanQuery::new(clauses)) as Box<dyn Query>,
@@ -20595,7 +20658,7 @@ impl SearchEngine {
         voc: &SearchText,
         scope: &SearchScope,
         match_mode: &WordMatch,
-        acronym_alts: &[Vec<String>],
+        acronym_alts: &[HighlightAlternative],
     ) -> Result<HighlightPlan> {
         // בהתאמה חלקית אין דרישת סדר/מרחק — מסנן הביטוי של מסלול המרחק
         // היה מוחק הדגשות לגיטימיות של מילים בודדות או בסדר הפוך.
@@ -20610,7 +20673,7 @@ impl SearchEngine {
                 }
                 let field = self.search_text_field(voc)?;
                 let mut word_sets = self.phrase_per_word_terms(searcher, regex_terms, field)?;
-                for alt in acronym_alts {
+                for (alt, _) in acronym_alts {
                     word_sets.extend(self.phrase_per_word_terms(searcher, alt, field)?);
                 }
                 let query = self.terms_query_from_word_sets(&word_sets, field)?;
@@ -20628,7 +20691,7 @@ impl SearchEngine {
         regex_terms: &[String],
         proximity: &Proximity,
         voc: &SearchText,
-        acronym_alts: &[Vec<String>],
+        acronym_alts: &[HighlightAlternative],
     ) -> Result<HighlightPlan> {
         if regex_terms.len() < 2 && acronym_alts.is_empty() {
             return Ok(HighlightPlan::none());
@@ -20642,14 +20705,14 @@ impl SearchEngine {
         let per_word_terms = self.phrase_per_word_terms(searcher, regex_terms, field)?;
         let mut all_word_sets = per_word_terms.clone();
         let mut alternatives = Vec::with_capacity(acronym_alts.len());
-        for alt in acronym_alts {
+        for (alt, alt_proximity) in acronym_alts {
             let alt_terms = self.phrase_per_word_terms(searcher, alt, field)?;
             all_word_sets.extend(alt_terms.iter().cloned());
             alternatives.push(PhraseHighlight {
-                proximity: Proximity::adjacent(alt_terms.len()),
+                proximity: alt_proximity.clone(),
                 per_word_terms: alt_terms,
                 analyzer,
-                cross_line: !voc.any(),
+                cross_line: !voc.any() && !alt_proximity.is_any_order(),
                 alternatives: Vec::new(),
                 allow_term_fallback: true,
             });

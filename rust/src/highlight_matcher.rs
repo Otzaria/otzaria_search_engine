@@ -21,6 +21,9 @@ pub(crate) struct PreparedHighlightMatcher {
     boundary_eligible: Vec<bool>,
     pdf_word_slots: Vec<usize>,
     groups: Vec<Self>,
+    /// The groups are alternatives (a multi-word alternative's rewrites,
+    /// Otzaria/otzaria#6351): a phrase match needs any one of them, not all.
+    any_group: bool,
     cross_line: bool,
 }
 
@@ -114,6 +117,7 @@ impl PreparedHighlightMatcher {
             boundary_eligible,
             pdf_word_slots: (0..word_count).collect(),
             groups: Vec::new(),
+            any_group: false,
             cross_line: true,
         })
     }
@@ -130,7 +134,17 @@ impl PreparedHighlightMatcher {
                 .collect(),
             pdf_word_slots: Vec::new(),
             groups,
+            any_group: false,
             cross_line,
+        }
+    }
+
+    /// Like [`Self::from_groups`], but each group is an alternative phrase:
+    /// the matches of every group that matches are painted.
+    pub(crate) fn from_alternatives(groups: Vec<Self>) -> Self {
+        Self {
+            any_group: true,
+            ..Self::from_groups(groups, true)
         }
     }
 
@@ -221,7 +235,7 @@ impl PreparedHighlightMatcher {
         allowed: Option<&[std::ops::Range<usize>]>,
     ) -> Vec<Match> {
         if !self.groups.is_empty() {
-            return self.find_group_matches(data, require_boundaries, true, allowed);
+            return self.find_group_matches(data, require_boundaries, !self.any_group, allowed);
         }
         if self.words.is_empty() || data.is_empty() {
             return Vec::new();
@@ -326,8 +340,28 @@ impl PreparedHighlightMatcher {
         &self,
         data: &str,
         require_boundaries: &[bool],
-        min_words: impl FnOnce(usize) -> usize,
+        min_words: &dyn Fn(usize) -> usize,
     ) -> Vec<Match> {
+        // חלופות-ביטוי: לכל שכתוב מילים משלו, וצובעים כל קבוצה שנמצאה.
+        if self.any_group {
+            let mut offset = 0;
+            let mut ranges = Vec::new();
+            for group in &self.groups {
+                let end = offset + group.boundary_eligible.len();
+                let boundaries = require_boundaries.get(offset..end).unwrap_or(&[]);
+                ranges.extend(
+                    group
+                        .find_pdf_word_matches(data, boundaries, min_words)
+                        .into_iter()
+                        .map(|m| Range {
+                            start: m.start,
+                            end: m.end,
+                        }),
+                );
+                offset = end;
+            }
+            return Self::word_matches(ranges);
+        }
         let mut text = MappedText::default();
         let mut line_ends = Vec::new();
         let mut end = 0;

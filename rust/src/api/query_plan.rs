@@ -208,7 +208,7 @@ pub(super) struct AdvancedPlan {
     fingerprint: u128,
     pub(super) regex_terms: Vec<String>,
     pub(super) proximity: Proximity,
-    pub(super) acronym_alts: Vec<Vec<String>>,
+    pub(super) acronym_alts: Vec<HighlightAlternative>,
     /// Truncation of the positive and negative queries together.
     pub(super) truncated: bool,
 }
@@ -220,14 +220,19 @@ impl AdvancedPlan {
             v.capacity() * std::mem::size_of::<String>()
                 + v.iter().map(String::capacity).sum::<usize>()
         };
+        let proximity = |p: &Proximity| match p {
+            Proximity::Ordered(gaps) => gaps.capacity() * std::mem::size_of::<u32>(),
+            Proximity::AnyOrder { .. } => 0,
+        };
         std::mem::size_of::<Self>()
             + strings(&self.regex_terms)
-            + match &self.proximity {
-                Proximity::Ordered(gaps) => gaps.capacity() * std::mem::size_of::<u32>(),
-                Proximity::AnyOrder { .. } => 0,
-            }
-            + self.acronym_alts.capacity() * std::mem::size_of::<Vec<String>>()
-            + self.acronym_alts.iter().map(strings).sum::<usize>()
+            + proximity(&self.proximity)
+            + self.acronym_alts.capacity() * std::mem::size_of::<HighlightAlternative>()
+            + self
+                .acronym_alts
+                .iter()
+                .map(|(patterns, p)| strings(patterns) + proximity(p))
+                .sum::<usize>()
     }
 
     pub(super) fn query(&self) -> Box<dyn Query> {
