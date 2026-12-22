@@ -17354,3 +17354,575 @@ fn crop_uses_source_extent_when_position_order_differs_from_offsets() {
     assert_eq!(shifted, ranges);
     assert!(crop_around_first_occurrence(text, &ranges, 2, 16).is_none());
 }
+
+// ── Locating a category in the ranking (issue #7625) ─────────────────────
+
+fn locate(
+    engine: &SearchEngine,
+    query: &str,
+    target: &str,
+    order: ResultsOrder,
+    grouping: Option<ResultGrouping>,
+) -> Option<u32> {
+    engine
+        .locate_facet_exact(
+            query.to_string(),
+            vec![],
+            vec![target.to_string()],
+            order,
+            false,
+            false,
+            grouping,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+}
+
+fn full_page(
+    engine: &SearchEngine,
+    query: &str,
+    order: ResultsOrder,
+    grouping: Option<ResultGrouping>,
+) -> SearchPageResult {
+    engine
+        .search_and_count_exact(
+            query.to_string(),
+            vec![],
+            1000,
+            0,
+            order,
+            false,
+            false,
+            grouping,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+}
+
+fn copy_order(order: &ResultsOrder) -> ResultsOrder {
+    match order {
+        ResultsOrder::Catalogue => ResultsOrder::Catalogue,
+        ResultsOrder::Generation => ResultsOrder::Generation,
+        ResultsOrder::Relevance => ResultsOrder::Relevance,
+    }
+}
+
+/// הסקירה ב-#7915: 13 ספרים ב-13 קטגוריות עם שורה זהה — כרטיס אחד, 10
+/// חברות מוחזרות, ושתי קטגוריות שהאפליקציה לא יכלה לאתר.
+#[test]
+fn locate_finds_categories_merged_beyond_the_sibling_cap() {
+    let (mut engine, _dir) = make_engine();
+    let line = "אמר רבי עקיבא כל ישראל יש להם חלק לעולם הבא";
+    for book in 0..13u64 {
+        add_with_facets(
+            &mut engine,
+            ((book + 1) << 32) + 1,
+            line,
+            &format!("/root/c{book}"),
+            &format!("book:{book}"),
+            &[],
+        );
+    }
+    engine.commit().unwrap();
+
+    let page = full_page(
+        &engine,
+        "עקיבא",
+        ResultsOrder::Catalogue,
+        Some(ResultGrouping::IdenticalText),
+    );
+    assert_eq!(page.results.len(), 1);
+    let card = &page.results[0];
+    assert_eq!(card.merged_count, 13);
+    assert_eq!(card.merged.len(), MERGED_SIBLINGS_CAP);
+    let listed: HashSet<&str> = std::iter::once(card.file_path.as_str())
+        .chain(card.merged.iter().map(|s| s.file_path.as_str()))
+        .collect();
+    let unlisted: Vec<u64> = (0..13)
+        .filter(|b| !listed.contains(format!("book:{b}").as_str()))
+        .collect();
+    assert_eq!(unlisted.len(), 2, "the card omits two books");
+
+    for book in 0..13u64 {
+        for order in [
+            ResultsOrder::Catalogue,
+            ResultsOrder::Generation,
+            ResultsOrder::Relevance,
+        ] {
+            assert_eq!(
+                locate(
+                    &engine,
+                    "עקיבא",
+                    &format!("/root/c{book}"),
+                    order,
+                    Some(ResultGrouping::IdenticalText),
+                ),
+                Some(0),
+                "category c{book}"
+            );
+        }
+    }
+    assert_eq!(
+        locate(
+            &engine,
+            "עקיבא",
+            "/root/none",
+            ResultsOrder::Catalogue,
+            Some(ResultGrouping::IdenticalText),
+        ),
+        None
+    );
+}
+
+/// ספרים בקטגוריות, שורות שונות וחלקן זהות, וסדרי קטלוג/דורות הפוכים לסדר
+/// ההוספה — הדירוג שהמיקום צריך להתאים לו.
+const RANKING_BOOKS: [(u64, &str); 6] = [
+    (1, "/root/a"),
+    (2, "/root/b/x"),
+    (3, "/root/a"),
+    (4, "/root/c"),
+    (5, "/root/b/y"),
+    (6, "/root/c"),
+];
+
+fn ranking_fixture() -> (SearchEngine, TempDir) {
+    let (mut engine, dir) = make_engine();
+    // העמוד והאיתור צריכים לקרוא את אותה תמונת אינדקס.
+    disable_auto_merge(&mut engine);
+    let shared = "אמר רבי עקיבא כל ישראל יש להם חלק לעולם הבא";
+    // ספר → קטגוריה; שורות שונות, חלקן זהות בין ספרים, ספירות שונות לציון.
+    let books = RANKING_BOOKS;
+    let mut line = 0u64;
+    for (book, topic) in books {
+        for n in 0..(book % 3 + 1) {
+            line += 1;
+            let text = if n == 0 && book % 2 == 0 {
+                shared.to_string()
+            } else {
+                format!(
+                    "עקיבא {} עקיבא בשורה {line} של ספר {book}",
+                    "ודרש ".repeat(n as usize)
+                )
+            };
+            add_with_facets(
+                &mut engine,
+                (book << 32) + line,
+                &text,
+                topic,
+                &format!("book:{book}"),
+                &[],
+            );
+        }
+    }
+    engine.commit().unwrap();
+    // סדר קטלוג ודורות הפוכים זה לזה ולסדר ההוספה.
+    engine
+        .set_book_order(
+            books
+                .iter()
+                .map(|(book, _)| BookOrderEntry {
+                    file_path: format!("book:{book}"),
+                    catalogue_order: (7 - *book) as u32,
+                    generation_order: (*book % 4) as u32,
+                })
+                .collect(),
+        )
+        .unwrap();
+    (engine, dir)
+}
+
+/// המיקום שווה למיקום שהעמודים עצמם מחזירים — בכל סדר, שטוח ומקובץ.
+#[test]
+fn locate_matches_the_paged_ranking() {
+    let (engine, _dir) = ranking_fixture();
+    let books = RANKING_BOOKS;
+    let category_of = |file_path: &str| -> &str {
+        let book: u64 = file_path.trim_start_matches("book:").parse().unwrap();
+        books.iter().find(|(b, _)| *b == book).unwrap().1
+    };
+    let inside = |file_path: &str, target: &str| {
+        let category = category_of(file_path);
+        category == target || category.starts_with(&format!("{target}/"))
+    };
+
+    for order in [
+        ResultsOrder::Catalogue,
+        ResultsOrder::Generation,
+        ResultsOrder::Relevance,
+    ] {
+        for grouping in [
+            None,
+            Some(ResultGrouping::IdenticalText),
+            Some(ResultGrouping::SameSection),
+        ] {
+            let page = full_page(&engine, "עקיבא", copy_order(&order), grouping);
+            for target in ["/root/a", "/root/b", "/root/b/y", "/root/c", "/root/d"] {
+                let expected = page
+                    .results
+                    .iter()
+                    .position(|r| {
+                        inside(&r.file_path, target)
+                            || r.merged.iter().any(|s| inside(&s.file_path, target))
+                    })
+                    .map(|i| i as u32);
+                assert_eq!(
+                    locate(&engine, "עקיבא", target, copy_order(&order), grouping),
+                    expected,
+                    "{target} order={:?} grouped={}",
+                    match order {
+                        ResultsOrder::Catalogue => "catalogue",
+                        ResultsOrder::Generation => "generation",
+                        ResultsOrder::Relevance => "relevance",
+                    },
+                    grouping.is_some()
+                );
+            }
+        }
+    }
+}
+
+fn ranking_inside(file_path: &str, target: &str) -> bool {
+    let book: u64 = file_path.trim_start_matches("book:").parse().unwrap();
+    let category = RANKING_BOOKS.iter().find(|(b, _)| *b == book).unwrap().1;
+    category == target || category.starts_with(&format!("{target}/"))
+}
+
+fn expected_position(results: &[SearchResult], target: &str) -> Option<u32> {
+    results
+        .iter()
+        .position(|r| {
+            ranking_inside(&r.file_path, target)
+                || r.merged
+                    .iter()
+                    .any(|s| ranking_inside(&s.file_path, target))
+        })
+        .map(|i| i as u32)
+}
+
+const RANKING_TARGETS: [&str; 5] = ["/root/a", "/root/b", "/root/b/y", "/root/c", "/root/d"];
+const RANKING_GROUPINGS: [Option<ResultGrouping>; 3] = [
+    None,
+    Some(ResultGrouping::IdenticalText),
+    Some(ResultGrouping::SameSection),
+];
+const RANKING_ORDERS: [ResultsOrder; 3] = [
+    ResultsOrder::Catalogue,
+    ResultsOrder::Generation,
+    ResultsOrder::Relevance,
+];
+
+/// כמה סגמנטים, מסמכים מחוקים וספרים עם אותו מקום בסדר הדורות: המיקום עדיין
+/// שווה למיקום בעמודים (האיתור בסדר לפי ספר סופר את מה שלפני היעד בלי לדרג).
+#[test]
+fn locate_matches_the_paged_ranking_across_segments_and_deletes() {
+    let (mut engine, _dir) = make_engine();
+    // בלי מיזוג ברקע: מיזוג שמנקה את המחוקים משנה את תמונת האינדקס בין העמוד
+    // לאיתור (סדר הסגמנטים ונתוני BM25), והבדיקה משווה שתי תמונות שונות.
+    disable_auto_merge(&mut engine);
+    let shared = "אמר רבי עקיבא כל ישראל יש להם חלק לעולם הבא";
+    for (book, topic) in RANKING_BOOKS {
+        for n in 1..=3u64 {
+            let text = if n == 2 {
+                shared.to_string()
+            } else {
+                format!("עקיבא בשורה {n} של ספר {book}")
+            };
+            add_with_facets(
+                &mut engine,
+                (book << 32) + n,
+                &text,
+                topic,
+                &format!("book:{book}"),
+                &[],
+            );
+        }
+        engine.commit().unwrap();
+    }
+    // השורה הראשונה של כל ספר, וכל ספר 1 (ספר 3 נשאר ב-/root/a).
+    for (book, _) in RANKING_BOOKS {
+        engine.delete_document_by_id((book << 32) + 1).unwrap();
+    }
+    engine.delete_documents_by_file_path("book:1").unwrap();
+    engine.commit().unwrap();
+    engine
+        .set_book_order(
+            RANKING_BOOKS
+                .iter()
+                .map(|(book, _)| BookOrderEntry {
+                    file_path: format!("book:{book}"),
+                    catalogue_order: (7 - *book) as u32,
+                    generation_order: (*book % 2) as u32,
+                })
+                .collect(),
+        )
+        .unwrap();
+    assert!(engine.index_reader.searcher().segment_readers().len() > 1);
+
+    for order in RANKING_ORDERS {
+        for grouping in RANKING_GROUPINGS {
+            let page = full_page(&engine, "עקיבא", copy_order(&order), grouping);
+            assert!(page.results.iter().all(|r| r.file_path != "book:1"));
+            for target in RANKING_TARGETS {
+                assert_eq!(
+                    locate(&engine, "עקיבא", target, copy_order(&order), grouping),
+                    expected_position(&page.results, target),
+                    "{target} grouped={}",
+                    grouping.is_some()
+                );
+            }
+        }
+    }
+}
+
+/// המקורב והמתקדם: המיקום שווה למיקום בעמודים של אותו סוג חיפוש.
+#[test]
+fn locate_fuzzy_and_advanced_match_their_paged_ranking() {
+    let (engine, _dir) = ranking_fixture();
+    for order in RANKING_ORDERS {
+        for grouping in RANKING_GROUPINGS {
+            let fuzzy = engine
+                .search_fuzzy(
+                    "עקיבה".into(),
+                    vec![],
+                    1000,
+                    0,
+                    1,
+                    order,
+                    false,
+                    false,
+                    grouping,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert!(!fuzzy.is_empty());
+            let advanced = engine
+                .search_advanced(
+                    "עקיבא".into(),
+                    String::new(),
+                    vec![],
+                    1000,
+                    0,
+                    0,
+                    0,
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::new(),
+                    order,
+                    false,
+                    false,
+                    SearchScope::WordDistance,
+                    SearchScope::WordDistance,
+                    grouping,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert!(!advanced.is_empty());
+            for target in RANKING_TARGETS {
+                let label = format!("{target} {order:?} grouped={}", grouping.is_some());
+                assert_eq!(
+                    engine
+                        .locate_facet_fuzzy(
+                            "עקיבה".into(),
+                            vec![],
+                            vec![target.into()],
+                            1,
+                            order,
+                            false,
+                            false,
+                            grouping,
+                            None,
+                            None,
+                            None,
+                        )
+                        .unwrap(),
+                    expected_position(&fuzzy, target),
+                    "fuzzy {label}"
+                );
+                assert_eq!(
+                    engine
+                        .locate_facet_advanced(
+                            "עקיבא".into(),
+                            String::new(),
+                            vec![],
+                            vec![target.into()],
+                            0,
+                            0,
+                            HashMap::new(),
+                            HashMap::new(),
+                            HashMap::new(),
+                            HashMap::new(),
+                            HashMap::new(),
+                            HashMap::new(),
+                            order,
+                            false,
+                            false,
+                            SearchScope::WordDistance,
+                            SearchScope::WordDistance,
+                            grouping,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                        .unwrap(),
+                    expected_position(&advanced, target),
+                    "advanced {label}"
+                );
+            }
+        }
+    }
+}
+
+/// ביטוי רגולרי (`/…/`, שאילתת מונחים): המיקום שווה למיקום בזרם התוצאות;
+/// ביטוי שורה מחזיר None; ביטול הוא שגיאה.
+#[test]
+fn locate_user_regex_matches_its_stream_and_honours_cancel() {
+    let (engine, _dir) = ranking_fixture();
+    for order in RANKING_ORDERS {
+        let mut results = Vec::new();
+        engine
+            .user_regex_stream_into(
+                "/עקיב./",
+                &[],
+                1000,
+                0,
+                &order,
+                100,
+                &Arc::default(),
+                &mut |update| {
+                    results.extend(update.results);
+                    true
+                },
+                false,
+                &Arc::default(),
+            )
+            .unwrap();
+        assert!(!results.is_empty());
+        for target in RANKING_TARGETS {
+            assert_eq!(
+                engine
+                    .locate_facet_user_regex(
+                        "/עקיב./".into(),
+                        vec![],
+                        vec![target.into()],
+                        order,
+                        &UserRegexCancellationToken::new(),
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+                expected_position(&results, target),
+                "{target} {order:?}"
+            );
+        }
+    }
+    let cancelled = UserRegexCancellationToken::new();
+    cancelled.cancel();
+    assert!(engine
+        .locate_facet_user_regex(
+            "/עקיב./".into(),
+            vec![],
+            vec!["/root/a".into()],
+            ResultsOrder::Catalogue,
+            &cancelled,
+            None,
+            None,
+        )
+        .is_err());
+}
+
+/// מעל תקרת הקבוצות: קבוצה בין הטובות ביותר מקבלת מיקום מדויק (כמו בעמודים),
+/// וקבוצה שנקצצה מחוץ לתקרה — None.
+#[test]
+fn locate_grouped_above_the_group_cap() {
+    let (mut engine, _dir) = make_engine();
+    add_with_facets(
+        &mut engine,
+        (3 << 32) + 1,
+        "עקיבא בראש",
+        "/root/c",
+        "book:3",
+        &[],
+    );
+    for line in 0..=(GROUP_COLLECTOR_MAX_GROUPS as u64) {
+        add_with_facets(
+            &mut engine,
+            (1 << 32) + line,
+            &format!("עקיבא שורה מספר {line} {}", line * 7919),
+            "/root/a",
+            "book:1",
+            &[],
+        );
+    }
+    add_with_facets(
+        &mut engine,
+        (2 << 32) + 1,
+        "עקיבא בסוף",
+        "/root/b",
+        "book:2",
+        &[],
+    );
+    engine.commit().unwrap();
+    engine
+        .set_book_order(
+            [(3u64, 0u32), (1, 1), (2, 2)]
+                .iter()
+                .map(|(book, order)| BookOrderEntry {
+                    file_path: format!("book:{book}"),
+                    catalogue_order: *order,
+                    generation_order: *order,
+                })
+                .collect(),
+        )
+        .unwrap();
+    for order in [ResultsOrder::Catalogue, ResultsOrder::Generation] {
+        let grouping = Some(ResultGrouping::IdenticalText);
+        let page = engine
+            .search_and_count_exact(
+                "עקיבא".into(),
+                vec![],
+                3,
+                0,
+                order,
+                false,
+                false,
+                grouping,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(page.truncated, "{order:?}");
+        assert_eq!(page.results[0].file_path, "book:3");
+        assert_eq!(page.results[1].file_path, "book:1");
+        assert_eq!(
+            locate(&engine, "עקיבא", "/root/c", order, grouping),
+            Some(0)
+        );
+        assert_eq!(
+            locate(&engine, "עקיבא", "/root/a", order, grouping),
+            Some(1)
+        );
+        assert_eq!(locate(&engine, "עקיבא", "/root/b", order, grouping), None);
+        assert_eq!(
+            locate(&engine, "עקיבא", "/root/b", order, None),
+            Some(GROUP_COLLECTOR_MAX_GROUPS as u32 + 2)
+        );
+    }
+}

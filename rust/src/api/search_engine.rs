@@ -14371,6 +14371,230 @@ impl SearchEngine {
         })
     }
 
+    /// מיקום התוצאה (או הקבוצה) הראשונה מתוך [target_facets] בדירוג של
+    /// חיפוש מדויק על [facets] — בלי לטעון את העמודים שלפניה. אותם פרמטרים
+    /// כמו [`Self::search_exact`], בלי limit/offset. ראו [`Self::locate_in`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn locate_facet_exact(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        target_facets: Vec<String>,
+        order: ResultsOrder,
+        match_nikud: bool,
+        match_taamim: bool,
+        grouping: Option<ResultGrouping>,
+        cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<Option<u32>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        self.locate_with(
+            cancel_request_id,
+            &facets,
+            &target_facets,
+            &order,
+            grouping.as_ref(),
+            |facets| Ok(self.build_exact_query(&query, facets, &voc, &ranges)?.0),
+        )
+    }
+
+    /// כמו [`Self::locate_facet_exact`], לחיפוש המתקדם: אותם פרמטרים כמו
+    /// [`Self::search_advanced`], בלי limit/offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn locate_facet_advanced(
+        &self,
+        query: String,
+        negative_query: String,
+        facets: Vec<String>,
+        target_facets: Vec<String>,
+        distance: u32,
+        negative_distance: u32,
+        custom_spacing: HashMap<String, String>,
+        negative_custom_spacing: HashMap<String, String>,
+        alternative_words: HashMap<u32, Vec<String>>,
+        negative_alternative_words: HashMap<u32, Vec<String>>,
+        search_options: HashMap<String, HashMap<String, bool>>,
+        negative_search_options: HashMap<String, HashMap<String, bool>>,
+        order: ResultsOrder,
+        match_nikud: bool,
+        match_taamim: bool,
+        scope: SearchScope,
+        negative_scope: SearchScope,
+        grouping: Option<ResultGrouping>,
+        word_match_mode: Option<WordMatchMode>,
+        word_match_count: Option<u32>,
+        any_order: Option<bool>,
+        cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<Option<u32>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
+        self.locate_with(
+            cancel_request_id,
+            &facets,
+            &target_facets,
+            &order,
+            grouping.as_ref(),
+            |facets| {
+                let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                    query: &query,
+                    negative_query: &negative_query,
+                    facets,
+                    distance,
+                    negative_distance,
+                    custom_spacing: &custom_spacing,
+                    negative_custom_spacing: &negative_custom_spacing,
+                    alternative_words: &alternative_words,
+                    negative_alternative_words: &negative_alternative_words,
+                    search_options: &search_options,
+                    negative_search_options: &negative_search_options,
+                    voc,
+                    scope: &scope,
+                    negative_scope: &negative_scope,
+                    match_mode: &match_mode,
+                    any_order: any_order.unwrap_or(false),
+                    rank: matches!(order, ResultsOrder::Relevance),
+                    ranges: &ranges,
+                })?;
+                Ok(plan.query())
+            },
+        )
+    }
+
+    /// כמו [`Self::locate_facet_exact`], לחיפוש המקורב: אותם פרמטרים כמו
+    /// [`Self::search_fuzzy`], בלי limit/offset.
+    #[allow(clippy::too_many_arguments)]
+    pub fn locate_facet_fuzzy(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        target_facets: Vec<String>,
+        max_distance: u8,
+        order: ResultsOrder,
+        match_nikud: bool,
+        match_taamim: bool,
+        grouping: Option<ResultGrouping>,
+        cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<Option<u32>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        let field = self.search_text_field(&voc)?;
+        if voc.any() {
+            return self.locate_with(
+                cancel_request_id,
+                &facets,
+                &target_facets,
+                &order,
+                grouping.as_ref(),
+                |facets| {
+                    Ok(self
+                        .build_fuzzy_query_vocalized(&query, facets, max_distance, &voc, &ranges)?
+                        .0)
+                },
+            );
+        }
+        let token_texts = self.index_token_texts(&query)?;
+        let phrases = self.quoted_phrase_token_groups(&query)?;
+        let rank = matches!(order, ResultsOrder::Relevance);
+        self.locate_with(
+            cancel_request_id,
+            &facets,
+            &target_facets,
+            &order,
+            grouping.as_ref(),
+            |facets| {
+                self.build_fuzzy_search_query(
+                    &token_texts,
+                    &phrases,
+                    facets,
+                    max_distance,
+                    rank,
+                    field,
+                    &ranges,
+                )
+            },
+        )
+    }
+
+    /// כמו [`Self::locate_facet_exact`], לביטוי רגולרי (`/…/`): אותם פרמטרים
+    /// כמו [`Self::search_user_regex_stream`], בלי limit/offset. ביטוי שנבדק
+    /// שורה-שורה (`RegexKind::Line`) אינו שאילתת אינדקס, ומחזיר `None`.
+    pub fn locate_facet_user_regex(
+        &self,
+        raw: String,
+        facets: Vec<String>,
+        target_facets: Vec<String>,
+        order: ResultsOrder,
+        cancellation: &UserRegexCancellationToken,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<Option<u32>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let regex = Self::user_regex(&raw)?;
+        if regex.kind == crate::user_regex::RegexKind::Line {
+            return Ok(None);
+        }
+        let searcher = self.index_reader.searcher();
+        let build = |facets: &[String]| -> Result<Box<dyn Query>> {
+            Ok(self
+                .user_regex_term_query(
+                    &searcher,
+                    &regex,
+                    facets,
+                    &cancellation.flag,
+                    bold_only.unwrap_or(false),
+                    &ranges,
+                )?
+                .0)
+        };
+        let all: Box<dyn Query> = build(&facets)?;
+        let target: Box<dyn Query> = build(&target_facets)?;
+        let located = self.locate_in(&searcher, &*all, &*target, &order, None);
+        anyhow::ensure!(
+            !cancellation.flag.load(Ordering::Relaxed),
+            crate::user_regex::CANCELLED
+        );
+        located
+    }
+
+    /// [`Self::locate_in`] על שאילתה ש-[build] בונה פעם על [facets] (הדירוג)
+    /// ופעם על [target_facets] (הקטגוריה המבוקשת), עם ביטול כמו בחיפוש.
+    fn locate_with(
+        &self,
+        cancel_request_id: Option<u32>,
+        facets: &[String],
+        target_facets: &[String],
+        order: &ResultsOrder,
+        grouping: Option<&ResultGrouping>,
+        build: impl Fn(&[String]) -> Result<Box<dyn Query>>,
+    ) -> Result<Option<u32>> {
+        let request = self.lexical_cancellations.begin(cancel_request_id);
+        request.scope(|| {
+            let all = build(facets)?;
+            let target = build(target_facets)?;
+            let searcher = self.index_reader.searcher();
+            self.locate_in(
+                &searcher,
+                &*request.wrap(all),
+                &*request.wrap(target),
+                order,
+                grouping,
+            )
+        })
+    }
+
     fn search_and_count_smart_exact(
         &self,
         query: &str,
@@ -20062,6 +20286,99 @@ impl SearchEngine {
         Ok(page.slice(limit, offset))
     }
 
+    /// מיקום התוצאה הראשונה של [target] בדירוג של [query], כפי שהעמודים
+    /// (limit/offset) מחזירים אותו: אינדקס התוצאה בחיפוש שטוח, ואינדקס
+    /// הקבוצה בחיפוש מקובץ — גם כשהמופע של [target] הוא חבר מאוחד שמעבר
+    /// ל-[`MERGED_SIBLINGS_CAP`] (issue #7625). `None` כשאין ל-[target]
+    /// תוצאות, או כשהקבוצה הראשונה שלו מחוץ ל-[`GROUP_COLLECTOR_MAX_GROUPS`]
+    /// הקבוצות הטובות (שם גם העמודים נקצצים).
+    ///
+    /// אותם אוספים כמו בדפדוף, ולכן הסדר (כולל שוויונות) זהה בהגדרה.
+    fn locate_in(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        target: &dyn Query,
+        order: &ResultsOrder,
+        grouping: Option<&ResultGrouping>,
+    ) -> Result<Option<u32>> {
+        let _collect = crate::request_trace::stage(crate::request_trace::Stage::Collect);
+        if let Some(grouping) = grouping {
+            let keys = searcher.search(target, &GroupKeyCollector { mode: *grouping })?;
+            crate::lexical_cancellation::check_current()?;
+            if keys.is_empty() {
+                return Ok(None);
+            }
+            let collector = GroupCollector::new(grouping, self.group_sort(order)?);
+            searcher.search(query, &collector)?;
+            crate::lexical_cancellation::check_current()?;
+            let hits = collector.take_hits();
+            let best = |acc: &GroupAcc| (acc.best.0, acc.best.1, acc.best.2);
+            let Some(first) = keys
+                .iter()
+                .filter_map(|key| hits.groups.get(key))
+                .map(best)
+                .min()
+            else {
+                // מעל התקרה: הקבוצה מחוץ ל-GROUP_COLLECTOR_MAX_GROUPS הטובות,
+                // וגם העמודים לא מגיעים אליה.
+                return Ok(None);
+            };
+            // גם כשהתקרה נחצתה: BoundedGroups שומרת בדיוק את הקבוצות הטובות
+            // ביותר, עם הנציג הטוב האמיתי, וכל קבוצה שלפני היעד ביניהן.
+            let before = hits.groups.values().filter(|acc| best(acc) < first).count();
+            return Ok(Some(before as u32));
+        }
+        if let Some(sort) = self.order_sort(order)?.1 {
+            // מיון לפי ספר: שני מעברים בזיכרון קבוע, במקום דירוג כל התוצאות
+            // (TopDocs מקצה 2×limit לכל סגמנט). התוצאה הראשונה של [target]
+            // בתוך [query] בסדר העמודים, ואז ספירת התוצאות שלפניה: מפתח קטן
+            // יותר, ובשוויון DocAddress קטן יותר, כמו שבירת השוויון של TopDocs.
+            let kind = sort.kind;
+            let tables = Arc::clone(&sort.tables);
+            let both = BooleanQuery::intersection(vec![query.box_clone(), target.box_clone()]);
+            let first =
+                searcher.search(&both, &TopDocs::with_limit(1).order_by((sort, Order::Asc)))?;
+            crate::lexical_cancellation::check_current()?;
+            let Some(&(key, address)) = first.first() else {
+                return Ok(None);
+            };
+            let before = searcher.search(
+                query,
+                &RankedBeforeCollector {
+                    tables,
+                    kind,
+                    key,
+                    address,
+                },
+            )?;
+            crate::lexical_cancellation::check_current()?;
+            return Ok(Some(before as u32));
+        }
+        let wanted = searcher.search(target, &tantivy::collector::DocSetCollector)?;
+        crate::lexical_cancellation::check_current()?;
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let total = searcher.search(query, &Count)?;
+        crate::lexical_cancellation::check_current()?;
+        if total == 0 {
+            return Ok(None);
+        }
+        let top = TopDocs::with_limit(total);
+        // לפי רלוונטיות: דירוג מלא לפי ציון, כמו העמודים.
+        let ranked: Vec<DocAddress> = searcher
+            .search(query, &top.order_by_score())?
+            .into_iter()
+            .map(|(_, address)| address)
+            .collect();
+        crate::lexical_cancellation::check_current()?;
+        Ok(ranked
+            .iter()
+            .position(|address| wanted.contains(address))
+            .map(|index| index as u32))
+    }
+
     fn group_cache_key(
         &self,
         searcher: &Searcher,
@@ -24230,17 +24547,7 @@ impl SegmentCollector for GroupSegmentCollector {
                 tables.key(OrderKind::Catalogue, id),
             ),
         };
-        let key = match self.mode {
-            ResultGrouping::SameSection => (0u8, self.key_col.first(doc_id).unwrap_or(id)),
-            ResultGrouping::IdenticalText => {
-                let hash = self.key_col.first(doc_id).unwrap_or(0);
-                if hash == 0 {
-                    (2u8, id)
-                } else {
-                    (1u8, hash)
-                }
-            }
-        };
+        let key = group_key(self.mode, &self.key_col, doc_id, id);
         let entry: GroupEntry = (sort_val, tie, DocAddress::new(self.seg_ord, doc_id), id);
         self.buffer.push((key, entry));
         if self.buffer.len() >= GROUP_FLUSH_BUFFER {
@@ -24250,6 +24557,144 @@ impl SegmentCollector for GroupSegmentCollector {
 
     fn harvest(mut self) {
         self.flush();
+    }
+}
+
+/// מפתחות הקבוצות (כמו ב-[`GroupCollector`]) של כל מסמך תואם — לאיתור
+/// הקבוצה שמכילה מופע, גם כשהוא חבר שמעבר לתקרת החברות המוחזרות.
+struct GroupKeyCollector {
+    mode: ResultGrouping,
+}
+
+struct GroupKeySegmentCollector {
+    mode: ResultGrouping,
+    id_col: tantivy::columnar::Column<u64>,
+    key_col: GroupKeyColumn,
+    keys: HashSet<(u8, u64)>,
+}
+
+impl Collector for GroupKeyCollector {
+    type Fruit = HashSet<(u8, u64)>;
+    type Child = GroupKeySegmentCollector;
+
+    fn for_segment(
+        &self,
+        _seg_ord: SegmentOrdinal,
+        reader: &SegmentReader,
+    ) -> tantivy::Result<GroupKeySegmentCollector> {
+        let fast = reader.fast_fields();
+        let key_col = match self.mode {
+            ResultGrouping::SameSection => GroupKeyColumn::Section(SectionIdColumn::open(reader)?),
+            ResultGrouping::IdenticalText => GroupKeyColumn::LineHash(fast.u64("lineHash")?),
+        };
+        Ok(GroupKeySegmentCollector {
+            mode: self.mode,
+            id_col: fast.u64("id")?,
+            key_col,
+            keys: HashSet::new(),
+        })
+    }
+
+    fn requires_scoring(&self) -> bool {
+        false
+    }
+
+    fn merge_fruits(&self, per_segment: Vec<HashSet<(u8, u64)>>) -> tantivy::Result<Self::Fruit> {
+        Ok(per_segment.into_iter().flatten().collect())
+    }
+}
+
+impl SegmentCollector for GroupKeySegmentCollector {
+    type Fruit = HashSet<(u8, u64)>;
+
+    fn collect(&mut self, doc_id: DocId, _score: Score) {
+        let id = self.id_col.first(doc_id).unwrap_or_default();
+        self.keys
+            .insert(group_key(self.mode, &self.key_col, doc_id, id));
+    }
+
+    fn harvest(self) -> Self::Fruit {
+        self.keys
+    }
+}
+
+/// כמה מסמכים מדורגים לפני `(key, address)` במיון לפי ספר (סדר עולה של
+/// [`BookOrderSort`], מסמך בלי מפתח אחרון, ובשוויון DocAddress עולה — כמו
+/// TopDocs). לאיתור בחיפוש שטוח בלי לדרג את כל התוצאות.
+struct RankedBeforeCollector {
+    tables: Arc<OrderTables>,
+    kind: OrderKind,
+    key: Option<u64>,
+    address: DocAddress,
+}
+
+struct RankedBeforeSegmentCollector {
+    column: BookOrderColumn,
+    seg_ord: SegmentOrdinal,
+    key: Option<u64>,
+    address: DocAddress,
+    count: usize,
+}
+
+impl Collector for RankedBeforeCollector {
+    type Fruit = usize;
+    type Child = RankedBeforeSegmentCollector;
+
+    fn for_segment(
+        &self,
+        seg_ord: SegmentOrdinal,
+        reader: &SegmentReader,
+    ) -> tantivy::Result<RankedBeforeSegmentCollector> {
+        Ok(RankedBeforeSegmentCollector {
+            column: BookOrderColumn::open(reader, Arc::clone(&self.tables), self.kind)?,
+            seg_ord,
+            key: self.key,
+            address: self.address,
+            count: 0,
+        })
+    }
+
+    fn requires_scoring(&self) -> bool {
+        false
+    }
+
+    fn merge_fruits(&self, per_segment: Vec<usize>) -> tantivy::Result<usize> {
+        Ok(per_segment.into_iter().sum())
+    }
+}
+
+impl SegmentCollector for RankedBeforeSegmentCollector {
+    type Fruit = usize;
+
+    fn collect(&mut self, doc_id: DocId, _score: Score) {
+        let key = self.column.first(doc_id);
+        // None (מסמך בלי מפתח) אחרון בסדר העולה.
+        let rank = |key: Option<u64>| (key.is_none(), key.unwrap_or(0));
+        let before = match rank(key).cmp(&rank(self.key)) {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Equal => DocAddress::new(self.seg_ord, doc_id) < self.address,
+            std::cmp::Ordering::Greater => false,
+        };
+        self.count += before as usize;
+    }
+
+    fn harvest(self) -> usize {
+        self.count
+    }
+}
+
+/// מפתח הקבוצה של מסמך — משותף ל-[`GroupCollector`] ול-[`GroupKeyCollector`].
+fn group_key(mode: ResultGrouping, key_col: &GroupKeyColumn, doc_id: DocId, id: u64) -> (u8, u64) {
+    match mode {
+        ResultGrouping::SameSection => (0u8, key_col.first(doc_id).unwrap_or(id)),
+        ResultGrouping::IdenticalText => {
+            let hash = key_col.first(doc_id).unwrap_or(0);
+            if hash == 0 {
+                (2u8, id)
+            } else {
+                (1u8, hash)
+            }
+        }
     }
 }
 
