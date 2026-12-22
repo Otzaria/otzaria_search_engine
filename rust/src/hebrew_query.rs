@@ -3174,6 +3174,143 @@ pub(crate) fn resolve_proximity(
     }
 }
 
+// ── Multi-word alternatives (Otzaria/otzaria#6351) ────────────────────────
+
+/// Upper bound on the query variants a multi-word alternative produces
+/// (every combination of the positions' phrase alternatives).
+const MAX_PHRASE_ALTERNATIVE_VARIANTS: usize = 16;
+
+/// One rewrite of an advanced query in which some words were replaced by a
+/// multi-word alternative: the alternative's words stand adjacent and in
+/// order, and every per-position input (spacing, single-word alternatives,
+/// word options) moved with the words after it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PhraseVariant {
+    pub query: String,
+    pub custom_spacing: HashMap<String, String>,
+    pub alternative_words: HashMap<u32, Vec<String>>,
+    pub search_options: HashMap<String, HashMap<String, bool>>,
+}
+
+/// The single-word alternatives map and the query rewrites of
+/// [`phrase_alternative_variants`].
+pub(crate) type PhraseAlternatives = (HashMap<u32, Vec<String>>, Vec<PhraseVariant>);
+
+/// An alternative that tokenizes to several index words ("אחד עשר" for
+/// `י"א`) can never match as one term — the index holds separate words. It
+/// is an adjacent, ordered phrase in place of its word, so it is executed as
+/// a rewritten query OR-ed with the main one. Returns `None` when no
+/// alternative has more than one word (the query runs unchanged); otherwise
+/// the alternatives map without the multi-word entries, for the main query,
+/// and the rewrites (at most [`MAX_PHRASE_ALTERNATIVE_VARIANTS`]).
+pub(crate) fn phrase_alternative_variants(
+    query: &str,
+    custom_spacing: &HashMap<String, String>,
+    alternative_words: &HashMap<u32, Vec<String>>,
+    search_options: &HashMap<String, HashMap<String, bool>>,
+    vocalized: bool,
+) -> Option<PhraseAlternatives> {
+    let normalize = |text: &str| {
+        if vocalized {
+            normalize_for_index_vocalized(text)
+        } else {
+            normalize_for_index(text)
+        }
+    };
+    let mut singles: HashMap<u32, Vec<String>> = HashMap::new();
+    let mut phrases: HashMap<u32, Vec<Vec<String>>> = HashMap::new();
+    for (&pos, alts) in alternative_words {
+        for alt in alts {
+            let words = split_query_words(&normalize(alt));
+            if words.len() > 1 {
+                let entry = phrases.entry(pos).or_default();
+                if !entry.contains(&words) {
+                    entry.push(words);
+                }
+            } else {
+                singles.entry(pos).or_default().push(alt.clone());
+            }
+        }
+    }
+    if phrases.is_empty() {
+        return None;
+    }
+    let words = split_query_words(&normalize(query));
+    // Per position: `None` keeps the typed word (with its single-word
+    // alternatives), `Some(phrase)` puts the phrase in its place.
+    let choices: Vec<Vec<Option<&Vec<String>>>> = (0..words.len())
+        .map(|i| {
+            std::iter::once(None)
+                .chain(phrases.get(&(i as u32)).into_iter().flatten().map(Some))
+                .collect()
+        })
+        .collect();
+    let mut variants = Vec::new();
+    let mut combo = vec![0usize; words.len()];
+    'combos: loop {
+        // Next combination (odometer); the all-typed one is the main query.
+        let mut i = 0;
+        loop {
+            if i == words.len() {
+                break 'combos;
+            }
+            combo[i] += 1;
+            if combo[i] < choices[i].len() {
+                break;
+            }
+            combo[i] = 0;
+            i += 1;
+        }
+        if variants.len() == MAX_PHRASE_ALTERNATIVE_VARIANTS {
+            break;
+        }
+        let mut variant = PhraseVariant {
+            query: String::new(),
+            custom_spacing: HashMap::new(),
+            alternative_words: HashMap::new(),
+            search_options: HashMap::new(),
+        };
+        let mut out_words: Vec<&str> = Vec::new();
+        for (old, word) in words.iter().enumerate() {
+            let start = out_words.len();
+            if start > 0 {
+                if let Some(gap) = custom_spacing.get(&format!("{}-{}", old - 1, old)) {
+                    variant
+                        .custom_spacing
+                        .insert(format!("{}-{}", start - 1, start), gap.clone());
+                }
+            }
+            match choices[old][combo[old]] {
+                None => {
+                    out_words.push(word);
+                    if let Some(alts) = singles.get(&(old as u32)) {
+                        variant.alternative_words.insert(start as u32, alts.clone());
+                    }
+                    if let Some(opts) = search_options.get(&format!("{word}_{old}")) {
+                        variant
+                            .search_options
+                            .insert(format!("{word}_{start}"), opts.clone());
+                    }
+                }
+                Some(phrase) => {
+                    for (k, w) in phrase.iter().enumerate() {
+                        if k > 0 {
+                            let at = start + k;
+                            variant
+                                .custom_spacing
+                                .insert(format!("{}-{}", at - 1, at), "0".to_string());
+                        }
+                        out_words.push(w);
+                    }
+                }
+            }
+        }
+        variant.query = out_words.join(" ");
+        variants.push(variant);
+    }
+    Some((singles, variants))
+}
+
 // ── Public entry point ─────────────────────────────────────────────────────
 
 /// Builds the regex terms, phrase slop, and max-expansions for an advanced
