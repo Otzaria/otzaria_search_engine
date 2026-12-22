@@ -17354,3 +17354,216 @@ fn crop_uses_source_extent_when_position_order_differs_from_offsets() {
     assert_eq!(shifted, ranges);
     assert!(crop_around_first_occurrence(text, &ranges, 2, 16).is_none());
 }
+
+// ── Locating a category in the ranking (issue #7625) ─────────────────────
+
+fn locate(
+    engine: &SearchEngine,
+    query: &str,
+    target: &str,
+    order: ResultsOrder,
+    grouping: Option<ResultGrouping>,
+) -> Option<u32> {
+    engine
+        .locate_facet_exact(
+            query.to_string(),
+            vec![],
+            vec![target.to_string()],
+            order,
+            false,
+            false,
+            grouping,
+            None,
+        )
+        .unwrap()
+}
+
+fn full_page(
+    engine: &SearchEngine,
+    query: &str,
+    order: ResultsOrder,
+    grouping: Option<ResultGrouping>,
+) -> SearchPageResult {
+    engine
+        .search_and_count_exact(
+            query.to_string(),
+            vec![],
+            1000,
+            0,
+            order,
+            false,
+            false,
+            grouping,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+}
+
+fn copy_order(order: &ResultsOrder) -> ResultsOrder {
+    match order {
+        ResultsOrder::Catalogue => ResultsOrder::Catalogue,
+        ResultsOrder::Generation => ResultsOrder::Generation,
+        ResultsOrder::Relevance => ResultsOrder::Relevance,
+    }
+}
+
+/// הסקירה ב-#7915: 13 ספרים ב-13 קטגוריות עם שורה זהה — כרטיס אחד, 10
+/// חברות מוחזרות, ושתי קטגוריות שהאפליקציה לא יכלה לאתר.
+#[test]
+fn locate_finds_categories_merged_beyond_the_sibling_cap() {
+    let (mut engine, _dir) = make_engine();
+    let line = "אמר רבי עקיבא כל ישראל יש להם חלק לעולם הבא";
+    for book in 0..13u64 {
+        add_with_facets(
+            &mut engine,
+            ((book + 1) << 32) + 1,
+            line,
+            &format!("/root/c{book}"),
+            &format!("book:{book}"),
+            &[],
+        );
+    }
+    engine.commit().unwrap();
+
+    let page = full_page(
+        &engine,
+        "עקיבא",
+        ResultsOrder::Catalogue,
+        Some(ResultGrouping::IdenticalText),
+    );
+    assert_eq!(page.results.len(), 1);
+    let card = &page.results[0];
+    assert_eq!(card.merged_count, 13);
+    assert_eq!(card.merged.len(), MERGED_SIBLINGS_CAP);
+    let listed: HashSet<&str> = std::iter::once(card.file_path.as_str())
+        .chain(card.merged.iter().map(|s| s.file_path.as_str()))
+        .collect();
+    let unlisted: Vec<u64> = (0..13)
+        .filter(|b| !listed.contains(format!("book:{b}").as_str()))
+        .collect();
+    assert_eq!(unlisted.len(), 2, "the card omits two books");
+
+    for book in 0..13u64 {
+        for order in [
+            ResultsOrder::Catalogue,
+            ResultsOrder::Generation,
+            ResultsOrder::Relevance,
+        ] {
+            assert_eq!(
+                locate(
+                    &engine,
+                    "עקיבא",
+                    &format!("/root/c{book}"),
+                    order,
+                    Some(ResultGrouping::IdenticalText),
+                ),
+                Some(0),
+                "category c{book}"
+            );
+        }
+    }
+    assert_eq!(
+        locate(
+            &engine,
+            "עקיבא",
+            "/root/none",
+            ResultsOrder::Catalogue,
+            Some(ResultGrouping::IdenticalText),
+        ),
+        None
+    );
+}
+
+/// המיקום שווה למיקום שהעמודים עצמם מחזירים — בכל סדר, שטוח ומקובץ.
+#[test]
+fn locate_matches_the_paged_ranking() {
+    let (mut engine, _dir) = make_engine();
+    let shared = "אמר רבי עקיבא כל ישראל יש להם חלק לעולם הבא";
+    // ספר → קטגוריה; שורות שונות, חלקן זהות בין ספרים, ספירות שונות לציון.
+    let books: [(u64, &str); 6] = [
+        (1, "/root/a"),
+        (2, "/root/b/x"),
+        (3, "/root/a"),
+        (4, "/root/c"),
+        (5, "/root/b/y"),
+        (6, "/root/c"),
+    ];
+    let mut line = 0u64;
+    for (book, topic) in books {
+        for n in 0..(book % 3 + 1) {
+            line += 1;
+            let text = if n == 0 && book % 2 == 0 {
+                shared.to_string()
+            } else {
+                format!("עקיבא {} עקיבא בשורה {line} של ספר {book}", "ודרש ".repeat(n as usize))
+            };
+            add_with_facets(
+                &mut engine,
+                (book << 32) + line,
+                &text,
+                topic,
+                &format!("book:{book}"),
+                &[],
+            );
+        }
+    }
+    engine.commit().unwrap();
+    // סדר קטלוג ודורות הפוכים זה לזה ולסדר ההוספה.
+    engine
+        .set_book_order(
+            books
+                .iter()
+                .map(|(book, _)| BookOrderEntry {
+                    file_path: format!("book:{book}"),
+                    catalogue_order: (7 - *book) as u32,
+                    generation_order: (*book % 4) as u32,
+                })
+                .collect(),
+        )
+        .unwrap();
+    let category_of = |file_path: &str| -> &str {
+        let book: u64 = file_path.trim_start_matches("book:").parse().unwrap();
+        books.iter().find(|(b, _)| *b == book).unwrap().1
+    };
+    let inside = |file_path: &str, target: &str| {
+        let category = category_of(file_path);
+        category == target || category.starts_with(&format!("{target}/"))
+    };
+
+    for order in [
+        ResultsOrder::Catalogue,
+        ResultsOrder::Generation,
+        ResultsOrder::Relevance,
+    ] {
+        for grouping in [
+            None,
+            Some(ResultGrouping::IdenticalText),
+            Some(ResultGrouping::SameSection),
+        ] {
+            let page = full_page(&engine, "עקיבא", copy_order(&order), grouping);
+            for target in ["/root/a", "/root/b", "/root/b/y", "/root/c", "/root/d"] {
+                let expected = page
+                    .results
+                    .iter()
+                    .position(|r| {
+                        inside(&r.file_path, target)
+                            || r.merged.iter().any(|s| inside(&s.file_path, target))
+                    })
+                    .map(|i| i as u32);
+                assert_eq!(
+                    locate(&engine, "עקיבא", target, copy_order(&order), grouping),
+                    expected,
+                    "{target} order={:?} grouped={}",
+                    match order {
+                        ResultsOrder::Catalogue => "catalogue",
+                        ResultsOrder::Generation => "generation",
+                        ResultsOrder::Relevance => "relevance",
+                    },
+                    grouping.is_some()
+                );
+            }
+        }
+    }
+}

@@ -14371,6 +14371,38 @@ impl SearchEngine {
         })
     }
 
+    /// מיקום התוצאה (או הקבוצה) הראשונה מתוך [target_facets] בדירוג של
+    /// חיפוש מדויק על [facets] — בלי לטעון את העמודים שלפניה. ראו
+    /// [`Self::locate_in`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn locate_facet_exact(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        target_facets: Vec<String>,
+        order: ResultsOrder,
+        match_nikud: bool,
+        match_taamim: bool,
+        grouping: Option<ResultGrouping>,
+        cancel_request_id: Option<u32>,
+    ) -> Result<Option<u32>> {
+        let request = self.lexical_cancellations.begin(cancel_request_id);
+        request.scope(|| {
+            let ranges = crate::line_ranges::LineRanges::new(&[])?;
+            let voc = SearchText::new(match_nikud, match_taamim);
+            let (all, _) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
+            let (target, _) = self.build_exact_query(&query, &target_facets, &voc, &ranges)?;
+            let searcher = self.index_reader.searcher();
+            self.locate_in(
+                &searcher,
+                &*request.wrap(all),
+                &*request.wrap(target),
+                &order,
+                grouping.as_ref(),
+            )
+        })
+    }
+
     fn search_and_count_smart_exact(
         &self,
         query: &str,
@@ -20062,6 +20094,77 @@ impl SearchEngine {
         Ok(page.slice(limit, offset))
     }
 
+    /// מיקום התוצאה הראשונה של [target] בדירוג של [query], כפי שהעמודים
+    /// (limit/offset) מחזירים אותו: אינדקס התוצאה בחיפוש שטוח, ואינדקס
+    /// הקבוצה בחיפוש מקובץ — גם כשהמופע של [target] הוא חבר מאוחד שמעבר
+    /// ל-[`MERGED_SIBLINGS_CAP`] (issue #7625). `None` כשאין ל-[target]
+    /// תוצאות, או כשתקרת הקבוצות נחצתה והמיקום אינו מדויק.
+    ///
+    /// אותם אוספים כמו בדפדוף, ולכן הסדר (כולל שוויונות) זהה בהגדרה.
+    fn locate_in(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        target: &dyn Query,
+        order: &ResultsOrder,
+        grouping: Option<&ResultGrouping>,
+    ) -> Result<Option<u32>> {
+        let _collect = crate::request_trace::stage(crate::request_trace::Stage::Collect);
+        if let Some(grouping) = grouping {
+            let keys = searcher.search(target, &GroupKeyCollector { mode: *grouping })?;
+            crate::lexical_cancellation::check_current()?;
+            if keys.is_empty() {
+                return Ok(None);
+            }
+            let collector = GroupCollector::new(grouping, self.group_sort(order)?);
+            searcher.search(query, &collector)?;
+            crate::lexical_cancellation::check_current()?;
+            let hits = collector.take_hits();
+            let best = |acc: &GroupAcc| (acc.best.0, acc.best.1, acc.best.2);
+            let Some(first) = keys
+                .iter()
+                .filter_map(|key| hits.groups.get(key))
+                .map(best)
+                .min()
+            else {
+                return Ok(None);
+            };
+            if hits.truncated {
+                return Ok(None);
+            }
+            let before = hits.groups.values().filter(|acc| best(acc) < first).count();
+            return Ok(Some(before as u32));
+        }
+        let wanted = searcher.search(target, &tantivy::collector::DocSetCollector)?;
+        crate::lexical_cancellation::check_current()?;
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let total = searcher.search(query, &Count)?;
+        crate::lexical_cancellation::check_current()?;
+        if total == 0 {
+            return Ok(None);
+        }
+        let top = TopDocs::with_limit(total);
+        let ranked: Vec<DocAddress> = match self.order_sort(order)?.1 {
+            Some(sort) => searcher
+                .search(query, &top.order_by((sort, Order::Asc)))?
+                .into_iter()
+                .map(|(_, address)| address)
+                .collect(),
+            None => searcher
+                .search(query, &top.order_by_score())?
+                .into_iter()
+                .map(|(_, address)| address)
+                .collect(),
+        };
+        crate::lexical_cancellation::check_current()?;
+        Ok(ranked
+            .iter()
+            .position(|address| wanted.contains(address))
+            .map(|index| index as u32))
+    }
+
     fn group_cache_key(
         &self,
         searcher: &Searcher,
@@ -24230,17 +24333,7 @@ impl SegmentCollector for GroupSegmentCollector {
                 tables.key(OrderKind::Catalogue, id),
             ),
         };
-        let key = match self.mode {
-            ResultGrouping::SameSection => (0u8, self.key_col.first(doc_id).unwrap_or(id)),
-            ResultGrouping::IdenticalText => {
-                let hash = self.key_col.first(doc_id).unwrap_or(0);
-                if hash == 0 {
-                    (2u8, id)
-                } else {
-                    (1u8, hash)
-                }
-            }
-        };
+        let key = group_key(self.mode, &self.key_col, doc_id, id);
         let entry: GroupEntry = (sort_val, tie, DocAddress::new(self.seg_ord, doc_id), id);
         self.buffer.push((key, entry));
         if self.buffer.len() >= GROUP_FLUSH_BUFFER {
@@ -24250,6 +24343,78 @@ impl SegmentCollector for GroupSegmentCollector {
 
     fn harvest(mut self) {
         self.flush();
+    }
+}
+
+/// מפתחות הקבוצות (כמו ב-[`GroupCollector`]) של כל מסמך תואם — לאיתור
+/// הקבוצה שמכילה מופע, גם כשהוא חבר שמעבר לתקרת החברות המוחזרות.
+struct GroupKeyCollector {
+    mode: ResultGrouping,
+}
+
+struct GroupKeySegmentCollector {
+    mode: ResultGrouping,
+    id_col: tantivy::columnar::Column<u64>,
+    key_col: GroupKeyColumn,
+    keys: HashSet<(u8, u64)>,
+}
+
+impl Collector for GroupKeyCollector {
+    type Fruit = HashSet<(u8, u64)>;
+    type Child = GroupKeySegmentCollector;
+
+    fn for_segment(
+        &self,
+        _seg_ord: SegmentOrdinal,
+        reader: &SegmentReader,
+    ) -> tantivy::Result<GroupKeySegmentCollector> {
+        let fast = reader.fast_fields();
+        let key_col = match self.mode {
+            ResultGrouping::SameSection => GroupKeyColumn::Section(SectionIdColumn::open(reader)?),
+            ResultGrouping::IdenticalText => GroupKeyColumn::LineHash(fast.u64("lineHash")?),
+        };
+        Ok(GroupKeySegmentCollector {
+            mode: self.mode,
+            id_col: fast.u64("id")?,
+            key_col,
+            keys: HashSet::new(),
+        })
+    }
+
+    fn requires_scoring(&self) -> bool {
+        false
+    }
+
+    fn merge_fruits(&self, per_segment: Vec<HashSet<(u8, u64)>>) -> tantivy::Result<Self::Fruit> {
+        Ok(per_segment.into_iter().flatten().collect())
+    }
+}
+
+impl SegmentCollector for GroupKeySegmentCollector {
+    type Fruit = HashSet<(u8, u64)>;
+
+    fn collect(&mut self, doc_id: DocId, _score: Score) {
+        let id = self.id_col.first(doc_id).unwrap_or_default();
+        self.keys.insert(group_key(self.mode, &self.key_col, doc_id, id));
+    }
+
+    fn harvest(self) -> Self::Fruit {
+        self.keys
+    }
+}
+
+/// מפתח הקבוצה של מסמך — משותף ל-[`GroupCollector`] ול-[`GroupKeyCollector`].
+fn group_key(mode: ResultGrouping, key_col: &GroupKeyColumn, doc_id: DocId, id: u64) -> (u8, u64) {
+    match mode {
+        ResultGrouping::SameSection => (0u8, key_col.first(doc_id).unwrap_or(id)),
+        ResultGrouping::IdenticalText => {
+            let hash = key_col.first(doc_id).unwrap_or(0);
+            if hash == 0 {
+                (2u8, id)
+            } else {
+                (1u8, hash)
+            }
+        }
     }
 }
 
