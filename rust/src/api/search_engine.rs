@@ -24587,7 +24587,8 @@ impl SegmentCollector for GroupKeySegmentCollector {
 
     fn collect(&mut self, doc_id: DocId, _score: Score) {
         let id = self.id_col.first(doc_id).unwrap_or_default();
-        self.keys.insert(group_key(self.mode, &self.key_col, doc_id, id));
+        self.keys
+            .insert(group_key(self.mode, &self.key_col, doc_id, id));
     }
 
     fn harvest(self) -> Self::Fruit {

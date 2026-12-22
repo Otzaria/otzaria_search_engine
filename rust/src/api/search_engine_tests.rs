@@ -17501,7 +17501,10 @@ fn ranking_fixture() -> (SearchEngine, TempDir) {
             let text = if n == 0 && book % 2 == 0 {
                 shared.to_string()
             } else {
-                format!("עקיבא {} עקיבא בשורה {line} של ספר {book}", "ודרש ".repeat(n as usize))
+                format!(
+                    "עקיבא {} עקיבא בשורה {line} של ספר {book}",
+                    "ודרש ".repeat(n as usize)
+                )
             };
             add_with_facets(
                 &mut engine,
@@ -17591,7 +17594,9 @@ fn expected_position(results: &[SearchResult], target: &str) -> Option<u32> {
         .iter()
         .position(|r| {
             ranking_inside(&r.file_path, target)
-                || r.merged.iter().any(|s| ranking_inside(&s.file_path, target))
+                || r.merged
+                    .iter()
+                    .any(|s| ranking_inside(&s.file_path, target))
         })
         .map(|i| i as u32)
 }
@@ -17794,7 +17799,13 @@ fn locate_grouped_is_none_above_the_group_cap() {
     engine.commit().unwrap();
     for order in RANKING_ORDERS {
         assert_eq!(
-            locate(&engine, "עקיבא", "/root/a", order, Some(ResultGrouping::IdenticalText)),
+            locate(
+                &engine,
+                "עקיבא",
+                "/root/a",
+                order,
+                Some(ResultGrouping::IdenticalText)
+            ),
             None,
             "{order:?}"
         );
