@@ -7796,6 +7796,250 @@ fn test_optimize_noop_when_single_segment() {
     assert_eq!(search_ids(&mut engine, "עולם"), vec![2]);
 }
 
+// ── Compaction that does not hold the engine (Otzaria/otzaria#7783) ──────
+
+/// Twelve one-document segments; no background merge, so only the compaction merges.
+fn fragmented_engine() -> (SearchEngine, TempDir) {
+    let (mut engine, dir) = make_engine();
+    disable_auto_merge(&mut engine);
+    for id in 1..=12 {
+        add(
+            &mut engine,
+            id,
+            &format!("שלום {id}"),
+            &format!("/books/{id}.txt"),
+        );
+        engine.commit().unwrap();
+    }
+    (engine, dir)
+}
+
+/// begin, every step, end; returns the number of steps that merged.
+fn compact(engine: &mut SearchEngine) -> usize {
+    assert!(engine.begin_compaction().unwrap());
+    let mut steps = 0;
+    while engine.compaction_step().unwrap() {
+        steps += 1;
+    }
+    engine.end_compaction().unwrap();
+    steps
+}
+
+#[test]
+fn compaction_merges_like_optimize() {
+    let (mut optimized, _a) = fragmented_engine();
+    let (mut compacted, b) = fragmented_engine();
+    optimized.optimize().unwrap();
+
+    assert!(compact(&mut compacted) >= 1);
+
+    assert_eq!(
+        compacted.get_segment_count().unwrap(),
+        optimized.get_segment_count().unwrap()
+    );
+    assert_eq!(compacted.get_document_count(), 12);
+    assert_eq!(
+        search_ids(&mut compacted, "שלום"),
+        search_ids(&mut optimized, "שלום")
+    );
+    // The files of merged-away segments are gone, as after optimize.
+    assert_eq!(
+        count_idx_files(&b),
+        compacted.get_segment_count().unwrap() as usize
+    );
+    // The writer is back, and nothing is left to merge.
+    assert!(compacted.holds_writer_for_tests());
+    assert!(!compacted.begin_compaction().unwrap());
+    add(&mut compacted, 13, "שלום", "/books/13.txt");
+    compacted.commit().unwrap();
+    assert_eq!(compacted.get_document_count(), 13);
+}
+
+#[test]
+fn compaction_commits_pending_documents() {
+    let (mut engine, _dir) = fragmented_engine();
+    add(&mut engine, 13, "ספר", "/books/13.txt");
+
+    compact(&mut engine);
+
+    assert_eq!(search_ids(&mut engine, "ספר"), vec![13]);
+    assert_eq!(engine.get_document_count(), 13);
+}
+
+#[test]
+fn begin_compaction_without_anything_to_merge_changes_nothing() {
+    let (mut engine, _dir) = make_engine();
+    add(&mut engine, 1, "שלום", "/books/a.txt");
+    engine.commit().unwrap();
+
+    assert!(!engine.begin_compaction().unwrap());
+    assert!(engine.holds_writer_for_tests());
+    assert!(engine.compaction_step().is_err());
+    engine.end_compaction().unwrap();
+    add(&mut engine, 2, "עולם", "/books/b.txt");
+    engine.commit().unwrap();
+    assert_eq!(search_ids(&mut engine, "עולם"), vec![2]);
+}
+
+#[test]
+fn writes_during_compaction_fail_clearly_and_lose_nothing() {
+    let (mut engine, _dir) = fragmented_engine();
+    assert!(engine.begin_compaction().unwrap());
+
+    let add_error = engine
+        .add_document_at(
+            13,
+            "title",
+            "ref",
+            "/root",
+            "חדש",
+            0,
+            false,
+            "/books/13.txt",
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        format!("{add_error:#}").contains("compaction"),
+        "{add_error:#}"
+    );
+    for error in [
+        engine.commit().unwrap_err(),
+        engine.optimize().unwrap_err(),
+        engine.open_index_writer().unwrap_err(),
+        engine.begin_compaction().unwrap_err(),
+    ] {
+        assert!(format!("{error:#}").contains("compaction"), "{error:#}");
+    }
+
+    while engine.compaction_step().unwrap() {}
+    engine.end_compaction().unwrap();
+    assert_eq!(engine.get_document_count(), 12);
+    add(&mut engine, 13, "חדש", "/books/13.txt");
+    engine.commit().unwrap();
+    assert_eq!(search_ids(&mut engine, "חדש"), vec![13]);
+}
+
+#[test]
+fn compaction_calls_out_of_order() {
+    let (mut engine, _dir) = fragmented_engine();
+    // end without begin, and a step without begin.
+    engine.end_compaction().unwrap();
+    assert!(engine.holds_writer_for_tests());
+    let error = engine.compaction_step().unwrap_err();
+    assert!(
+        format!("{error:#}").contains("begin_compaction"),
+        "{error:#}"
+    );
+
+    compact(&mut engine);
+    // A step after end, and end twice.
+    assert!(engine.compaction_step().is_err());
+    engine.end_compaction().unwrap();
+    assert!(engine.holds_writer_for_tests());
+    assert_eq!(engine.get_document_count(), 12);
+}
+
+#[test]
+fn end_compaction_after_close_index_writer_keeps_it_closed() {
+    let (mut engine, _dir) = fragmented_engine();
+    let before = engine.get_segment_count().unwrap();
+    assert!(engine.begin_compaction().unwrap());
+    while engine.compaction_step().unwrap() {}
+    engine.close_index_writer();
+
+    engine.end_compaction().unwrap();
+
+    assert!(!engine.holds_writer_for_tests());
+    assert!(engine.open_index_writer().is_err());
+    assert!(engine.get_segment_count().unwrap() < before);
+    assert_eq!(engine.get_document_count(), 12);
+}
+
+#[test]
+fn searches_during_a_compaction_step_see_the_same_results() {
+    let (engine, _dir) = fragmented_engine();
+    let engine = Arc::new(RwLock::new(engine));
+    let expected = search_ids(&mut engine.write().unwrap(), "שלום");
+    assert_eq!(expected.len(), 12);
+    assert!(engine.write().unwrap().begin_compaction().unwrap());
+
+    let done = Arc::new(AtomicBool::new(false));
+    let searcher = {
+        let (engine, done) = (Arc::clone(&engine), Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut searches = 0;
+            while !done.load(Ordering::Acquire) || searches == 0 {
+                let guard = engine.read().unwrap();
+                assert_eq!(
+                    guard
+                        .count(vec!["שלום".to_string()], &[], 0, 1, None)
+                        .unwrap(),
+                    12
+                );
+                searches += 1;
+            }
+            searches
+        })
+    };
+    // The step holds only a read lock, as FRB's RustAutoOpaque gives `&self`.
+    while engine.read().unwrap().compaction_step().unwrap() {}
+    done.store(true, Ordering::Release);
+    assert!(searcher.join().unwrap() > 0);
+
+    let mut engine = engine.write().unwrap();
+    engine.end_compaction().unwrap();
+    assert_eq!(search_ids(&mut engine, "שלום"), expected);
+}
+
+#[test]
+fn compaction_keeps_the_segments_a_searcher_still_holds() {
+    let (mut engine, dir) = fragmented_engine();
+    // A search that started before the compaction still holds the old segments
+    // when end_compaction collects garbage (on Windows they cannot be unlinked).
+    let old = engine.corpus_searcher();
+    let before = old.segment_readers().len();
+
+    compact(&mut engine);
+
+    assert_eq!(old.num_docs(), 12);
+    assert_eq!(old.segment_readers().len(), before);
+    assert_eq!(engine.get_document_count(), 12);
+    drop(old);
+    // The next cleanup removes them.
+    engine.optimize().unwrap();
+    assert_eq!(
+        count_idx_files(&dir),
+        engine.get_segment_count().unwrap() as usize
+    );
+}
+
+#[test]
+fn dropping_the_engine_in_the_middle_of_a_compaction_keeps_the_index() {
+    for steps in [0, 1] {
+        let (mut engine, dir) = fragmented_engine();
+        assert!(engine.begin_compaction().unwrap());
+        for _ in 0..steps {
+            engine.compaction_step().unwrap();
+        }
+        drop(engine);
+
+        let mut reopened = SearchEngine::new(dir.path().to_str().unwrap());
+        assert_eq!(reopened.get_document_count(), 12, "after {steps} steps");
+        assert_eq!(search_ids(&mut reopened, "שלום").len(), 12);
+        // The next compaction (or optimize) cleans whatever the dropped one wrote.
+        disable_auto_merge(&mut reopened);
+        reopened.optimize().unwrap();
+        assert_eq!(
+            count_idx_files(&dir),
+            reopened.get_segment_count().unwrap() as usize,
+            "after {steps} steps"
+        );
+    }
+}
+
 #[test]
 fn test_writer_reopens_after_transient_reopen_failure() {
     let (mut engine, _dir) = make_engine();
