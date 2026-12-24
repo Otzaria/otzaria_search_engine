@@ -338,7 +338,7 @@ pub(crate) fn index_library_books_committed(
     books: &[Book],
     storage: TextStorage,
 ) -> SearchEngine {
-    let mut engine = index_library_books(dir, books, storage);
+    let engine = index_library_books(dir, books, storage);
     engine.commit().unwrap();
     engine
 }

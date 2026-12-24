@@ -81,9 +81,11 @@ fn spooled_text_book_is_enqueued_only_once() {
         )
         .unwrap();
     assert!(prepared.spooled_documents.is_some());
-    let writer = engine.index_writer.as_ref().unwrap();
+    let writer_guard = engine.index_writer.read();
+    let writer = writer_guard.as_ref().unwrap();
     assert_eq!(prepared.enqueue(writer).unwrap(), 3);
     assert_eq!(prepared.enqueue(writer).unwrap(), 0);
+    drop(writer_guard);
     engine.commit().unwrap();
     assert_eq!(engine.searcher_for_tests().num_docs(), 3);
 }
@@ -4501,7 +4503,10 @@ fn phrase_position_over_budget_truncates_with_flag() {
         .unwrap()
         .wait_merging_threads()
         .unwrap();
-    engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+    {
+        let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+        engine.index_writer.set(writer);
+    }
     disable_auto_merge(&mut engine);
 
     let letters = [
@@ -4629,7 +4634,10 @@ fn issue_5903_external_prefixes_do_not_consume_scoped_budget() {
         .unwrap()
         .wait_merging_threads()
         .unwrap();
-    engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+    {
+        let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+        engine.index_writer.set(writer);
+    }
     disable_auto_merge(&mut engine);
     for (id, text) in [
         (1, ISSUE_5903_QUERY),
@@ -7800,7 +7808,7 @@ fn test_optimize_noop_when_single_segment() {
 fn test_writer_reopens_after_transient_reopen_failure() {
     let (mut engine, _dir) = make_engine();
 
-    engine.index_writer = None;
+    drop(engine.index_writer.take());
     let competing_writer: IndexWriter<TantivyDocument> =
         engine.index.writer(DEFAULT_WRITER_HEAP_SIZE).unwrap();
 
@@ -7840,7 +7848,7 @@ fn test_clear_reopens_after_transient_reopen_failure() {
     add(&mut engine, 1, "שלום", "/books/a.txt");
     engine.commit().unwrap();
 
-    engine.index_writer = None;
+    drop(engine.index_writer.take());
     let competing_writer: IndexWriter<TantivyDocument> =
         engine.index.writer(DEFAULT_WRITER_HEAP_SIZE).unwrap();
 
@@ -16788,7 +16796,10 @@ fn scoped_degraded_cross_line_keeps_unselected_continuation() {
     // Cover both a continuation in the same segment and in another segment.
     for separate_segment in [false, true] {
         let (mut engine, _dir) = make_engine();
-        engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+        {
+            let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+            engine.index_writer.set(writer);
+        }
         for (id, topic, text, edge) in [
             (1u64, "/selected", "אחת", ">אחת"),
             (2, "/other", "שתים", "<שתים"),
@@ -16905,7 +16916,10 @@ fn cross_line_scope_adapts_without_losing_duplicate_ids_or_deleted_docs() {
     use tantivy::schema::Facet;
     for count in [1u64, 4_100] {
         let (mut engine, _dir) = make_engine();
-        engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+        {
+            let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+            engine.index_writer.set(writer);
+        }
         let id_field = engine.schema.get_field("id").unwrap();
         let topics = engine.schema.get_field("topics").unwrap();
         let add = |engine: &mut SearchEngine, id, path: &str| {
@@ -16977,7 +16991,10 @@ fn cross_line_scope_adapts_without_losing_duplicate_ids_or_deleted_docs() {
 fn measure_cross_line_scope_on_many_segments() {
     use tantivy::schema::Facet;
     let (mut engine, _dir) = make_engine();
-    engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+    {
+        let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+        engine.index_writer.set(writer);
+    }
     engine
         .writer_mut()
         .unwrap()

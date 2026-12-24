@@ -2696,7 +2696,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSearchEngine(
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSearchEngine(
             that,
             serializer,
           );
@@ -20093,6 +20093,10 @@ class SearchEngineImpl extends RustOpaque implements SearchEngine {
       .crateApiSearchEngineSearchEngineCloseIndexWriter(that: this);
 
   /// Flush pending writes to disk and refresh the reader.
+  ///
+  /// Takes the engine by shared reference: searches running meanwhile read the snapshot
+  /// from before the commit, and the first search after it returns sees every change.
+  /// Two commits, or a commit and `add_library_books`, wait for each other on the writer.
   Future<void> commit() =>
       RustLib.instance.api.crateApiSearchEngineSearchEngineCommit(that: this);
 

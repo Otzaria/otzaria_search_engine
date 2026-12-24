@@ -24,7 +24,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tantivy::collector::{Collector, Count, FacetCollector, SegmentCollector, TopDocs};
 use tantivy::directory::{Directory, Lock};
@@ -6173,7 +6173,8 @@ pub struct SearchEngine {
     #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
     index_path: PathBuf,
     index: Index,
-    index_writer: Option<IndexWriter>,
+    /// The writer, behind its own lock (see [`WriterSlot`]).
+    index_writer: WriterSlot,
     writer_closed: bool,
     // This handle may read an app-owned index but can never create a writer or
     // mutate index/order/vector files, even if a caller invokes a write API.
@@ -6248,6 +6249,40 @@ pub struct SearchEngine {
     book_order: RwLock<BookOrderState>,
     /// The rank tables of the current mapping and book numbers.
     order_tables: Mutex<Option<CachedOrderTables>>,
+    /// Lets a test hold a commit while it holds the writer: see [`CommitPause`].
+    #[cfg(test)]
+    pub(crate) commit_pause: CommitPause,
+}
+
+/// A test arms it to stop the next commit right before tantivy's commit, with the writer
+/// locked, until the test lets it go on.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct CommitPause(Mutex<Option<CommitPauseBarriers>>);
+
+#[cfg(test)]
+type CommitPauseBarriers = (Arc<std::sync::Barrier>, Arc<std::sync::Barrier>);
+
+#[cfg(test)]
+impl CommitPause {
+    /// `(reached, release)`: wait on `reached` until the commit stopped, then on
+    /// `release` to let it go on.
+    pub(crate) fn arm(&self) -> CommitPauseBarriers {
+        let barriers = (
+            Arc::new(std::sync::Barrier::new(2)),
+            Arc::new(std::sync::Barrier::new(2)),
+        );
+        *self.0.lock().unwrap() = Some(barriers.clone());
+        barriers
+    }
+
+    fn wait(&self) {
+        let barriers = self.0.lock().unwrap().take();
+        if let Some((reached, release)) = barriers {
+            reached.wait();
+            release.wait();
+        }
+    }
 }
 
 /// How [`SearchEngine::write_inputs_with`] makes a document's id.
@@ -6268,6 +6303,73 @@ enum Stamping {
     FirstInBatch,
     /// Line 0 only: one line written at a time would otherwise stamp every line.
     LineZero,
+}
+
+/// The engine's index writer, behind a lock of its own, so that [`SearchEngine::commit`]
+/// takes the engine by shared reference: searches go on during a commit, on the snapshot
+/// from before it, instead of waiting for the whole commit.
+///
+/// Lock order, the only one: the engine's lock (FRB takes it for every call: shared for
+/// `&self`, exclusive for `&mut self`), then this one. Calls holding the engine exclusively
+/// reach the writer through [`Self::get_mut`] without locking; `commit` locks it for
+/// writing and `add_library_books` for reading, both under the shared engine lock. Nothing
+/// takes the engine lock while holding this one, and nothing locks it twice on one thread.
+struct WriterSlot {
+    writer: RwLock<Option<IndexWriter>>,
+    /// Whether `writer` holds one, known without its lock: [`SearchEngine::book_number`]
+    /// asks it from inside `add_library_books`, which holds the lock for reading.
+    held: AtomicBool,
+}
+
+impl WriterSlot {
+    fn new(writer: Option<IndexWriter>) -> Self {
+        Self {
+            held: AtomicBool::new(writer.is_some()),
+            writer: RwLock::new(writer),
+        }
+    }
+
+    fn is_some(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
+    fn is_none(&self) -> bool {
+        !self.is_some()
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Option<IndexWriter>> {
+        self.writer.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Option<IndexWriter>> {
+        self.writer.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The writer, with the engine held exclusively.
+    fn get_mut(&mut self) -> Option<&mut IndexWriter> {
+        self.writer
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+    }
+
+    fn take(&mut self) -> Option<IndexWriter> {
+        let writer = self
+            .writer
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.held.store(false, Ordering::Release);
+        writer
+    }
+
+    fn set(&mut self, writer: IndexWriter) {
+        *self
+            .writer
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = Some(writer);
+        self.held.store(true, Ordering::Release);
+    }
 }
 
 /// The order mapping as an engine holds it.
@@ -6419,7 +6521,7 @@ impl SearchEngine {
             chunk_key_field,
             index_path: PathBuf::from(path),
             index,
-            index_writer,
+            index_writer: WriterSlot::new(index_writer),
             writer_closed: false,
             read_only: false,
             writer_heap_size: DEFAULT_WRITER_HEAP_SIZE,
@@ -6460,6 +6562,8 @@ impl SearchEngine {
             numbers_stale: AtomicBool::new(true),
             book_order: RwLock::new(BookOrderState::read(Path::new(path))),
             order_tables: Mutex::new(None),
+            #[cfg(test)]
+            commit_pause: CommitPause::default(),
         }
     }
 
@@ -6541,7 +6645,7 @@ impl SearchEngine {
             chunk_key_field,
             index_path: path.to_path_buf(),
             index,
-            index_writer: None,
+            index_writer: WriterSlot::new(None),
             writer_closed: false,
             read_only: true,
             writer_heap_size: DEFAULT_WRITER_HEAP_SIZE,
@@ -6582,6 +6686,8 @@ impl SearchEngine {
             numbers_stale: AtomicBool::new(true),
             book_order: RwLock::new(BookOrderState::read(path)),
             order_tables: Mutex::new(None),
+            #[cfg(test)]
+            commit_pause: CommitPause::default(),
         })
     }
 
@@ -12678,7 +12784,8 @@ impl SearchEngine {
         cancel: &IndexingCancellationToken,
     ) -> Result<Vec<LibraryBookResult>> {
         self.ensure_write_access()?;
-        let writer = self.index_writer.as_ref().context(
+        let writer = self.index_writer.read();
+        let writer = writer.as_ref().context(
             "add_library_books needs an open index writer: call open_index_writer first",
         )?;
         crate::library_indexing::add_library_books(self, writer, books, Some(cancel))
@@ -13142,7 +13249,7 @@ impl SearchEngine {
                 writer.set_merge_policy(Box::new(NoMergePolicy));
                 if let Err(error) = writer.commit() {
                     writer.set_merge_policy(self.writer_merge_policy());
-                    self.index_writer = Some(writer);
+                    self.index_writer.set(writer);
                     return Err(error.into());
                 }
                 writer.wait_merging_threads()?;
@@ -13186,14 +13293,30 @@ impl SearchEngine {
     }
 
     /// Flush pending writes to disk and refresh the reader.
-    pub fn commit(&mut self) -> Result<()> {
+    ///
+    /// Takes the engine by shared reference: searches running meanwhile read the snapshot
+    /// from before the commit, and the first search after it returns sees every change.
+    /// Two commits, or a commit and `add_library_books`, wait for each other on the writer.
+    pub fn commit(&self) -> Result<()> {
         self.ensure_write_access()?;
         let started = Instant::now();
-        self.writer_mut()?.commit()?;
+        // Held to the end, so commits reload and retire snapshots in the order they commit.
+        let mut slot = self.index_writer.write();
+        if slot.is_none() {
+            debug!("writer: reopening lazily");
+            *slot = Some(self.open_writer()?);
+            self.index_writer.held.store(true, Ordering::Release);
+            self.numbers_stale.store(true, Ordering::Release);
+        }
+        let writer = slot.as_mut().context("index writer is not available")?;
+        let before = page_cache::snapshot_of(&self.index_reader.searcher());
+        #[cfg(test)]
+        self.commit_pause.wait();
+        writer.commit()?;
         let commit_elapsed = started.elapsed();
         let reload_started = Instant::now();
         self.index_reader.reload()?;
-        self.retain_current_snapshot();
+        self.retire_snapshot(before);
         self.highlight_cache.clear();
         info!(
             "commit: {commit_elapsed:?} (reader reload {:?})",
@@ -13205,6 +13328,20 @@ impl SearchEngine {
     /// Drops cached searches and plans of index snapshots the reloaded reader no longer reads.
     fn retain_current_snapshot(&self) {
         let snapshot = page_cache::snapshot_of(&self.index_reader.searcher());
+        self.page_cache.retain_snapshot(snapshot);
+        self.grouped_cache.retain_snapshot(snapshot);
+        self.plan_cache.retain_snapshot(snapshot);
+    }
+
+    /// After a commit's reload: as [`Self::retain_current_snapshot`], and `before`, the
+    /// snapshot read until the reload, is retired: a search still running on it, which
+    /// no longer holds the engine off a commit, stores nothing of it when it ends.
+    fn retire_snapshot(&self, before: u64) {
+        let snapshot = page_cache::snapshot_of(&self.index_reader.searcher());
+        if before != snapshot {
+            self.page_cache.retire(before);
+            self.grouped_cache.retire(before);
+        }
         self.page_cache.retain_snapshot(snapshot);
         self.grouped_cache.retain_snapshot(snapshot);
         self.plan_cache.retain_snapshot(snapshot);
@@ -16374,7 +16511,8 @@ impl SearchEngine {
     fn ensure_writer(&mut self) -> Result<()> {
         if self.index_writer.is_none() {
             debug!("writer: reopening lazily");
-            self.index_writer = Some(self.open_writer()?);
+            let writer = self.open_writer()?;
+            self.index_writer.set(writer);
             self.numbers_stale.store(true, Ordering::Release);
         }
         Ok(())
@@ -16383,7 +16521,7 @@ impl SearchEngine {
     fn writer_mut(&mut self) -> Result<&mut IndexWriter> {
         self.ensure_writer()?;
         self.index_writer
-            .as_mut()
+            .get_mut()
             .context("index writer is not available")
     }
 
@@ -16497,7 +16635,8 @@ impl SearchEngine {
     }
 
     fn restore_writer(&mut self) -> Result<()> {
-        self.index_writer = Some(self.open_writer()?);
+        let writer = self.open_writer()?;
+        self.index_writer.set(writer);
         self.numbers_stale.store(true, Ordering::Release);
         Ok(())
     }
@@ -23953,6 +24092,7 @@ struct CachedGroups {
 struct GroupCache(
     Mutex<LruCache<GroupCacheKey, CachedGroups>>,
     std::sync::atomic::AtomicU64,
+    Mutex<page_cache::RetiredSnapshots>,
 );
 
 #[frb(ignore)]
@@ -23961,6 +24101,7 @@ impl Default for GroupCache {
         Self(
             Mutex::new(LruCache::new(NonZeroUsize::new(4).unwrap())),
             std::sync::atomic::AtomicU64::default(),
+            Mutex::default(),
         )
     }
 }
@@ -24003,7 +24144,7 @@ impl GroupCache {
             bytes += counts;
         }
         let mut cache = self.0.lock().unwrap();
-        if key.3 != self.1.load(Ordering::Acquire) {
+        if key.3 != self.1.load(Ordering::Acquire) || self.2.lock().unwrap().has(key.0.snapshot()) {
             return;
         }
         cache.put(
@@ -24022,6 +24163,7 @@ impl GroupCache {
     /// Drops the groups of any index snapshot but `snapshot`.
     fn retain_snapshot(&self, snapshot: u64) {
         let mut cache = self.0.lock().unwrap();
+        self.2.lock().unwrap().unretire(snapshot);
         let stale: Vec<GroupCacheKey> = cache
             .iter()
             .filter(|(key, _)| key.0.snapshot() != snapshot)
@@ -24036,6 +24178,20 @@ impl GroupCache {
         let mut cache = self.0.lock().unwrap();
         self.1.fetch_add(1, Ordering::AcqRel);
         cache.clear();
+    }
+
+    /// See [`page_cache::RetiredSnapshots`].
+    fn retire(&self, snapshot: u64) {
+        let mut cache = self.0.lock().unwrap();
+        self.2.lock().unwrap().retire(snapshot);
+        let stale: Vec<GroupCacheKey> = cache
+            .iter()
+            .filter(|(key, _)| key.0.snapshot() == snapshot)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            cache.pop(&key);
+        }
     }
 }
 

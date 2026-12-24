@@ -608,7 +608,7 @@ fn every_ingestion_path_and_spill_preserves_filtered_token_positions() {
                 };
                 assert!(prepared.spooled_documents.is_some());
                 prepared
-                    .enqueue(engine.index_writer.as_ref().unwrap())
+                    .enqueue(engine.index_writer.read().as_ref().unwrap())
                     .unwrap();
             }
         }
@@ -677,7 +677,7 @@ fn multiline_source_styles_survive_streaming_windows_and_do_not_leak_to_other_bo
                 .unwrap();
             assert!(prepared.spooled_documents.is_some());
             prepared
-                .enqueue(engine.index_writer.as_ref().unwrap())
+                .enqueue(engine.index_writer.read().as_ref().unwrap())
                 .unwrap();
             engine.commit().unwrap();
         }

@@ -158,7 +158,41 @@ pub(crate) struct CachedPage {
     pub(crate) book_counts: Option<Arc<HashMap<String, u32>>>,
 }
 
-pub(crate) struct PageCache(Mutex<LruCache<PageKey, Entry>>, AtomicU64);
+pub(crate) struct PageCache(
+    Mutex<LruCache<PageKey, Entry>>,
+    AtomicU64,
+    Mutex<RetiredSnapshots>,
+);
+
+/// Snapshots a commit moved the reader off, most recent last. A search no longer holds a
+/// commit off (it runs on the snapshot it started on), so one that ends after the commit
+/// would otherwise store results of the old snapshot, which no searcher asks for again.
+/// Locked after the cache's own lock, never before it.
+#[derive(Default)]
+pub(crate) struct RetiredSnapshots(std::collections::VecDeque<u64>);
+
+impl RetiredSnapshots {
+    /// Enough for the searches a few commits in a row can leave running.
+    const KEPT: usize = 8;
+
+    pub(crate) fn retire(&mut self, snapshot: u64) {
+        if !self.has(snapshot) {
+            if self.0.len() == Self::KEPT {
+                self.0.pop_front();
+            }
+            self.0.push_back(snapshot);
+        }
+    }
+
+    /// `snapshot` is read again (a reader can come back to the same segments).
+    pub(crate) fn unretire(&mut self, snapshot: u64) {
+        self.0.retain(|retired| *retired != snapshot);
+    }
+
+    pub(crate) fn has(&self, snapshot: u64) -> bool {
+        self.0.contains(&snapshot)
+    }
+}
 
 impl Default for PageCache {
     fn default() -> Self {
@@ -167,6 +201,7 @@ impl Default for PageCache {
                 NonZeroUsize::new(ENTRIES).expect("cache size is non-zero"),
             )),
             AtomicU64::default(),
+            Mutex::default(),
         )
     }
 }
@@ -251,7 +286,7 @@ impl PageCache {
         let complete = addresses.len() < window;
         addresses.shrink_to_fit();
         let mut cache = self.0.lock().unwrap();
-        if key.cache_epoch != self.epoch() {
+        if key.cache_epoch != self.epoch() || self.2.lock().unwrap().has(key.snapshot) {
             return;
         }
         let entry = cache.get_or_insert_mut(key, Entry::default);
@@ -274,7 +309,7 @@ impl PageCache {
 
     pub(crate) fn store_total(&self, key: PageKey, total: u32) {
         let mut cache = self.0.lock().unwrap();
-        if key.cache_epoch != self.epoch() {
+        if key.cache_epoch != self.epoch() || self.2.lock().unwrap().has(key.snapshot) {
             return;
         }
         cache.get_or_insert_mut(key, Entry::default).total = Some(total);
@@ -282,7 +317,7 @@ impl PageCache {
 
     pub(crate) fn store_book_counts(&self, key: PageKey, counts: Arc<HashMap<String, u32>>) {
         let mut cache = self.0.lock().unwrap();
-        if key.cache_epoch != self.epoch() {
+        if key.cache_epoch != self.epoch() || self.2.lock().unwrap().has(key.snapshot) {
             return;
         }
         let bytes = book_counts_bytes(&counts);
@@ -296,6 +331,7 @@ impl PageCache {
     /// of this engine reads any more.
     pub(crate) fn retain_snapshot(&self, snapshot: u64) {
         let mut cache = self.0.lock().unwrap();
+        self.2.lock().unwrap().unretire(snapshot);
         let stale: Vec<PageKey> = cache
             .iter()
             .filter(|(key, _)| key.snapshot != snapshot)
@@ -310,6 +346,21 @@ impl PageCache {
         let mut cache = self.0.lock().unwrap();
         self.1.fetch_add(1, Ordering::AcqRel);
         cache.clear();
+    }
+
+    /// No searcher of this engine reads `snapshot` any more: drops its searches, and
+    /// stores none of it from now on (see [`RetiredSnapshots`]).
+    pub(crate) fn retire(&self, snapshot: u64) {
+        let mut cache = self.0.lock().unwrap();
+        self.2.lock().unwrap().retire(snapshot);
+        let stale: Vec<PageKey> = cache
+            .iter()
+            .filter(|(key, _)| key.snapshot == snapshot)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            cache.pop(&key);
+        }
     }
 
     #[cfg(test)]
