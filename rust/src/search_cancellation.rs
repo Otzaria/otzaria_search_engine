@@ -27,10 +27,10 @@ use crate::api::search_engine::SemanticError;
 pub(crate) use otzaria_semantic_search::cancellation::CancellationToken as SearchCancellation;
 
 /// What a token holds without the sidecar: a flag of the same shape, since a search there is
-/// never more than its lexical fallback.
+/// never more than its lexical fallback. Shared by clones, as the sidecar's.
 #[cfg(not(feature = "semantic-integration"))]
-#[derive(Debug, Default)]
-pub(crate) struct SearchCancellation(std::sync::atomic::AtomicBool);
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SearchCancellation(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 #[cfg(not(feature = "semantic-integration"))]
 impl SearchCancellation {
@@ -62,11 +62,17 @@ pub(crate) enum SearchCheckpoint {
     /// painted.
     #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
     Painting,
+    /// A semantic page has been painted and is about to be marked as shown.
+    #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
+    ReturnPage,
     /// A lexical fallback's page is ready: before it is returned.
     Fallback,
     /// A passage highlight is about to embed the clauses of one more line.
     #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
     Highlight,
+    /// One text in an embedding batch is encoded; the unfinished batch remains private.
+    #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
+    Embedded,
 }
 
 /// End the search at `checkpoint` if its token has been cancelled.

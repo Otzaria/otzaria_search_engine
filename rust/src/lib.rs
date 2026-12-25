@@ -1,4 +1,8 @@
+#[cfg(test)]
+mod allocation_counter;
 pub mod api;
+// Source emphasis, with the original token positions retained for scoped searches.
+mod bold_text;
 // מספרי הספרים וסדר הקטלוג/הדורות — מחוץ ל-crate::api כדי ש-FRB לא ינסה לגזור לו bindings.
 mod book_order;
 #[cfg(test)]
@@ -12,15 +16,19 @@ mod cross_line_tests;
 mod derived_columns;
 mod display_highlight;
 mod doc_store;
+mod first_hit;
 #[cfg(feature = "flutter-bridge")]
 mod frb_generated;
 mod highlight_cache;
 mod highlight_matcher;
+// Byte-budgeted, cancellable hydration of result pages.
+mod hydration;
 mod id_lookup;
 mod pdf_layout;
 #[cfg(test)]
 mod pdf_page_tests;
 // Display metadata only: note boundaries never enter a token, hash or semantic chunk.
+mod note_positions;
 mod note_spans;
 mod quote_expansion;
 #[cfg(test)]
@@ -36,6 +44,9 @@ mod term_automaton;
 mod term_automaton_equivalence_tests;
 // סינון "תחת אותה כותרת" (חיתוך sectionId) — מחוץ ל-crate::api כדי ש-FRB
 // לא ינסה לגזור לו bindings.
+#[cfg(test)]
+mod line_range_tests;
+mod line_ranges;
 mod section_scope;
 // מודול tantivy פנימי — מחוץ ל-crate::api כדי ש-FRB לא ינסה לגזור לו bindings.
 mod hebrew_tokenizer;
@@ -50,6 +61,13 @@ mod indexing_parity_tests;
 mod magic;
 mod negative_query;
 mod page_cache;
+// The identity of a benchmark run; `rust/tests` include it too, through `#[path]`.
+#[cfg(test)]
+mod perf_manifest;
+// Bounds on page sizes and query budgets one request may ask for.
+mod request_limits;
+// Opt-in per-request stage timings; `api::diagnostics` turns it on and drains it.
+mod request_trace;
 // מילוני ההרחבה של החיפוש המתקדם (תרגום ארמי↔עברי, פענוח ראשי-תיבות) —
 // מחוץ ל-crate::api כדי ש-FRB לא ינסה לגזור להם bindings.
 mod lexical_cancellation;
@@ -67,6 +85,7 @@ pub mod indexing_diagnostics;
 mod library_indexing;
 #[cfg(test)]
 mod library_indexing_tests;
+mod memory_budget;
 mod sqlite_host;
 // רג'קס מהמשתמש (`/…/`): ניתוח, קמפול מוגבל-גודל וחיפוש שורות — מחוץ ל-crate::api כדי ש-FRB
 // לא ינסה לגזור לו bindings.
@@ -121,6 +140,8 @@ mod search_cancellation;
 // release index is built by one build and opened by all of them. Public for the Rust side
 // alone: the tests and tools hold the recipe to the one a model publishes.
 pub mod semantic_keys;
+#[cfg(test)]
+mod semantic_prep_golden_tests;
 pub mod semantic_source;
 
 // Offline rebuild from a verified released index and its authoritative library DB.

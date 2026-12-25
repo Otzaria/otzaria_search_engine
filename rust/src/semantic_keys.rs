@@ -73,6 +73,18 @@ pub fn pardes_chunking() -> ChunkerConfig {
     }
 }
 
+/// Frozen Daas profile supported by the remote model catalogue.
+/// The persisted Meivin key column is deliberately unchanged.
+pub fn daas_p256_chunking() -> ChunkerConfig {
+    ChunkerConfig {
+        chunking_version: 3,
+        embedding_text_version: 3,
+        normalization_version: 4,
+        max_windows_per_line: 255,
+        ..production_chunking()
+    }
+}
+
 /// Candidate recipe. Published legacy vectors keep their original runtime recipe.
 pub fn next_production_chunking() -> ChunkerConfig {
     ChunkerConfig {
@@ -86,7 +98,7 @@ pub fn next_production_chunking() -> ChunkerConfig {
 /// Every recipe currently supported by the application's live resolver. Keep this
 /// closed independently of offline build recipes: registering a plan does not prove
 /// that the interactive resolver can recompute that recipe's keys on a device.
-pub fn keyed_chunkings() -> [ChunkerConfig; 4] {
+pub fn keyed_chunkings() -> [ChunkerConfig; 5] {
     let production = production_chunking();
     let anchor = production.anchor();
     [
@@ -94,6 +106,7 @@ pub fn keyed_chunkings() -> [ChunkerConfig; 4] {
         anchor,
         pardes_chunking(),
         next_production_chunking(),
+        daas_p256_chunking(),
     ]
 }
 
@@ -134,17 +147,86 @@ pub fn column_values(lines: &[LineRef<'_>]) -> Vec<u64> {
 }
 
 pub fn column_values_with_notes(lines: &[LineRef<'_>], notes: &[Vec<String>]) -> Vec<u64> {
+    column_values_with_note_slices(lines, notes)
+}
+
+/// [`column_values_with_notes`] over borrowed note lists.
+pub fn column_values_with_note_slices<N: AsRef<[String]> + Sync>(
+    lines: &[LineRef<'_>],
+    notes: &[N],
+) -> Vec<u64> {
     assert_eq!(lines.len(), notes.len());
     if production_chunking().embedding_text_version != 4 {
         return column_values(lines);
     }
+    keys_with_notes(&PRODUCTION_CHUNKER, lines, notes)
+}
+
+fn keys_with_notes<N: AsRef<[String]> + Sync>(
+    chunker: &Chunker,
+    lines: &[LineRef<'_>],
+    notes: &[N],
+) -> Vec<u64> {
     (0..lines.len())
         .into_par_iter()
         .map(|index| {
-            PRODUCTION_CHUNKER
-                .embedded_windows_with_notes(lines, index, &notes[index])
+            chunker
+                .embedded_windows_with_notes(lines, index, notes[index].as_ref())
                 .first()
                 .map_or(0, |window| ChunkKey::of(&window.text).column_value())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    static INDEX_CHUNKING: std::cell::RefCell<Option<ChunkerConfig>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The recipe books' chunkKey columns are prepared under: [`production_chunking`], or in tests
+/// one set on the preparing thread by [`with_index_chunking`].
+pub(crate) fn index_chunking() -> ChunkerConfig {
+    #[cfg(test)]
+    if let Some(chunking) = INDEX_CHUNKING.with(|chunking| chunking.borrow().clone()) {
+        return chunking;
+    }
+    production_chunking()
+}
+
+#[cfg(test)]
+pub(crate) fn with_index_chunking<T>(chunking: ChunkerConfig, run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            INDEX_CHUNKING.with(|chunking| chunking.borrow_mut().take());
+        }
+    }
+    INDEX_CHUNKING.with(|current| *current.borrow_mut() = Some(chunking));
+    let _reset = Reset;
+    run()
+}
+
+/// [`column_values_with_note_slices`] under `chunking`, one of [`index_chunking`]'s recipes.
+pub(crate) fn column_values_under<N: AsRef<[String]> + Sync>(
+    chunking: &ChunkerConfig,
+    lines: &[LineRef<'_>],
+    notes: &[N],
+) -> Vec<u64> {
+    if *chunking == production_chunking() {
+        return column_values_with_note_slices(lines, notes);
+    }
+    assert_eq!(lines.len(), notes.len());
+    let chunker = Chunker::new(chunking.clone()).expect("a recipe the sidecar implements");
+    if chunking.embedding_text_version == 4 {
+        return keys_with_notes(&chunker, lines, notes);
+    }
+    (0..lines.len())
+        .into_par_iter()
+        .map(|index| {
+            chunker
+                .embedded_text(lines, index)
+                .map_or(0, |text| ChunkKey::of(&text).column_value())
         })
         .collect()
 }
@@ -972,12 +1054,18 @@ mod tests {
                 WINDOWS_CHUNKING_IDENTITY,
                 PUBLISHED_CHUNKING_IDENTITY,
                 pardes_chunking().identity(),
-                next_production_chunking().identity()
+                next_production_chunking().identity(),
+                daas_p256_chunking().identity()
             ]
         );
         assert_eq!(
             keyed_chunking(PUBLISHED_CHUNKING_IDENTITY),
             Some(production_chunking().anchor())
+        );
+        assert_eq!(daas_p256_chunking().identity(), 5649720201833056504);
+        assert_eq!(
+            keyed_chunking(5649720201833056504),
+            Some(daas_p256_chunking())
         );
         assert_eq!(keyed_chunking(PUBLISHED_CHUNKING_IDENTITY ^ 1), None);
         assert_eq!(

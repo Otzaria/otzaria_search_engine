@@ -79,6 +79,64 @@ full-phrase ECMAScript regexes with multiple word gaps can otherwise freeze the
 rendering isolate on a short near miss. Every native generator supplies a
 matcher; the nullable field only preserves manually constructed Dart fixtures.
 
+## Search within source-bold text
+
+Lexical exact, advanced, fuzzy, smart-lexical and user-regex requests accept an
+optional `boldOnly` argument. Omitted, `null` and `false` keep the existing
+whole-text behavior. `true` limits that request to source emphasis: `<b>`,
+`<strong>`, headings `<h1>` through `<h6>`, and inline `font-weight` of `bold`
+or 600–900. An explicit normal weight removes inherited emphasis. Reader font
+preferences, external CSS, PDF glyph weight and semantic similarity do not
+provide this source metadata.
+
+The option applies before collecting counts, facets, book counts, grouped
+results and pages. Token positions and offsets remain those of the full line:
+`<b>אור</b> טקסט <b>עולם</b>` cannot become the adjacent phrase `אור עולם`,
+whereas whitespace alone between two bold words does not separate the phrase.
+Advanced word distances still count the intervening ordinary words. Negative
+clauses use the same selected source scope. Vocalization flags remain
+independent. Cross-line matches require emphasized tokens at both real line
+edges. Snippets choose and paint the matching emphasized occurrence, even when
+the same word occurs earlier in ordinary text. Line regexes preserve the full
+line's anchor context while bounding consumed matches to emphasized spans;
+their returned ranges remain UTF-16 offsets in the original displayed line.
+
+Text-book ingestion carries source styles across lines and bounded streaming
+windows, resetting that state for each book. The original line boundaries and
+IDs remain intact. Standalone document inputs describe their own markup scope.
+
+`supportsBoldTextSearch()` reports whether the opened index has these fields.
+New indexes use schema **12**, appending `textBold`, `textBoldVocalized`,
+`boldSpans` and `lineEdgeBold` to schema 11. Text/line recipes and existing field
+IDs are unchanged. Schemas **10** and **11** remain readable and writable with
+their original metadata and schema; opening or incrementally writing one does
+not partially upgrade it. A bold-only request on either older schema fails
+with `bold_text_search_requires_rebuild`. Ordinary searches continue working.
+Build a new index from the original HTML to enable the capability, and install
+the compatible engine before distributing that index. Engines that support at
+most schema 11 cannot open schema 12. No index is automatically deleted or
+rebuilt, and this change does not publish an engine release.
+
+The optional Dart parameter preserves existing calls. Rust callers explicitly
+pass `None` to preserve their previous scope. Applications should test the
+capability and offer their existing rebuild action with a translated message;
+the raw engine error and schema number are not user-facing copy. Generic
+display-highlight-pattern helpers preserve their existing whole-text defaults.
+Their index-backed generators also accept `boldOnly`, selecting the same term
+dictionary as the search and keeping the two scopes separate in their cache.
+For a scoped request, use `matcher.findMatchesInBold` or
+`findWordMatchesInBold` on original HTML; regex matchers also expose
+`findMatchesInBold`. These calls filter source tokens before phrase resolution
+and return the original HTML's UTF-16 offsets, without changing a matcher shared
+by another request.
+
+When the reader handles a single line from multi-line markup, compute
+`sourceBoldRangesForLines` once from that book's original line list and pass
+the corresponding `sourceRanges` to the scoped matcher. An explicit empty
+list means no bold text; supplied ranges are validated and are not reparsed
+from possibly transformed HTML. Invalidate them when the source content changes,
+and map them through the reader's offset map when removing marks or notes.
+
 ## Footnotes in result snippets
 
 Snippet HTML preserves explicit footnote bodies and their markers separately:
@@ -109,11 +167,12 @@ Offsets are mapped from the original HTML, so identical words in the main text
 and a note cannot cause the main text to be reclassified. Invalid or mismatched
 annotation metadata falls back to the existing unannotated snippet.
 
-New indexes use schema **11**, which appends the optional, stored-only
-`noteSpans` field. This engine also opens and writes schema **10** with its exact
-existing schema and metadata; opening it does not upgrade, delete, or rebuild
-it. Stored schema-10 text has already lost its HTML provenance: a new schema-11
-index built from the original source is needed to restore annotations there.
+Schema **11** introduced the optional, stored-only `noteSpans` field, retained
+by schema 12. This engine also opens and writes schemas **10** and **11** with
+their exact existing schemas and metadata; opening them does not upgrade,
+delete, or rebuild them. Stored schema-10 text has already lost its HTML
+provenance: a new index built from the original source is needed to restore
+annotations there.
 For `LibraryDb` text the original row can supply provenance at search time,
 but only after both `lineCheck` and the available `lineHash` validate it.
 A stale or unavailable row is never decorated as the old indexed layout.
@@ -325,6 +384,76 @@ Keeping the set, all on `SearchEngine` and all cheap except where noted:
 `SemanticStatus` reports the open set's `vectorsLibraryVersion`,
 `vectorSegments` and `needsCompaction`.
 
+### Nearest passages for several points
+
+`searchSemantic` answers one query for the search screen. A tool beside the
+reader — the passages near the section being read, or near a group of sources —
+needs the vector set itself: the live lines nearest several texts at once,
+without a lexical half or snippets. These calls use an opened set:
+
+| call | does |
+| --- | --- |
+| `semanticQueryTokens` | how long each text is as a query (role prefix and special tokens included), the cap a query is cut at, and what an empty query counts: for cutting a long passage into windows that each fit. Up to 5,000 texts |
+| `semanticNearest` | up to 64 points — texts embedded as queries or passages, or vectors of the set's width — scanned in groups to bound memory. Each vector resolves to live lines under `searchSemantic`'s window and alias penalties |
+| `semanticEmbed` | 1–64 supplied texts encoded as queries or passages, with one normalized float32 vector per text and the model/role metadata for that batch |
+
+```dart
+final response = await engine.semanticNearest(
+  input: SemanticNearestInput(
+    points: windows
+        .map((text) => SemanticPoint(text: text, asPassage: false, vector: null))
+        .toList(),
+    topK: 60,
+    facets: const [],
+    exclude: [
+      SemanticLineSpan(filePath: book, fromSegment: from, toSegment: to),
+    ],
+    minScore: null,
+    pool: SemanticPool.best,
+    maxCandidates: 600,
+    rescore: true,
+  ),
+  cancellation: token,
+);
+```
+
+`SemanticPool.best` combines the top vectors from each point and keeps up to
+`maxCandidates` by their best score across all points. It returns each resolved
+line once, with the winning point. Set `rescore` to include each point's score
+for the line. `SemanticPool.perPoint` returns a list per point. A hit carries
+the line's `filePath`, `id`, `segment`, `title`, `reference` and
+`matchedWindow`, not its text: read that with `getDocumentById`. A vector point
+is scaled to unit length. The response says which generation of the set it
+read, and how long embedding, scanning, resolving and rescoring took.
+
+`facets` restricts the live books as in `searchSemantic`. An optional nonempty
+`bookPaths` list intersects that scope with exact index keys before selecting
+the nearest candidates. The same scan plan
+includes texts copied into an admitted book after the vectors were built when
+the index has the matching chunk-key column and the plan is available.
+`semanticQueryTokens` needs a backend with a tokenizer.
+
+`semanticEmbed(texts: texts, asPassage: false, cancellation: token)` returns a
+`SemanticEmbeddingBatch`. `asPassage: false` uses exactly the cached query encoding
+that `semanticNearest` uses; `true` applies the installed set's passage recipe and
+passage runtime. The host must make the corresponding model available first. The
+call never downloads a model, reads book text, or changes stored library vectors.
+
+Each raw input must contain non-whitespace text and be at most 20,000 UTF-16 code
+units. Validation does not trim or rewrite the inputs. The selected recipe still
+performs its normal text normalization and role prefixing. Each result is a finite,
+L2-normalized float32 vector of `embeddingDim` elements, in input order; it is not
+a decoded quantized vector from the installed set. `asPassage`, `modelFamilyId`,
+`maxTokens`, `generation` and `vectorsLibraryVersion` describe that same batch.
+`maxTokens` is the selected role's sequence cap, including prefix/special tokens;
+longer inputs are truncated by the encoder, not automatically split into windows.
+
+A failure or cancellation returns no prefix of a batch. Cancellation is checked
+between encoder invocations and before returning. A model-session replacement or
+vector-generation change discards the batch with `vectorsBusy`. A batch is only
+comparable with vectors of the same model family and recipe; the plugin host also
+applies its consent, permission, lifetime and scheduling rules.
+
 Every refusal names every field that disagreed, and leaves the set and the
 session as they were. It is a `SemanticError`, whose `kind` says which refusal
 it was (see "Telling failures apart" below). An opened set is read-only:
@@ -366,12 +495,12 @@ On the application's path:
 | `onnxRuntimeMissing`, `onnxRuntimeUnusable` | `openSemanticArtifact` | no ONNX Runtime where one is looked for, `onnxRuntimePath` first, or one that does not load (see "The ONNX Runtime library") |
 | `backendNotInBuild` | `openSemanticArtifact` | this build has no ONNX backend, as on Android and iOS |
 | `sessionConflict` | `openSemanticArtifact`, `configureSemantic` | another session is open: `disableSemantic` first |
-| `vectorsBusy` | installing, compacting, verifying | another install or compaction of the set is running, with `field` `vectors_dir`: nothing was changed, and an open session keeps serving; try again once it has finished. Verifying, an install replaced what the check read: nothing was condemned, verify again |
+| `vectorsBusy` | installing, compacting, verifying, `semanticNearest`, `semanticEmbed` | an install or compaction is running or replaced the generation being read, or an embedding batch's model session changed. The affected call can be retried once it finishes |
 | `readOnlySession` | the calls that build vectors | refused on an opened set; nothing to fix |
-| `notConfigured`, `featureNotInBuild` | `state`, `fallbackKind` | no session is open, or the build has no semantic support |
+| `notConfigured`, `featureNotInBuild` | `state`, `fallbackKind`, `semanticNearest`, `semanticQueryTokens`, `semanticEmbed` | no session is open, or the build has no semantic support. `semanticNearest` and `semanticEmbed` also need an installed set, not a session built on the device |
 | `queryFailed` | `fallbackKind` | the semantic half of that one search failed; its lexical results were served |
-| `cancelled` | `searchSemantic`, and the calls that install, compact, verify, count or list covered books | its `SemanticCancellationToken` was cancelled (see "Cancelling a search"): nothing failed, and nothing changed |
-| `invalidInput` | `openSemanticArtifact`, `configureSemantic`, `searchSemantic`, `compactSemanticVectors` | a value the call cannot take, a ranking option or a compaction threshold out of its range among them: fix the call |
+| `cancelled` | `searchSemantic`, `semanticNearest`, `semanticEmbed`, and the calls that install, compact, verify, count or list covered books | its `SemanticCancellationToken` was cancelled (see "Cancelling a search"): nothing failed, and nothing changed |
+| `invalidInput` | `openSemanticArtifact`, `configureSemantic`, `searchSemantic`, `semanticNearest`, `semanticQueryTokens`, `semanticEmbed`, `compactSemanticVectors` | a value the call cannot take, a point that is not one text or one vector of the set's width, a ranking option or a compaction threshold out of its range among them: fix the call |
 | `internal` | any call | a fault, including the lexical index failing under `searchSemantic`: report `message` |
 
 The development path adds `reindexRequired`, and the states `empty` (nothing
@@ -493,6 +622,53 @@ a time: the strategy and RRF's `k` first, since RRF needs no calibration of
 either side's scores, then the alphas, BM25's `k`, the threshold and the
 bonuses. That is what this option is for: the runs, and the tuning after them,
 happen from the application, without a release of the engine.
+
+### Ordering semantic results before paging
+
+`searchSemantic` accepts an optional `order: ResultsOrder`. Omitting it, or
+passing `ResultsOrder.relevance`, keeps the existing incremental relevance
+ranking. `ResultsOrder.catalogue` and `ResultsOrder.generation` collect the
+entire bounded candidate session before returning the first page, then use the
+same `setBookOrder` mapping as lexical search. Generation ties use catalogue
+order, followed by the line ID; books absent from the mapping follow mapped
+books. Grouping still chooses its representative by relevance and keeps its
+members with it; the display order sorts those representatives.
+
+The candidate window remains capped at **10,000**, not the whole corpus.
+`countsAreExact` stays false for sidecar-backed responses, and
+`candidateWindowTruncated` reports that the cap prevented further expansion,
+including when an expansion lands exactly on the cap. A client must show this
+limit when it describes the completeness of a chronological result list.
+Collecting before paging can take longer than the first relevance page; the
+same cancellation token remains effective throughout collection.
+
+Use one `paginationSessionId` for the pages of a search. Display order, the
+book-order mapping's epoch and the normalized votes identify an ordered
+session. If any of them changes before a continuation, `sessionRestarted`
+tells the caller to restart at offset zero rather than combine two orders.
+The lexical fallback applies the requested order before pagination as well.
+
+### Marks on shown results
+
+`votes` carries the user's marks on lines: the search runs with the query moved
+toward the passages marked relevant and away from those marked not. When the
+marks of a continuation change, the results not yet shown are ranked again and
+the pages shown keep their order. A first page with marks, such as marks
+carried into an edited search, is ranked by them from the top. Send the full set
+of current marks on each request. Omit `votes` or pass an empty list to clear
+them. If the list marks a line more than once, its last mark wins.
+Lexical-only searches ignore marks.
+
+```dart
+final next = await engine.searchSemantic(
+  query: query,
+  // ... the other parameters, offset past the shown pages ...
+  votes: [
+    SemanticVote(filePath: liked.filePath, id: liked.id, relevant: true),
+  ],
+  cancellation: token,
+);
+```
 
 ### The model
 
@@ -832,7 +1008,8 @@ bytes separately. Neither buffers nor reservations are a process RSS limit.
 
 `python3 tool/measure_indexing_responsiveness.py --base <checkout> --head <checkout> --out <empty-output-directory>` runs the same synthetic fixture on two
 revisions, with two-core/full-affinity and economy/normal cases. It builds
-release binaries in separate target directories and alternates their order over
+release binaries in one shared target directory (`CARGO_TARGET_DIR` if set)
+and alternates their order over
 two repetitions, with 12,000 lines per book. The binary hashes are recorded and
 missing head diagnostics reject a stale-build comparison. The
 JSON artifacts report warm-cache search p95/p99 during indexing, throughput,

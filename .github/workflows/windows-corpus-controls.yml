@@ -1,0 +1,36 @@
+name: Windows corpus harness controls
+
+on:
+  pull_request:
+    paths:
+      - 'tool/windows_corpus/**'
+      - '.github/workflows/windows-corpus-controls.yml'
+      - '.github/workflows/windows-corpus-benchmark.yml'
+  push:
+    branches: [refactor]
+    paths:
+      - 'tool/windows_corpus/**'
+      - '.github/workflows/windows-corpus-controls.yml'
+      - '.github/workflows/windows-corpus-benchmark.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-corpus-controls-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stdlib-controls:
+    name: Stdlib measurement controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run portable parser and process-admission controls
+        run: python -B -m unittest discover -s tool/windows_corpus -p 'test_*.py' -v

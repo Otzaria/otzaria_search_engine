@@ -93,6 +93,8 @@ use tantivy::columnar::Column;
 use tantivy::schema::{Facet, Field, IndexRecordOption, Value};
 use tantivy::{DocAddress, DocSet, Searcher, TantivyDocument, Term, TERMINATED};
 
+mod ranges;
+
 /// How many books' line maps are kept between searches, and how many lines they hold at
 /// most: some 12 bytes a line. A page's hits are spread over hundreds of books.
 const BOOK_CACHE: usize = 4096;
@@ -108,6 +110,27 @@ pub(crate) type LibraryGeneration = [crate::line_source::SourceGeneration; 3];
 
 /// How many filters' scan plans are kept between searches, for one generation of the index.
 const PLAN_CACHE: usize = 16;
+
+/// Runs a semantic search's parallel planning and resolving on a pool of its own. On Rayon's
+/// global pool, which also builds every lexical search's results, a cold plan kept all the
+/// workers busy, and a lexical search started meanwhile waited for the whole plan. A caller
+/// already on a pool's worker keeps the pool it chose.
+fn on_semantic_pool<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    if rayon::current_thread_index().is_some() {
+        return work();
+    }
+    let pool = POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|index| format!("semantic-plan-{index}"))
+            .build()
+            .ok()
+    });
+    match pool {
+        Some(pool) => pool.install(work),
+        None => work(),
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -179,6 +202,7 @@ pub(crate) struct ResolverCache {
     /// The most recent filters: a complete plan, or `None` after window-budget overflow.
     /// Both outcomes share the same bound, so unsuccessful filters cannot grow without limit.
     plans: Option<LruCache<PlanKey, CachedPlan>>,
+    range_plans: ranges::RangePlanCache,
     /// The plan of unfiltered searches, by view; `None` when they go unplanned.
     library: Option<(u64, Option<Arc<ScanPlan>>)>,
     /// How many books' postings plans walked in this generation.
@@ -293,6 +317,7 @@ impl ResolverCache {
     /// Let go of every plan, when the view they were made with is let go.
     pub(crate) fn forget_plans(&mut self) {
         self.plans = None;
+        self.range_plans = ranges::RangePlanCache::default();
         self.library = None;
     }
 
@@ -312,6 +337,66 @@ pub(crate) struct BookDirectory {
 struct BookInfo {
     facets: Arc<[String]>,
     is_pdf: bool,
+}
+
+/// What [`BookInfo`] is read from in one segment, opened once for all its books.
+struct BookInfoReaders<'a> {
+    searcher: &'a Searcher,
+    facets: tantivy::fastfield::FacetReader,
+    is_pdf_field: Field,
+    /// The `isPdf` column; `None` reads the stored document, for an index that stores it.
+    is_pdf: Option<Column<bool>>,
+}
+
+impl<'a> BookInfoReaders<'a> {
+    fn open(searcher: &'a Searcher, segment_ord: u32) -> Result<Self, ResolveError> {
+        let reader = searcher.segment_reader(segment_ord);
+        let schema = searcher.schema();
+        let is_pdf_field = schema.get_field("isPdf").map_err(index_error)?;
+        let entry = schema.get_field_entry(is_pdf_field);
+        let is_pdf = if entry.is_stored() || !entry.is_fast() {
+            None
+        } else {
+            reader
+                .fast_fields()
+                .column_opt::<bool>("isPdf")
+                .map_err(index_error)?
+        };
+        Ok(Self {
+            searcher,
+            facets: reader.facet_reader("topics").map_err(index_error)?,
+            is_pdf_field,
+            is_pdf,
+        })
+    }
+
+    fn book_info(&self, address: DocAddress) -> Result<BookInfo, ResolveError> {
+        let mut facet = Facet::default();
+        let mut facets = Vec::new();
+        for ord in self.facets.facet_ords(address.doc_id) {
+            self.facets
+                .facet_from_ord(ord, &mut facet)
+                .map_err(index_error)?;
+            facets.push(facet.to_string());
+        }
+        facets.sort();
+        facets.dedup();
+        let is_pdf = match &self.is_pdf {
+            Some(column) => column.first(address.doc_id),
+            None => {
+                let document: TantivyDocument =
+                    crate::doc_store::load_document(self.searcher, address).map_err(index_error)?;
+                document
+                    .get_first(self.is_pdf_field)
+                    .and_then(|value| value.as_bool())
+            }
+        }
+        .unwrap_or(false);
+        Ok(BookInfo {
+            facets: facets.into(),
+            is_pdf,
+        })
+    }
 }
 
 type AnchorPositions = Vec<(u64, u32)>;
@@ -451,6 +536,7 @@ pub(crate) struct LiveResolver<'a> {
     /// The plan of each filter this search planned, by [`plan_key`]: a search can query
     /// the foundational books besides its own filter, and each query reads its own plan.
     plans: Vec<(String, Arc<ScanPlan>)>,
+    range_plans: Vec<(String, Arc<ranges::RangePlan>)>,
     /// What the ranking takes off a short line found through an alias, so that the best
     /// hit of a line is chosen as the coordinator will score it.
     alias_penalty: f32,
@@ -511,6 +597,7 @@ impl<'a> LiveResolver<'a> {
         if geometry != production_chunking()
             && geometry != production_chunking().anchor()
             && chunking != crate::semantic_keys::next_production_chunking()
+            && chunking != crate::semantic_keys::daas_p256_chunking()
         {
             return Err(index_error(
                 "live resolver does not support this chunk geometry",
@@ -558,6 +645,7 @@ impl<'a> LiveResolver<'a> {
             recomputed_anchors: Mutex::new(HashMap::new()),
             library: None,
             plans: Vec::new(),
+            range_plans: Vec::new(),
             alias_penalty: otzaria_semantic_search::config::profiles::DEFAULT_ALIAS_PENALTY,
         })
     }
@@ -724,8 +812,10 @@ impl<'a> LiveResolver<'a> {
         if wanted.is_empty() {
             return Ok(());
         }
-        let read = recompute_window_keys_at_with(&self.searcher, &wanted, &self.chunker)
-            .map_err(index_error)?;
+        let read = on_semantic_pool(|| {
+            recompute_window_keys_at_with(&self.searcher, &wanted, &self.chunker)
+        })
+        .map_err(index_error)?;
         let mut cache = self
             .library
             .map(|_| self.cache.lock().unwrap_or_else(PoisonError::into_inner));
@@ -786,15 +876,17 @@ impl<'a> LiveResolver<'a> {
             .collect();
         names.sort_unstable();
         names.dedup();
-        let books: HashMap<&str, Arc<BookLines>> = names
-            .into_par_iter()
-            .filter_map(|name| {
-                if cancel.is_cancelled() {
-                    return None;
-                }
-                Some((name, self.book(name).ok()??))
-            })
-            .collect();
+        let books: HashMap<&str, Arc<BookLines>> = on_semantic_pool(|| {
+            names
+                .into_par_iter()
+                .filter_map(|name| {
+                    if cancel.is_cancelled() {
+                        return None;
+                    }
+                    Some((name, self.book(name).ok()??))
+                })
+                .collect()
+        });
 
         let mut wanted: Vec<(Arc<BookLines>, usize)> = Vec::new();
         let mut repeating: Vec<(Arc<BookLines>, usize, usize)> = Vec::new();
@@ -836,8 +928,10 @@ impl<'a> LiveResolver<'a> {
             .filter(|(book, _, _)| unique.insert(&book.name))
             .map(|(book, _, _)| book)
             .collect();
-        repeat_books.par_iter().for_each(|book| {
-            self.repeats(book);
+        on_semantic_pool(|| {
+            repeat_books.par_iter().for_each(|book| {
+                self.repeats(book);
+            })
         });
         for (book, position, room) in &repeating {
             let Some(value) = self.repeat_value(book.docs[*position]) else {
@@ -891,7 +985,9 @@ impl<'a> LiveResolver<'a> {
             .iter()
             .map(|(book, position)| (book.docs.as_slice(), *position))
             .collect();
-        match recompute_chunk_keys_at_with(&self.searcher, &lines, &self.chunker) {
+        match on_semantic_pool(|| {
+            recompute_chunk_keys_at_with(&self.searcher, &lines, &self.chunker)
+        }) {
             Ok(keys) => self.remember_keys(
                 lines
                     .iter()
@@ -970,11 +1066,29 @@ impl<'a> LiveResolver<'a> {
                 }
             }
         }
-        // A stored document read per book, its block decompressed: most of the cost.
-        let books = first
-            .into_par_iter()
-            .map(|(name, address)| Ok((name, self.book_info(address)?)))
-            .collect::<Result<HashMap<_, _>, ResolveError>>()?;
+        // Each segment's readers are opened once: opening them per book cost seconds.
+        let mut by_segment: HashMap<u32, Vec<(Arc<str>, DocAddress)>> = HashMap::new();
+        for (name, address) in first {
+            by_segment
+                .entry(address.segment_ord)
+                .or_default()
+                .push((name, address));
+        }
+        let books = on_semantic_pool(|| {
+            by_segment
+                .into_par_iter()
+                .map(|(segment_ord, books)| {
+                    let readers = BookInfoReaders::open(&self.searcher, segment_ord)?;
+                    books
+                        .into_iter()
+                        .map(|(name, address)| Ok((name, readers.book_info(address)?)))
+                        .collect::<Result<Vec<_>, ResolveError>>()
+                })
+                .collect::<Result<Vec<_>, ResolveError>>()
+        })?
+        .into_iter()
+        .flatten()
+        .collect();
         let directory = Arc::new(BookDirectory { books });
         self.cache
             .lock()
@@ -987,33 +1101,7 @@ impl<'a> LiveResolver<'a> {
     /// What one of a book's documents says of the book: its facets, sorted, and whether it
     /// is a PDF.
     fn book_info(&self, address: DocAddress) -> Result<BookInfo, ResolveError> {
-        let reader = self.searcher.segment_reader(address.segment_ord);
-        let facet_reader = reader.facet_reader("topics").map_err(index_error)?;
-        let mut facet = Facet::default();
-        let mut facets = Vec::new();
-        for ord in facet_reader.facet_ords(address.doc_id) {
-            facet_reader
-                .facet_from_ord(ord, &mut facet)
-                .map_err(index_error)?;
-            facets.push(facet.to_string());
-        }
-        facets.sort();
-        facets.dedup();
-        let document: TantivyDocument =
-            crate::doc_store::load_document(&self.searcher, address).map_err(index_error)?;
-        let is_pdf_field = self
-            .searcher
-            .schema()
-            .get_field("isPdf")
-            .map_err(index_error)?;
-        let is_pdf = document
-            .get_first(is_pdf_field)
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false);
-        Ok(BookInfo {
-            facets: facets.into(),
-            is_pdf,
-        })
+        BookInfoReaders::open(&self.searcher, address.segment_ord)?.book_info(address)
     }
 
     /// A book's live lines, from its postings and its ids; `None` for a book the index does
@@ -1485,12 +1573,14 @@ impl<'a> LiveResolver<'a> {
                     return Err(ResolveError::Cancelled);
                 }
                 keys.extend(
-                    recompute_chunk_keys_with(
-                        &self.searcher,
-                        &book.docs,
-                        start..(start + 1024).min(book.docs.len()),
-                        &self.chunker,
-                    )
+                    on_semantic_pool(|| {
+                        recompute_chunk_keys_with(
+                            &self.searcher,
+                            &book.docs,
+                            start..(start + 1024).min(book.docs.len()),
+                            &self.chunker,
+                        )
+                    })
                     .map_err(index_error)?,
                 );
             }
@@ -1824,8 +1914,10 @@ impl<'a> LiveResolver<'a> {
         }
         let start = centre.saturating_sub(RECOMPUTE_REACH);
         let end = (centre + RECOMPUTE_REACH + 1).min(book.docs.len());
-        let keys = recompute_chunk_keys_with(&self.searcher, &book.docs, start..end, &self.chunker)
-            .map_err(index_error)?;
+        let keys = on_semantic_pool(|| {
+            recompute_chunk_keys_with(&self.searcher, &book.docs, start..end, &self.chunker)
+        })
+        .map_err(index_error)?;
         found.extend(
             keys.iter()
                 .enumerate()
@@ -2054,12 +2146,15 @@ impl LiveResolver<'_> {
                 let Some(lines) = self.book(name)? else {
                     continue;
                 };
-                let book_keys = recompute_chunk_keys_with(
-                    &self.searcher,
-                    &lines.docs,
-                    0..lines.docs.len(),
-                    &self.chunker,
-                )
+                // LibraryDb text normalization uses Rayon inside this helper too.
+                let book_keys = on_semantic_pool(|| {
+                    recompute_chunk_keys_with(
+                        &self.searcher,
+                        &lines.docs,
+                        0..lines.docs.len(),
+                        &self.chunker,
+                    )
+                })
                 .map_err(index_error)?;
                 let book = books.entry(name.to_string()).or_default();
                 for key in book_keys.into_iter().flatten() {
@@ -2089,6 +2184,10 @@ impl LiveResolver<'_> {
         view: &SetView,
         cancel: &CancellationToken,
     ) -> Result<Option<Arc<ScanPlan>>, ResolveError> {
+        if ranges::active(Some(filters)) {
+            self.plan_ranges(filters, view, cancel)?;
+            return Ok(None);
+        }
         if !self.column {
             return Ok(None);
         }
@@ -2317,24 +2416,26 @@ impl LiveResolver<'_> {
         #[cfg(not(test))]
         let window_limit = LIBRARY_ARRIVALS;
         let window_budget = std::sync::atomic::AtomicUsize::new(0);
-        let read = books
-            .map(|book| {
-                if cancel.is_cancelled() {
-                    return Err(ResolveError::Cancelled);
-                }
-                if window_budget.load(std::sync::atomic::Ordering::Relaxed) > window_limit {
-                    return Ok(None);
-                }
-                let (name, postings) = book?;
-                let arrivals =
-                    self.arrivals(&name, postings, view, window_limit, &window_budget, cancel)?;
-                Ok(match arrivals {
-                    BookArrivals::TooManyWindowOccurrences => None,
-                    arrivals => Some((name, arrivals)),
+        let read = on_semantic_pool(|| {
+            books
+                .map(|book| {
+                    if cancel.is_cancelled() {
+                        return Err(ResolveError::Cancelled);
+                    }
+                    if window_budget.load(std::sync::atomic::Ordering::Relaxed) > window_limit {
+                        return Ok(None);
+                    }
+                    let (name, postings) = book?;
+                    let arrivals =
+                        self.arrivals(&name, postings, view, window_limit, &window_budget, cancel)?;
+                    Ok(match arrivals {
+                        BookArrivals::TooManyWindowOccurrences => None,
+                        arrivals => Some((name, arrivals)),
+                    })
                 })
-            })
-            // Both None (overflow) and Err stop Rayon, dropping every partial result.
-            .collect::<Result<Option<Vec<_>>, ResolveError>>();
+                // Both None (overflow) and Err stop Rayon, dropping every partial result.
+                .collect::<Result<Option<Vec<_>>, ResolveError>>()
+        });
         // Cancellation wins even if a different worker reported overflow first. It must
         // never become a cached backoff for this filter or for the whole library.
         if cancel.is_cancelled() {
@@ -2380,8 +2481,7 @@ impl LiveResolver<'_> {
                 .iter()
                 .flat_map(|(_, unread)| unread.values.iter().map(|(value, _)| *value))
                 .collect();
-            let mut held = view
-                .live_slots(&wanted, cancel)
+            let mut held = on_semantic_pool(|| view.live_slots(&wanted, cancel))
                 .ok_or(ResolveError::Cancelled)?;
             // A short line that shares a neighbour's vector has no slot of its own: it arrives
             // with the vector it shares.
@@ -2399,7 +2499,7 @@ impl LiveResolver<'_> {
                     .collect();
                 if !values.is_empty() {
                     held.extend(
-                        view.live_slots(&values, cancel)
+                        on_semantic_pool(|| view.live_slots(&values, cancel))
                             .ok_or(ResolveError::Cancelled)?,
                     );
                 }
@@ -2828,11 +2928,21 @@ impl CandidateResolver for LiveResolver<'_> {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (self.generation_id(), library).hash(&mut hasher);
         let generation = hasher.finish() & !(1 << 63);
-        if !self.plans.is_empty() {
+        if !self.plans.is_empty() || !self.range_plans.is_empty() {
             generation | 1 << 63
         } else {
             generation
         }
+    }
+
+    fn selected_slots(
+        &self,
+        filters: Option<&SearchFilters>,
+        set_generation: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Vec<otzaria_semantic_search::semantic::resolve::SelectedSlot>>, ResolveError>
+    {
+        self.selected_range_slots(filters, set_generation, cancel)
     }
 
     fn admissible_books(
@@ -2884,6 +2994,10 @@ impl CandidateResolver for LiveResolver<'_> {
         filters: Option<&SearchFilters>,
         cancel: &CancellationToken,
     ) -> Result<Vec<ResolvedLine>, ResolveError> {
+        if ranges::active(filters) {
+            let lines = self.resolve_ranges(hits, filters, cancel)?;
+            return Ok(self.finish_resolved_lines(hits, lines));
+        }
         let mut lines = Vec::new();
         // Deduplicate within each hit; compare adjusted occurrence scores at the end.
         let mut taken: HashSet<DocAddress> = HashSet::new();
@@ -3266,6 +3380,16 @@ impl CandidateResolver for LiveResolver<'_> {
                 }
             }
         }
+        Ok(self.finish_resolved_lines(hits, lines))
+    }
+}
+
+impl LiveResolver<'_> {
+    fn finish_resolved_lines(
+        &self,
+        hits: &[VectorHit],
+        mut lines: Vec<ResolvedLine>,
+    ) -> Vec<ResolvedLine> {
         // Occurrence penalties can change which hit is best for the same source line.
         let score = |line: &ResolvedLine| {
             let hit = &hits[line.hit as usize];
@@ -3291,17 +3415,82 @@ impl CandidateResolver for LiveResolver<'_> {
                 record.window = line.window;
             }
         }
-        Ok(lines)
+        lines
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::api::search_engine::{live_chunk_key_field, SearchEngine, TextStorage};
     use crate::semantic_keys::recompute_chunk_keys;
     use otzaria_semantic_search::semantic::resolve::RecordRef;
     use tantivy::{Index, ReloadPolicy};
+
+    /// Saturating the global pool must not block unrelated tests running in parallel.
+    /// Re-run this one test in its own process, with a small, predictable global pool.
+    pub(crate) fn in_pool_test_process() -> bool {
+        const CHILD: &str = "OTZARIA_SEMANTIC_POOL_TEST";
+        let thread = std::thread::current();
+        let test = thread.name().expect("test harness thread");
+        if std::env::var(CHILD).as_deref() == Ok(test) {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, test)
+            .env("RAYON_NUM_THREADS", "2")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    /// Run actual planning/resolution while both global workers are occupied. The timed
+    /// wait releases them even when a regression sends work back to the global pool.
+    pub(crate) fn with_global_pool_busy<R>(work: impl FnOnce() -> R) -> R {
+        use std::sync::{Barrier, Condvar};
+        use std::time::{Duration, Instant};
+
+        struct Release(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let (released, changed) = &*self.0;
+                *released.lock().unwrap() = true;
+                changed.notify_all();
+            }
+        }
+        let workers = rayon::current_num_threads();
+        let release = Release(Arc::new((Mutex::new(false), Condvar::new())));
+        let started = Arc::new(Barrier::new(workers + 1));
+        for _ in 0..workers {
+            let (release, started) = (Arc::clone(&release.0), Arc::clone(&started));
+            rayon::spawn(move || {
+                started.wait();
+                let (released, changed) = &*release;
+                let guard = released.lock().unwrap();
+                let _ = changed
+                    .wait_timeout_while(guard, Duration::from_secs(10), |released| !*released)
+                    .unwrap();
+            });
+        }
+        started.wait();
+        let clock = Instant::now();
+        let result = work();
+        let elapsed = clock.elapsed();
+        drop(release);
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "semantic work waited {elapsed:?} for the global pool"
+        );
+        result
+    }
 
     /// Successful plans and overflow backoffs must share one bound and refresh their LRU
     /// position on reuse, so changing filters cannot accumulate unbounded negative entries.
@@ -3459,6 +3648,159 @@ mod tests {
         assert_eq!(of(many), (0..31).collect::<Vec<u64>>());
     }
 
+    /// The book directory is built on the semantic pool. With every worker of Rayon's global
+    /// pool busy, as a lexical search's results keep it, building it does not wait for them,
+    /// and a lexical search started during a cold plan does not wait for the plan (#6997).
+    #[test]
+    fn the_book_directory_does_not_wait_for_the_global_pool() {
+        if !in_pool_test_process() {
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+        for (order, key) in [(0, "/books/a.txt"), (1, "/books/b.txt")] {
+            engine
+                .add_text_book_placed(
+                    "ספר".into(),
+                    "/א".into(),
+                    key.into(),
+                    order,
+                    0,
+                    "שורה אחת ארוכה דיה לעמוד לבדה בלי הקשר".into(),
+                    None,
+                    TextStorage::InIndex,
+                    None,
+                )
+                .unwrap();
+            engine.commit().unwrap();
+        }
+        drop(engine);
+        let index = Index::open_in_dir(dir.path()).unwrap();
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .unwrap();
+        let chunk_key = live_chunk_key_field(&index.schema(), dir.path());
+        let cache = Mutex::default();
+        let resolver = LiveResolver::new(reader.searcher(), chunk_key, &cache).unwrap();
+
+        let directory = with_global_pool_busy(|| resolver.directory());
+        assert_eq!(directory.unwrap().books.len(), 2);
+    }
+
+    #[test]
+    fn resolving_hits_does_not_wait_for_the_global_pool() {
+        if !in_pool_test_process() {
+            return;
+        }
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut engine = SearchEngine::new(dir.path().to_str().unwrap());
+        let passage = "שורה ארוכה דיה לעמוד לבדה בלי הקשר";
+        engine
+            .add_text_book_placed(
+                "ספר".into(),
+                "/א".into(),
+                "/books/a.txt".into(),
+                0,
+                0,
+                vec![passage; 32].join("\n"),
+                None,
+                TextStorage::InIndex,
+                None,
+            )
+            .unwrap();
+        engine.commit().unwrap();
+        drop(engine);
+        let index = Index::open_in_dir(dir.path()).unwrap();
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .unwrap();
+        let chunk_key = live_chunk_key_field(&index.schema(), dir.path());
+        let cache = Mutex::default();
+        let resolver = LiveResolver::new(reader.searcher(), chunk_key, &cache).unwrap();
+        let book = resolver.book("/books/a.txt").unwrap().unwrap();
+        let key = recompute_chunk_keys(resolver.searcher(), &book.docs, 0..1).unwrap()[0].unwrap();
+        let hit = VectorHit {
+            score: 1.0,
+            window_penalty: 0.04,
+            applied_penalty: 0.0,
+            key,
+            records: vec![RecordRef {
+                book: Arc::from("/books/a.txt"),
+                hint: 0,
+                window: 0,
+                anchor: None,
+            }],
+            window: 0,
+            seg: 0,
+            slot: 0,
+        };
+        let lines = with_global_pool_busy(|| {
+            resolver
+                .resolve(&[hit], None, &CancellationToken::new())
+                .unwrap()
+        });
+        assert_eq!(lines.len(), 32);
+        assert!(lines.iter().all(|line| line.file_path == "/books/a.txt"));
+    }
+
+    /// Without the key column, a library-backed book reads and normalizes its rows in
+    /// parallel inside the shared text resolver, even though key recomputation is serial.
+    #[test]
+    fn library_coverage_does_not_wait_for_the_global_pool() {
+        if !in_pool_test_process() {
+            return;
+        }
+        let _guard = crate::external_text_tests::guard();
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = dir.path().join("seforim.db");
+        let passage = "שורה ארוכה דיה לעמוד לבדה בלי הקשר";
+        crate::external_text_tests::write_book(&db, 1, &[passage; 32]);
+        crate::api::search_engine::configure_line_source(db.to_string_lossy().into_owned())
+            .unwrap();
+        let index_dir = dir.path().join("index");
+        std::fs::create_dir(&index_dir).unwrap();
+        let mut engine = SearchEngine::new(index_dir.to_str().unwrap());
+        engine
+            .add_text_book_placed(
+                "ספר".into(),
+                "/א".into(),
+                "id:1".into(),
+                0,
+                0,
+                vec![passage; 32].join("\n"),
+                None,
+                TextStorage::LibraryDb,
+                None,
+            )
+            .unwrap();
+        engine.commit().unwrap();
+        drop(engine);
+        let index = Index::open_in_dir(&index_dir).unwrap();
+        let reader = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+            .unwrap();
+        let cache = Mutex::default();
+        let resolver = LiveResolver::new(reader.searcher(), None, &cache).unwrap();
+        assert!(!resolver.has_column());
+        let book = resolver.book("id:1").unwrap().unwrap();
+        let key = recompute_chunk_keys(resolver.searcher(), &book.docs, 0..1).unwrap()[0].unwrap();
+        let coverage = with_global_pool_busy(|| {
+            resolver
+                .coverage(&[key.column_value()], &CancellationToken::new())
+                .unwrap()
+        });
+        assert_eq!(coverage.keyed_lines, 32);
+        assert_eq!(coverage.covered_lines, 32);
+        assert_eq!(coverage.covered_books, ["id:1"]);
+        crate::line_source::reset_for_tests();
+    }
+
     /// A line of 300 distinct words, some 2,000 characters: six windows.
     fn long_line(seed: &str) -> String {
         (0..300)
@@ -3559,6 +3901,63 @@ mod tests {
                 0,
             );
             let found = pardes
+                .resolve(&[hit], None, &CancellationToken::new())
+                .unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].window, window.ordinal);
+        }
+        let mut again = LiveResolver::new(reader.searcher(), column, &cache).unwrap();
+        again.share_keys(library);
+        assert_eq!(again.key_at(&book, 0).unwrap(), Some(meivin_key));
+    }
+
+    #[test]
+    fn daas_uses_exact_recipe_for_anchors_windows_and_recipe_isolated_caches() {
+        use crate::semantic_keys::daas_p256_chunking;
+        use otzaria_semantic_search::semantic::chunk_key::LineRef;
+        let long = long_line("מילה״מצוטטת");
+        let dir = tempfile::TempDir::new().unwrap();
+        let (index, reader) = windowed_index(&dir, std::slice::from_ref(&long));
+        let column = live_chunk_key_field(&index.schema(), dir.path());
+        assert!(column.is_some());
+        let cache = Mutex::default();
+        let library = crate::line_source::query_cache_generation();
+        let mut meivin = LiveResolver::new(reader.searcher(), column, &cache).unwrap();
+        meivin.share_keys(library);
+        let book = meivin.book("/books/long.txt").unwrap().unwrap();
+        let meivin_key = meivin.key_at(&book, 0).unwrap().unwrap();
+        let config = daas_p256_chunking();
+        let chunker = Chunker::new(config.clone()).unwrap();
+        let text = meivin.texts(&book.docs).unwrap();
+        let windows = chunker.embedded_windows(
+            &[LineRef {
+                text: &text[0],
+                section: 0,
+            }],
+            0,
+        );
+        assert!(windows.len() > 2);
+        let mut daas =
+            LiveResolver::for_chunking(reader.searcher(), column, &cache, config).unwrap();
+        daas.share_keys(library);
+        assert!(
+            !daas.has_column(),
+            "a Meivin column cannot supply Pardes keys"
+        );
+        assert_ne!(meivin.generation_id(), daas.generation_id());
+        assert_eq!(
+            daas.key_at(&book, 0).unwrap(),
+            Some(ChunkKey::of(&windows[0].text))
+        );
+        assert_ne!(daas.key_at(&book, 0).unwrap(), Some(meivin_key));
+        for window in &windows {
+            let hit = window_hit(
+                ChunkKey::of(&window.text),
+                window.ordinal,
+                "/books/long.txt",
+                0,
+            );
+            let found = daas
                 .resolve(&[hit], None, &CancellationToken::new())
                 .unwrap();
             assert_eq!(found.len(), 1);

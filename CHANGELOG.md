@@ -1,5 +1,184 @@
 # Changelog
 
+## 7.6.2 – 2026-12-19
+
+### Fixed
+
+- `SemanticVectorsInstallInput.updateFromIdentityDigest` optionally requires a
+  readable installed vector set with the expected identity and a library version
+  below the incoming release. The check runs under the set lock, so a stale mirror
+  package cannot overwrite a newer release. A failed precondition reports
+  `ArtifactIncompatible` with field `update_from_identity_digest` and preserves the
+  installed generation. Omitting the condition keeps existing Base replacement
+  and repair behavior.
+
+### Added
+
+- `SemanticVectorsInfo.chunkingIdentity` exposes the installed generation's
+  chunking recipe, including after a codec change within the same model family.
+
+## 7.6.1 – 2026-12-11
+
+### Changed
+
+- **tantivy 0.27.0**, from `Otzaria/tantivy@otzaria-0.27` (08766af): 0.27.0 plus
+  quickwit-oss/tantivy#3189-#3191, #3345 (merges drain before the writer releases
+  its lock), the bounded phrase posting unions, and read-only access to a document's
+  buffer (`CompactDoc::node_data`, `node_data_capacity`, `into_node_data`), which
+  0.27 made private. The fork's other patches are in 0.27.0 itself. The index format
+  is unchanged (tantivy format 7, schema 12): no reindex is needed, an index written
+  by this version stays readable and writable by 7.6.0, and the schema in `meta.json`
+  is written as before (`"fast": true` for `title` and `filePath`).
+- **Hits whose relevance scores are equal keep tantivy's tie order.** tantivy 0.27
+  adds the clauses of a union in one order for every document, so a fuzzy search's
+  equal scores no longer differ in their last bit from document to document; such
+  hits now come in index order, and a few of them can swap places within a page.
+  Counts, the set of hits and every other order are unchanged.
+- **zstd 0.14**, the version tantivy 0.27 builds; the bundled zstd library stays
+  1.5.7.
+
+## 7.6.0 – 2026-12-06
+
+### Added
+
+- `semanticEmbed` encodes a bounded batch of supplied query or passage texts with
+  the already-open official model. It returns ordered float32 vectors and matching
+  model/role/token-cap metadata, and discards the entire batch on cancellation,
+  a model-session replacement or a vector-generation change. No model is downloaded
+  and no stored library vectors are rebuilt. This is the text-encoding step of
+  Otzaria/otzaria#5595; vector extraction, pair scoring and plugin feedback are separate.
+- `nativeBuildInfo()` (sync) returns JSON identifying the native library: crate
+  version, features, profile, target, the tantivy and sidecar revisions, the
+  index schema version and the crate hash the build hook built it for.
+- `prepareSearchLexicons` parses the translation and acronyms dictionaries, from
+  a path or from bytes, without holding the engine, so searches keep running;
+  `installSearchLexicons` then swaps them in and reports which ones loaded. The
+  existing dictionary setters keep their behaviour on top of the two steps.
+- `searchSemanticWithLexicalCount` with `lexicalCount: false` lets a
+  `SemanticOnly` search skip its corpus-wide lexical count; the response then
+  sets `lexicalCountSkipped`.
+- `endSemanticSession` releases the session of a result list that will not be
+  paged again.
+- Engine diagnostics for measuring the app. `setEngineTracing` and
+  `engineTracingEnabled` (sync) turn a per-request trace on and off; it is off
+  by default. While on, each lexical call records its stage timings, cache hits
+  and misses and how long it ran after a cancel, under its `cancelRequestId`;
+  a semantic search records the timings it already measures. `takeEngineTraces` returns them as JSON from a bounded ring
+  of 256 traces, oldest first, with the number dropped, and empties it.
+  `engineHighlightPatternStats` returns JSON counters of an engine's display
+  highlight pattern computations and the size of their cache.
+
+### Changed
+
+- Search requests have uniform bounds: a page above 100,000 hits or reaching
+  past hit 1,000,000 fails with an `invalid search argument` error instead of
+  reserving memory for it. An external `maxExpansions` cannot lift the 50,000
+  term collection cap, and string-API queries hold at most 4,096 words.
+- Advanced searches keep the built query plan, so the next page, counts and
+  facet counts of the same request skip the rebuild. The SameSection pre-pass
+  scans the rarest word first in bounded memory.
+- The page cache has a 32 MiB budget and caches rankings up to 50,000 hits,
+  so paging through an export no longer re-ranks every page past 20,000.
+- The combined stream prepares highlighting during the index pass, and its
+  first chunk holds at most 10 hits.
+- Term expansion and result hydration run in bounded memory. Cancellation now
+  also stops snippet scans, the SameSection pre-pass, cross-line joins,
+  highlight patterns and the lexical half of semantic searches.
+- Line ranges skip segments without the requested books.
+- Indexing reads available memory on macOS and iOS for the writer heap, its
+  threads, its merge threads and preparation; merge sizes there stay unbounded
+  as before.
+  Preparation admission counts a book's transient copies, and a book that does
+  not fit is prepared in streaming windows with identical documents. Small
+  books of one batch reuse SQLite connections.
+
+### Fixed
+
+- Advanced-plan cache budgets include retained phrase and cross-line DFAs, highlight
+  inputs, range payloads and section allocation capacities. Shared DFAs are charged once
+  per plan; oversized plans remain shareable by active callers without being cached.
+- Ending a semantic session also prevents an already-queued page from retaining it
+  again; a search started after the end may retain a fresh session normally.
+- The search release gate fails on missing budgeted classes or variants, empty runs,
+  and invalid samples or budgets instead of treating missing evidence as a pass.
+- `limit = 0` on a cold page cache no longer panics in Tantivy on the ungrouped
+  search, stream and stream-with-counts paths; it returns counts only. On
+  32-bit targets a large `offset + limit` no longer wraps into a slice panic.
+- Grouped results break remaining ties by document address, so the group
+  representative and sibling order no longer vary between runs.
+
+## 7.5.3 – 2026-11-26
+
+### Added
+
+- `SemanticNearestInput.bookPaths` limits candidate selection to exact index
+  keys before ranking, intersected with the requested facet filters.
+
+## 7.5.2 – 2026-11-25
+
+### Fixed
+
+- Give each semantic result list an optional `paginationSessionId` so votes
+  and subsequent pages remain independent across identical searches.
+- Mark a page as shown only after painting and the final cancellation check.
+
+## 7.5.1 – 2026-11-25
+
+### Fixed
+
+- Restored matching across line breaks for unanchored reader regexes, while
+  retaining line-based regex searches in the index.
+- Added `HighlightMatcher.findPdfWordMatches` to recover actual PDF word
+  positions from the page text, including queries that match across layout lines.
+
+## 7.5.0 – 2026-11-25
+
+### Added
+
+- **`semanticNearest`** scans an installed vector set in bounded groups to find
+  the live lines nearest up to 64 texts (embedded as queries or as
+  stored passages) or vectors. Lines are resolved as `searchSemantic` resolves
+  them, under its penalties, pooled into one list or returned per point, with
+  an optional score of every line against every point. For tools beside the
+  reader, such as parallels to the section being read.
+- **`semanticQueryTokens`** counts texts as queries, with the cap a query is
+  cut at, so a caller can cut a long passage into windows that fit.
+- **`searchSemantic` takes `votes`**: the user's marks (`SemanticVote`, relevant
+  or not) on lines. The search runs with the query moved toward the passages
+  marked relevant and away from those marked not (Rocchio). When the marks of a
+  continuation change, the results not yet shown are ranked again and the pages
+  already shown keep their order; a first page with marks (marks carried into an
+  edited search) is ranked by them from the top. Optional: omit it for none.
+
+### Changed
+
+- The semantic sidecar is pinned to the revision with several-query scans
+  (Otzaria/otzaria-semantic-search#36) and the coordinator's direct vector
+  API (Otzaria/otzaria-semantic-search#38).
+- The `otzaria-semantic-search` pin includes `HybridSearchParams::query_vector`.
+
+## 7.4.0 – 2026-11-22
+
+### Added
+
+- Semantic search responses expose stage timings. Sidecar measurements the
+  engine did not receive are represented as absent.
+
+### Changed
+
+- Indexing sizes its writer heap, preparation workers, and merges using
+  available memory. Under memory pressure, preparation can switch to smaller
+  streaming buffers, and compaction selects eligible segments within budget.
+- Writer activity can reclaim space after book removal without waiting for
+  `optimize`. The writer schedules one reclamation at a time on Tantivy's merge
+  pool, choosing the largest estimated saving among committed segments up to
+  128 MiB and one million documents. A segment qualifies above 30% deleted
+  documents or at least 16 MiB in estimated savings. Files still mapped on
+  Windows are eligible for deferred cleanup after readers release them.
+  The estimate uses document counts. Opening an index for search alone does not
+  start maintenance, and larger delete-heavy segments still require explicit
+  `optimize` for standalone compaction.
+
 ## 7.3.0 – 2026-11-19
 
 ### Added

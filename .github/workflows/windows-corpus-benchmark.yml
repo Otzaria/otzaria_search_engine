@@ -1,0 +1,78 @@
+name: Windows Release corpus benchmark
+
+# Manual historical-source measurement; ordinary CI matrices remain separate.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Explicitly select the short identity diagnostic or full measurements
+        required: true
+        type: choice
+        default: diagnostic-only
+        options:
+          - diagnostic-only
+          - measurements
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-2996-windows-corpus-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  measurements:
+    name: ${{ inputs.mode == 'diagnostic-only' && 'Bounded process identity diagnostic' || 'Bounded real-corpus Windows Release benchmark' }}
+    runs-on: windows-2022
+    timeout-minutes: ${{ inputs.mode == 'diagnostic-only' && 5 || 95 }}
+    steps:
+      - name: Preserve exact source bytes
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git config --global core.eol lf
+      - name: Check out the workflow and harness
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Check out the exact measured engine source
+        uses: actions/checkout@v5
+        with:
+          ref: ee0555d14522fdf836cfd0aed52368aea6f6955c
+          path: measurement-source
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Validate measurement acceptance controls
+        if: inputs.mode == 'measurements'
+        shell: pwsh
+        timeout-minutes: 2
+        run: python -B -m unittest discover -s tool/windows_corpus -p 'test_*.py' -v
+      - name: Pilot and five paired rounds on the same host
+        if: inputs.mode == 'measurements'
+        shell: pwsh
+        timeout-minutes: 91
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -B tool/windows_corpus/run.py
+      - name: Diagnose owned process image identities without SDK or corpus setup
+        if: inputs.mode == 'diagnostic-only'
+        shell: pwsh
+        timeout-minutes: 3
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -B tool/windows_corpus/diagnose_owned_tree.py
+      - name: Retain raw measurements, partial failures, and ownership receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-corpus-${{ github.sha }}-${{ github.run_attempt }}
+          path: measurement-output/
+          if-no-files-found: error
+          retention-days: 14

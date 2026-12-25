@@ -1428,14 +1428,22 @@ pub(crate) fn for_each_html_stripped_piece_at(
     let bytes = text.as_bytes();
     let mut copied = 0;
     let mut i = 0;
+    // A failed suffix search stays failed at every later position. Remember it
+    // so unterminated markup does not rescan a potentially 16 MiB source row
+    // for every '<' or '&'. Keep emitting each piece with its original range.
+    let mut tag_end_possible = true;
+    let mut entity_end_possible = true;
     while i < bytes.len() {
         let (replacement, next) = match bytes[i] {
-            b'<' => match bytes[i + 1..].iter().position(|&b| b == b'>') {
+            b'<' => match tag_end_possible.then(|| text[i + 1..].find('>')).flatten() {
                 Some(close) => {
                     let breaking = tag_breaks_word(text, i, i + 1 + close);
                     (if breaking { " " } else { "" }, i + close + 2)
                 }
-                None => ("<", i + 1),
+                None => {
+                    tag_end_possible = false;
+                    ("<", i + 1)
+                }
             },
             b'&' => match space_entity_len(&bytes[i..]) {
                 Some(len) => (" ", i + len),
@@ -1443,7 +1451,7 @@ pub(crate) fn for_each_html_stripped_piece_at(
                     // A space entity inside the span is one character, and its `;` is gone.
                     let mut j = i + 1;
                     let mut semi = None;
-                    while j < bytes.len() {
+                    while entity_end_possible && j < bytes.len() {
                         match bytes[j] {
                             b';' => {
                                 semi = Some(j);
@@ -1452,6 +1460,9 @@ pub(crate) fn for_each_html_stripped_piece_at(
                             b'&' => j += space_entity_len(&bytes[j..]).unwrap_or(1),
                             _ => j += 1,
                         }
+                    }
+                    if semi.is_none() {
+                        entity_end_possible = false;
                     }
                     match semi {
                         Some(semi) if semi > i + 1 => ("", semi + 1),
@@ -3118,12 +3129,11 @@ pub(crate) fn word_flags_at(
 /// Resolves the allowed intermediate-word count for every adjacent word pair
 /// (index `i` → the gap between words `i` and `i+1`).
 ///
-/// When `custom_spacing` is empty, every gap gets the global `distance`.
-/// Otherwise the per-pair value (keyed `"i-(i+1)"`) wins; a missing or
-/// unparseable entry falls back to the maximum custom value, and negatives
-/// clamp to zero. This mirrors `display_highlight::spacing_for_gaps` (the
-/// historical Dart `_highlightSeparatorForIndex`) exactly, so the search
-/// admits precisely the occurrences an opened book would highlight.
+/// Each per-pair value (keyed `"i-(i+1)"`) overrides the global `distance`
+/// only for that pair. A missing or unparseable entry keeps `distance`, and
+/// negative overrides clamp to zero. `display_highlight::spacing_for_gaps`
+/// delegates here, so the search admits precisely the occurrences an opened
+/// book would highlight.
 pub(crate) fn resolve_gaps(
     custom_spacing: &HashMap<String, String>,
     distance: u32,
@@ -3140,15 +3150,10 @@ pub(crate) fn resolve_gaps(
             .ok()
             .map(|n| n.clamp(0, u32::MAX as i64) as u32)
     };
-    let max_custom = custom_spacing.values().filter_map(parse).max().unwrap_or(0);
-
     (0..gaps)
         .map(|i| {
             let key = format!("{}-{}", i, i + 1);
-            custom_spacing
-                .get(&key)
-                .and_then(parse)
-                .unwrap_or(max_custom)
+            custom_spacing.get(&key).and_then(parse).unwrap_or(distance)
         })
         .collect()
 }
@@ -3178,8 +3183,8 @@ pub(crate) fn resolve_proximity(
 /// # Parameters
 ///
 /// - `query` — raw user query string (may contain nikud, mixed case, etc.)
-/// - `distance` — default per-pair intermediate-word allowance when
-///   `custom_spacing` is empty
+/// - `distance` — default per-pair intermediate-word allowance for pairs
+///   without a valid `custom_spacing` override
 /// - `custom_spacing` — per-pair overrides keyed `"i-(i+1)"` → spacing value
 /// - `alternative_words` — extra synonyms per word position (0-indexed)
 /// - `search_options` — per-word option checkboxes from the UI, keyed
@@ -3598,6 +3603,60 @@ mod tests {
         // שם תג ששבירה היא רק קידומת שלו אינו תג שבירה.
         assert_eq!(strip_html_for_indexing("א<param>ב"), "אב");
         assert_eq!(strip_html_for_indexing("א<h7>ב"), "אב");
+    }
+
+    #[test]
+    fn unterminated_markup_keeps_source_ranges_and_later_space_entities() {
+        for (source, expected) in [
+            ("א<<&foo&bar", "א<<&foo&bar"),
+            ("&foo&nbsp;&bar&thinsp;&tail", "&foo &bar &tail"),
+            ("<&foo&nbsp;<<&tail", "<&foo <<&tail"),
+            ("&;&nbsp;&;&ensp;", "&; &; "),
+            ("<b>א</b><<&foo&nbsp;&tail", "א<<&foo &tail"),
+        ] {
+            let mut output = String::new();
+            let mut previous_end = 0;
+            for_each_html_stripped_piece_at(source, |range, piece| {
+                assert!(range.start >= previous_end);
+                let original = &source[range.clone()];
+                assert!(original == piece || (piece == " " && original.starts_with('&')));
+                previous_end = range.end;
+                output.push_str(piece);
+            });
+            assert_eq!(output, expected, "{source:?}");
+            assert_eq!(output, strip_html_for_indexing_reference(source));
+        }
+    }
+
+    #[test]
+    fn html_suffix_searches_match_reference_for_exhaustive_markup_fragments() {
+        // Include the whole whitespace entity as one fragment: a generic '&'
+        // search skips its semicolon, but the later entity must still be emitted.
+        let fragments = ["<", ">", "&", ";", "x", "א", "&nbsp;"];
+        for length in 0..=5u32 {
+            for mut ordinal in 0..fragments.len().pow(length) {
+                let mut source = String::new();
+                for _ in 0..length {
+                    source.push_str(fragments[ordinal % fragments.len()]);
+                    ordinal /= fragments.len();
+                }
+                assert_eq!(
+                    strip_html_for_indexing(&source),
+                    strip_html_for_indexing_reference(&source),
+                    "{source:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn long_unterminated_markup_is_preserved() {
+        for marker in ["<", "&"] {
+            let source = marker.repeat(262_144);
+            assert_eq!(strip_html_for_indexing(&source), source);
+        }
+        let source = "&&nbsp;".repeat(32_768);
+        assert_eq!(strip_html_for_indexing(&source), "& ".repeat(32_768));
     }
 
     #[test]
@@ -5534,13 +5593,36 @@ mod tests {
     }
 
     #[test]
-    fn missing_custom_spacing_entry_gets_max_custom_value() {
-        // Mirrors display_highlight::spacing_for_gaps: a pair with no entry
-        // falls back to the widest custom value, not to `distance` or zero.
+    fn issue_6102_missing_custom_spacing_entry_uses_global_distance() {
         let mut raw = HashMap::new();
         raw.insert("1-2".to_string(), "5".to_string());
         let gaps = resolve_gaps(&raw, 3, 3);
-        assert_eq!(gaps, vec![5, 5]);
+        assert_eq!(gaps, vec![3, 5]);
+    }
+
+    #[test]
+    fn issue_6102_narrow_custom_gap_does_not_shrink_other_pairs() {
+        let raw = HashMap::from([("1-2".to_string(), "1".to_string())]);
+        assert_eq!(resolve_gaps(&raw, 7, 4), vec![7, 1, 7]);
+    }
+
+    #[test]
+    fn issue_6102_invalid_and_unrelated_entries_leave_global_gaps() {
+        let raw = HashMap::from([
+            ("0-1".to_string(), "invalid".to_string()),
+            ("2-3".to_string(), "5".to_string()),
+            ("99-100".to_string(), "40".to_string()),
+        ]);
+        assert_eq!(resolve_gaps(&raw, 3, 4), vec![3, 3, 5]);
+    }
+
+    #[test]
+    fn issue_6102_zero_and_negative_overrides_still_mean_adjacent() {
+        let raw = HashMap::from([
+            ("0-1".to_string(), "0".to_string()),
+            ("1-2".to_string(), "-7".to_string()),
+        ]);
+        assert_eq!(resolve_gaps(&raw, 4, 4), vec![0, 0, 4]);
     }
 
     #[test]

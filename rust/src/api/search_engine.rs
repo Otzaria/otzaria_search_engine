@@ -2,6 +2,12 @@
 use crate::frb_generated::StreamSink;
 
 #[cfg(test)]
+#[path = "../bold_search_tests.rs"]
+mod bold_search_tests;
+#[cfg(test)]
+#[path = "../hydration_tests.rs"]
+mod hydration_tests;
+#[cfg(test)]
 #[path = "../note_snippet_tests.rs"]
 mod note_snippet_tests;
 use anyhow::{Context, Result};
@@ -18,11 +24,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tantivy::collector::{Collector, Count, FacetCollector, SegmentCollector, TopDocs};
 use tantivy::directory::{Directory, Lock};
-use tantivy::index::{SegmentId, SegmentMeta};
+use tantivy::index::{SegmentComponent, SegmentId, SegmentMeta};
 use tantivy::indexer::{MergeCandidate, MergePolicy, NoMergePolicy};
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DfaWrapper, EmptyQuery, FuzzyTermQuery,
@@ -30,8 +36,10 @@ use tantivy::query::{
 };
 use tantivy::query::{Query, RegexPhraseQuery};
 use tantivy::schema::Value;
-use tantivy::snippet::SnippetGenerator;
-use tantivy::tokenizer::{LowerCaser, RemoveLongFilter, TextAnalyzer, TokenStream};
+use tantivy::snippet::SnippetGenerator as TantivySnippetGenerator;
+use tantivy::tokenizer::{
+    LowerCaser, RemoveLongFilter, TextAnalyzer, TokenStream, RAW_TOKENIZER_NAME,
+};
 use tantivy::{doc, DocAddress, IndexReader, IndexWriter, Order, ReloadPolicy, Score, Searcher};
 use tantivy::{schema::*, Index};
 use tantivy::{DocId, SegmentOrdinal, SegmentReader};
@@ -40,6 +48,10 @@ use tantivy_fst::Automaton;
 use crate::api::library_indexing::{
     IndexingCancellationToken, LibraryBookInput, LibraryBookResult,
 };
+use crate::api::search_lexicons::{
+    prepare_search_lexicons, PreparedSearchLexicons, SearchLexiconInput, SearchLexiconsStatus,
+};
+use crate::bold_text;
 use crate::book_order::{
     self, numbers_in_segments, order_file_stamp, BookNumbers, BookOrderColumn, BookOrderSort,
     BookPlace, OrderKind, OrderMapping, OrderTables,
@@ -56,6 +68,7 @@ use crate::highlight_cache::{DisplayPattern, HighlightCache};
 use crate::highlight_matcher as display_highlight_matcher;
 use crate::id_lookup::IdSetQuery;
 use crate::index_directory::{atomic_replace, IndexDirectory};
+use crate::indexing_buffers::PreparationPolicy;
 use crate::lexical_cancellation::LexicalCancellations;
 #[cfg(any(feature = "flutter-bridge", test))]
 use crate::lexical_cancellation::LexicalRequest;
@@ -65,6 +78,7 @@ use crate::lexicons::{
     AcronymLexicon, TranslationLexicon, MAX_ACRONYM_EXPANSIONS, MAX_TRANSLATION_EXPANSIONS,
 };
 use crate::magic::{MagicDictionary, MAX_LEXICAL_FORMS};
+use crate::note_positions;
 use crate::note_spans::{self, DisplayText, NoteSpans};
 use crate::page_cache::{self, PageCache, PageKey};
 use crate::quote_expansion::{self, AutomatonQuery, QuoteTransparent};
@@ -74,6 +88,75 @@ use crate::semantic_keys::{self, ChunkKeyRecipe};
 use crate::smart_query;
 use crate::term_automaton::{self, TermDfa};
 use otzaria_semantic_search::semantic::chunk_key::LineRef;
+
+/// בחירת שדה שייכת לבקשה בלבד; אין מצב עיצוב משותף בין חיפושים מקבילים.
+/// דגלי הניקוד נשארים בלתי תלויים בסינון העיצוב ובאפשרויות פר־מילה.
+#[frb(ignore)]
+#[derive(Clone, Copy, Default)]
+struct SearchText {
+    vocalized: VocalizedFlags,
+    bold_only: bool,
+}
+
+impl SearchText {
+    fn new(nikud: bool, taamim: bool) -> Self {
+        Self {
+            vocalized: VocalizedFlags::new(nikud, taamim),
+            bold_only: false,
+        }
+    }
+
+    fn in_bold(mut self, bold_only: Option<bool>) -> Self {
+        self.bold_only = bold_only.unwrap_or(false);
+        self
+    }
+
+    fn or(mut self, flags: VocalizedFlags) -> Self {
+        self.vocalized = self.vocalized.or(flags);
+        self
+    }
+
+    fn plain(mut self) -> Self {
+        self.vocalized = VocalizedFlags::default();
+        self
+    }
+}
+
+impl std::ops::Deref for SearchText {
+    type Target = VocalizedFlags;
+
+    fn deref(&self) -> &Self::Target {
+        &self.vocalized
+    }
+}
+
+struct SnippetGenerator {
+    inner: TantivySnippetGenerator,
+    bold_terms: HashSet<String>,
+    analyzer: &'static str,
+}
+
+impl std::ops::Deref for SnippetGenerator {
+    type Target = TantivySnippetGenerator;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+#[derive(Clone)]
+struct NextLine {
+    text: DisplayText,
+    bold: bold_text::BoldSpans,
+}
+
+impl std::ops::Deref for NextLine {
+    type Target = DisplayText;
+
+    fn deref(&self) -> &Self::Target {
+        &self.text
+    }
+}
 
 #[cfg(feature = "semantic-integration")]
 use crate::semantic_errors::{self, SidecarCall};
@@ -113,6 +196,17 @@ use otzaria_semantic_search::semantic::types::{
 use otzaria_semantic_search::semantic::versioning::{ModelIdentity, ModelPackage, TextIdentity};
 use std::sync::{PoisonError, RwLock};
 
+#[cfg(test)]
+#[path = "lexical_checkpoint_tests.rs"]
+mod lexical_checkpoint_tests;
+#[path = "query_plan.rs"]
+mod query_plan;
+#[cfg(test)]
+#[path = "query_plan_tests.rs"]
+mod query_plan_tests;
+#[cfg(test)]
+#[path = "request_limits_tests.rs"]
+mod request_limits_tests;
 #[cfg(test)]
 #[path = "search_concurrency_tests.rs"]
 mod search_concurrency_tests;
@@ -461,6 +555,14 @@ pub struct CountResult {
     pub truncated: bool,
 }
 
+/// טווח שורות בספר בעל זהות יציבה; ההתחלה כלולה והסוף אינו כלול.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookLineRange {
+    pub file_path: String,
+    pub start: u32,
+    pub end: Option<u32>,
+}
+
 /// Per-`filePath` live-document counts paired with the truncation flag — the
 /// status-bearing return of [`SearchEngine::count_by_book_with_status`] and
 /// its advanced/exact/fuzzy variants. When `truncated`, the per-book counts
@@ -740,6 +842,10 @@ pub struct SemanticVectorsInstallInput {
     /// [`SemanticArtifactInput::model_identity_json`]: a release it would not open is not
     /// installed.
     pub model_identity_json: String,
+    /// The installed identity digest for update-only mode. The set must have a readable
+    /// CURRENT with this digest and a lower library version than the release when the
+    /// set lock is acquired. None permits the usual base replacement and repair.
+    pub update_from_identity_digest: Option<String>,
 }
 
 /// What a segment is to the set it joins.
@@ -866,10 +972,12 @@ pub struct SemanticSegmentInfo {
 pub struct SemanticVectorsInfo {
     /// Whether anything is installed there; every other field is empty when not.
     pub present: bool,
-    /// The set's identity as 64 hex digits: what a release must name to be installed.
+    /// The set's identity as 64 hex digits.
     pub identity_digest: String,
     /// The model family bound into the installed set's identity, empty when absent.
     pub model_family_id: String,
+    /// The active vector set's chunking recipe, absent when there is no set.
+    pub chunking_identity: Option<u64>,
     pub library_version: u32,
     pub library_release_tag: String,
     pub generation: u64,
@@ -937,6 +1045,158 @@ pub struct SemanticCoveredBooks {
     /// what the answer is for, as [`SemanticVectorsInfo::recovered_from_previous`] says:
     /// for instance, a generation another tool wrote was damaged.
     pub recovered_from_previous: bool,
+}
+
+/// Most points one [`SearchEngine::semantic_nearest`] call starts from.
+pub const MAX_NEAREST_POINTS: usize = 64;
+/// Most vectors one point's scan returns in [`SearchEngine::semantic_nearest`].
+pub const MAX_NEAREST_TOP_K: u32 = 2_000;
+/// Most vectors [`SemanticPool::Best`] pools before resolving them.
+pub const MAX_NEAREST_CANDIDATES: u32 = 5_000;
+/// Most texts one [`SearchEngine::semantic_query_tokens`] call counts.
+pub const MAX_QUERY_TOKEN_TEXTS: usize = 5_000;
+/// Most texts one [`SearchEngine::semantic_embed`] call embeds atomically.
+pub const MAX_EMBED_TEXTS: usize = 64;
+/// Longest raw text accepted by [`SearchEngine::semantic_embed`], in UTF-16 code units
+/// (the same length that Dart and the plugin SDK count). The model's token cap still applies.
+pub const MAX_EMBED_TEXT_LENGTH: usize = 20_000;
+
+/// How long texts are as queries, as [`SearchEngine::semantic_query_tokens`] counts them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemanticQueryTokens {
+    /// Each text's count as the query sequence the model sees: normalized and marked as a
+    /// query, role prefix and special tokens included. 0 for a text with nothing to embed.
+    pub counts: Vec<u32>,
+    /// The cap a query is cut at. A text whose count is at most this is embedded whole.
+    pub query_max_tokens: u32,
+    /// What an empty query counts: the role prefix and the special tokens.
+    pub overhead_tokens: u32,
+}
+
+/// One atomic batch of freshly encoded text vectors, in input order. These are the
+/// runtime's finite, L2-normalized float32 vectors, not decoded/quantized stored vectors.
+/// The metadata belongs to the same open model and vector generation as the whole batch.
+#[derive(Clone, Debug)]
+pub struct SemanticEmbeddingBatch {
+    pub vectors: Vec<Vec<f32>>,
+    /// `false`: the query recipe/cache; `true`: the stored-passage recipe/runtime.
+    pub as_passage: bool,
+    pub model_family_id: String,
+    pub embedding_dim: u32,
+    /// The role's sequence cap, including its prefix and special tokens. Longer texts
+    /// are truncated by the encoder; this API does not split them into windows.
+    pub max_tokens: u32,
+    pub generation: u64,
+    pub vectors_library_version: u32,
+}
+
+/// A point a [`SearchEngine::semantic_nearest`] search starts from: a text, or a vector of
+/// the set's width. Exactly one of `text` and `vector` is set.
+#[derive(Clone, Debug)]
+pub struct SemanticPoint {
+    /// A text to embed. Embedded as `search_semantic` embeds a query, unless `as_passage`.
+    pub text: Option<String>,
+    /// Embed `text` as a stored line is embedded, to compare a passage with passages.
+    pub as_passage: bool,
+    /// A vector of the set's width, such as a centroid the caller computed. Scaled to unit
+    /// length before the scan, so its scores are cosines like a text's.
+    pub vector: Option<Vec<f32>>,
+}
+
+/// How [`SearchEngine::semantic_nearest`] returns what its points found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SemanticPool {
+    /// One list: every line any point found, once, at its best score over the points.
+    Best,
+    /// One list per point, in the order the points were given.
+    PerPoint,
+}
+
+/// Lines of one book, from `from_segment` to `to_segment`, both included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SemanticLineSpan {
+    pub file_path: String,
+    pub from_segment: u64,
+    pub to_segment: u64,
+}
+
+/// What [`SearchEngine::semantic_nearest`] searches for.
+#[derive(Clone, Debug)]
+pub struct SemanticNearestInput {
+    /// 1 to [`MAX_NEAREST_POINTS`].
+    pub points: Vec<SemanticPoint>,
+    /// How many vectors each point's scan returns, 1 to [`MAX_NEAREST_TOP_K`]. A vector can
+    /// resolve to several lines, and lines are dropped by `exclude` and `min_score` after.
+    pub top_k: u32,
+    /// As `search_semantic`'s facets: empty for the whole library.
+    pub facets: Vec<String>,
+    /// Exact index keys to admit before selecting candidates, in addition to `facets`.
+    /// `None` does not restrict books. An explicitly empty list is invalid.
+    pub book_paths: Option<Vec<String>>,
+    /// Lines never returned, such as the passage the points were taken from.
+    pub exclude: Vec<SemanticLineSpan>,
+    /// Lines scoring under it are dropped.
+    pub min_score: Option<f32>,
+    pub pool: SemanticPool,
+    /// [`SemanticPool::Best`] only: the most vectors pooled before they are resolved, 1 to
+    /// [`MAX_NEAREST_CANDIDATES`]. The best-scored are kept.
+    pub max_candidates: u32,
+    /// [`SemanticPool::Best`] only: score every line against every point, in
+    /// [`SemanticNearestHit::point_scores`].
+    pub rescore: bool,
+}
+
+/// One live line [`SearchEngine::semantic_nearest`] found.
+#[derive(Clone, Debug)]
+pub struct SemanticNearestHit {
+    /// The book's index key, as [`SemanticSearchResult::file_path`].
+    pub file_path: String,
+    /// The line's document id, for [`SearchEngine::get_document_by_id`].
+    pub id: u64,
+    pub title: String,
+    pub reference: String,
+    /// The line's ordinal in its book.
+    pub segment: u64,
+    pub is_pdf: bool,
+    /// As [`SemanticSearchResult::matched_window`].
+    pub matched_window: u8,
+    /// The line's similarity to the point that found it best, under the search screen's
+    /// window and alias penalties.
+    pub score: f32,
+    /// Which point that is, by its index in [`SemanticNearestInput::points`].
+    pub point: u32,
+    /// With `rescore`: the line's score for each point, in their order, under the same
+    /// penalties; NaN where the set no longer holds the line's vector. Empty otherwise.
+    pub point_scores: Vec<f32>,
+}
+
+/// One point's lines, for [`SemanticPool::PerPoint`].
+#[derive(Clone, Debug)]
+pub struct SemanticNearestList {
+    pub hits: Vec<SemanticNearestHit>,
+}
+
+/// What [`SearchEngine::semantic_nearest`] found, and what it read.
+#[derive(Clone, Debug)]
+pub struct SemanticNearestResponse {
+    /// [`SemanticPool::Best`]: every line found, best first. Empty for `PerPoint`.
+    pub hits: Vec<SemanticNearestHit>,
+    /// [`SemanticPool::PerPoint`]: one list per point, each best first. Empty for `Best`.
+    pub per_point: Vec<SemanticNearestList>,
+    /// The vector set's generation the scan read.
+    pub generation: u64,
+    /// The library version the set stands at.
+    pub vectors_library_version: u32,
+    /// Vectors found that no live line of the admitted books holds any more.
+    pub unresolved: u32,
+    /// Lines resolved but gone from the index by the time they were read.
+    pub stale_dropped: u32,
+    /// [`SemanticPool::Best`] pooled more vectors than `max_candidates` and kept the best.
+    pub truncated: bool,
+    pub embed_ms: u64,
+    pub scan_ms: u64,
+    pub resolve_ms: u64,
+    pub rescore_ms: u64,
 }
 
 /// What stopped the semantic path, as a value an application can switch on to choose a
@@ -1301,6 +1561,12 @@ pub struct SemanticSearchResponse {
     /// first page of a fresh search: replace the displayed list instead of appending.
     #[frb(default = false)]
     pub session_restarted: bool,
+    /// Where the time went, by stage; `None` when the search never reached the semantic sidecar.
+    pub timings: Option<SemanticTimings>,
+    /// A `SemanticOnly` search was asked not to count lexical matches: `lexical_total_count`
+    /// and `truncated` are not a count then. See [`SearchEngine::search_semantic_with_lexical_count`].
+    #[frb(default = false)]
+    pub lexical_count_skipped: bool,
 }
 
 /// A semantic hit whose passage [`SearchEngine::semantic_passage_highlights`] should mark: the
@@ -1313,6 +1579,16 @@ pub struct SemanticHighlightTarget {
     /// [`SemanticSearchResult::matched_window`]: the window of the line that is marked.
     #[frb(default = 0)]
     pub window: u8,
+}
+
+/// A user's mark on a line, as [`SemanticSearchResult`] names it: relevant or not.
+/// [`SearchEngine::search_semantic_voted`] ranks by it the results not yet shown.
+#[frb(non_opaque)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SemanticVote {
+    pub file_path: String,
+    pub id: u64,
+    pub relevant: bool,
 }
 
 /// A target's line centred on its clause nearest the query, escaped, the clause in `<mark>`; empty
@@ -1361,6 +1637,7 @@ struct PassageQuery {
 #[frb(opaque)]
 pub struct SemanticCancellationToken {
     flag: SearchCancellation,
+    cancelled_at: crate::request_trace::CancelMark,
 }
 
 impl SemanticCancellationToken {
@@ -1369,6 +1646,7 @@ impl SemanticCancellationToken {
     pub fn new() -> Self {
         Self {
             flag: SearchCancellation::default(),
+            cancelled_at: Default::default(),
         }
     }
 
@@ -1377,6 +1655,7 @@ impl SemanticCancellationToken {
     /// Cancelling again changes nothing.
     #[frb(sync)]
     pub fn cancel(&self) {
+        self.cancelled_at.mark();
         self.flag.cancel();
     }
 
@@ -1797,6 +2076,7 @@ fn vectors_info(
             present: false,
             identity_digest: String::new(),
             model_family_id: String::new(),
+            chunking_identity: None,
             library_version: 0,
             library_release_tag: String::new(),
             generation: 0,
@@ -1812,6 +2092,7 @@ fn vectors_info(
         present: true,
         identity_digest: info.identity_digest,
         model_family_id: info.identity.model.family_id,
+        chunking_identity: Some(info.identity.model.chunking_identity),
         library_version: info.library_version,
         library_release_tag: info.library_release_tag,
         generation: info.generation,
@@ -2464,6 +2745,7 @@ type SemanticRuntime = ();
 /// inputs needed to paint the *final page* the way the lexical API paints its
 /// own results.
 #[cfg(feature = "semantic-integration")]
+#[derive(Default)]
 struct SemanticLexicalPhase {
     candidates: Vec<SidecarLexicalCandidate>,
     total_count: u32,
@@ -2487,13 +2769,17 @@ const PLAN_FOUNDATIONAL_QUERY: bool = true;
 struct SemanticRequest<'a> {
     query: &'a str,
     facets: &'a [String],
+    ranges: &'a Arc<crate::line_ranges::LineRanges>,
     lexical_mode: SemanticLexicalMode,
     fuzzy_max_distance: u8,
     retrieval_mode: SemanticRetrievalMode,
     grouping: Option<SemanticGroupingMode>,
+    order: ResultsOrder,
     match_nikud: bool,
     match_taamim: bool,
     ranking: &'a RankingProfile,
+    /// Whether a `SemanticOnly` search counts lexical matches; not part of the session key.
+    lexical_count: bool,
 }
 
 #[cfg(feature = "semantic-integration")]
@@ -2505,6 +2791,7 @@ impl SemanticRequest<'_> {
         vectors_generation: Option<u64>,
         epoch: u64,
         page_size: u32,
+        pagination_session_id: Option<String>,
     ) -> SessionKey {
         let mut facets = self.facets.to_vec();
         facets.sort();
@@ -2514,18 +2801,21 @@ impl SemanticRequest<'_> {
         // The user-books part of the key does not change when that store opens.
         let _ = crate::line_source::with_store(crate::line_source::Source::Library, |_| Ok(()));
         SessionKey {
+            pagination_session_id,
             query: self.query.to_string(),
             facets,
             options: format!(
-                "{:?} {} {:?} {:?} {} {} {:?} page_size={}",
+                "{:?} {} {:?} {:?} {:?} {} {} {:?} page_size={} ranges={:?}",
                 self.lexical_mode,
                 self.fuzzy_max_distance,
                 self.retrieval_mode,
                 self.grouping,
+                self.order,
                 self.match_nikud,
                 self.match_taamim,
                 self.ranking,
-                page_size
+                page_size,
+                self.ranges
             ),
             index_content: crate::semantic_resolver::index_content(searcher),
             library_generation: crate::line_source::query_cache_generation(),
@@ -2546,6 +2836,8 @@ struct SessionEntry {
     /// The text status of a lexical candidate's line.
     text_status: TextStatus,
     notes: NoteSpans,
+    /// What `notes` holds, measured once by its encoded length.
+    notes_bytes: usize,
     /// See [`SemanticSearchResult::matched_window`].
     window: u8,
 }
@@ -2558,6 +2850,10 @@ struct SessionState {
     painter: Option<SemanticSnippetPainter>,
     lexical_total_count: u32,
     truncated: bool,
+    /// Whether `lexical_total_count` is a count: a `SemanticOnly` search may skip it.
+    lexical_counted: bool,
+    /// About what the highlight plan holds, and the painter built from it.
+    plan_bytes: usize,
     total_count: u32,
     group_count: Option<u32>,
     executed_mode: SemanticExecutedMode,
@@ -2569,7 +2865,27 @@ struct SessionState {
     capped_request: Option<u64>,
     /// The library database's state the session is keyed by.
     library_generation: crate::semantic_resolver::LibraryGeneration,
+    /// The marks the results not yet shown were ranked by, sorted; not part of the key, so
+    /// that a mark re-ranks the session's next pages rather than starting another one.
+    votes: Vec<SemanticVote>,
+    /// An embedding failure falls back to the original query and retries on the next page.
+    votes_applied: bool,
+    /// The query moved by `votes`, which the session's expansions search with; `None`
+    /// searches with the query's own embedding.
+    query_vector: Option<Arc<[f32]>>,
 }
+
+#[cfg(feature = "semantic-integration")]
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct VoteEmbeddingGeneration {
+    index_content: u64,
+    library_generation: crate::semantic_resolver::LibraryGeneration,
+    vectors_generation: Option<u64>,
+    epoch: u64,
+}
+
+#[cfg(feature = "semantic-integration")]
+type VoteEmbeddingCache = Mutex<LruCache<(VoteEmbeddingGeneration, LineKey), Arc<[f32]>>>;
 
 #[cfg(feature = "semantic-integration")]
 impl Default for SessionState {
@@ -2579,6 +2895,8 @@ impl Default for SessionState {
             painter: None,
             lexical_total_count: 0,
             truncated: false,
+            lexical_counted: false,
+            plan_bytes: 0,
             total_count: 0,
             group_count: None,
             executed_mode: SemanticExecutedMode::Disabled,
@@ -2588,6 +2906,9 @@ impl Default for SessionState {
             unverified: 0,
             capped_request: None,
             library_generation: Default::default(),
+            votes: Vec::new(),
+            votes_applied: true,
+            query_vector: None,
         }
     }
 }
@@ -2598,6 +2919,10 @@ impl SessionState {
         if let Some((count, truncated)) = expanded.lexical {
             self.lexical_total_count = count;
             self.truncated = truncated;
+            self.lexical_counted = true;
+        }
+        if let Some(highlight) = &expanded.highlight {
+            self.plan_bytes = semantic_highlight_bytes(highlight);
         }
         if expanded.highlight.is_some() {
             self.highlight = expanded.highlight;
@@ -2613,6 +2938,92 @@ impl SessionState {
         self.unverified = expanded.unverified;
         self.capped_request = expanded.capped_request.or(self.capped_request);
     }
+}
+
+/// Roughly what `entry` holds on the heap, for the sessions' byte budget. Note spans are
+/// counted by their inline size only.
+#[cfg(feature = "semantic-integration")]
+fn session_entry_bytes(entry: &SessionEntry) -> usize {
+    use std::mem::size_of;
+    let item = &entry.item;
+    let mut bytes = item.title.capacity()
+        + item.reference.capacity()
+        + item.text.capacity()
+        + item.file_path.capacity()
+        + item.merged.capacity()
+            * size_of::<otzaria_semantic_search::semantic::types::HybridMergedSibling>()
+        + entry.siblings.capacity() * size_of::<Option<DocAddress>>();
+    for sibling in &item.merged {
+        bytes +=
+            sibling.title.capacity() + sibling.reference.capacity() + sibling.file_path.capacity();
+    }
+    if let Some((_, document)) = &entry.hydrated {
+        bytes += document.title.capacity()
+            + document.reference.capacity()
+            + document.text.capacity()
+            + document.file_path.capacity()
+            + document.merged.capacity() * size_of::<MergedSibling>();
+        for sibling in &document.merged {
+            bytes += sibling.title.capacity()
+                + sibling.reference.capacity()
+                + sibling.file_path.capacity();
+        }
+    }
+    bytes + entry.notes_bytes
+}
+
+/// Roughly what a session's state holds on the heap beyond its own size.
+#[cfg(feature = "semantic-integration")]
+fn session_state_bytes(state: &SessionState) -> usize {
+    use std::mem::size_of;
+    state.plan_bytes
+        + state
+            .query_vector
+            .as_ref()
+            .map_or(0, |vector| vector.len() * size_of::<f32>())
+        + state.votes.capacity() * size_of::<SemanticVote>()
+        + state
+            .votes
+            .iter()
+            .map(|vote| vote.file_path.capacity())
+            .sum::<usize>()
+        + state.fallback_reason.as_ref().map_or(0, String::capacity)
+}
+
+/// About what a highlight plan's terms take, in its query and in the generator's term map.
+#[cfg(feature = "semantic-integration")]
+fn semantic_highlight_bytes(highlight: &SemanticHighlight) -> usize {
+    use std::mem::size_of;
+    let mut bytes = 0;
+    highlight.query.query_terms(&mut |term, _| {
+        let text = term.serialized_value_bytes().len();
+        bytes += size_of::<Term>() + size_of::<(String, Score)>() + 2 * text;
+    });
+    if let Some(phrase) = &highlight.phrase {
+        for terms in &phrase.per_word_terms {
+            bytes += terms.capacity() * (size_of::<String>() + 1)
+                + terms.iter().map(String::capacity).sum::<usize>();
+        }
+    }
+    bytes
+}
+
+/// The lexical candidates one call has hydrated, by address in the session's searcher: a
+/// wider window's expansion hydrates only the candidates the narrower ones did not reach.
+#[cfg(feature = "semantic-integration")]
+#[derive(Default)]
+struct LexicalCandidateCache {
+    hydrated: HashMap<DocAddress, HydratedCandidate>,
+    /// A book's facets, read once per book.
+    book_facets: HashMap<String, Vec<String>>,
+}
+
+/// A candidate with everything but its score, which each expansion's search gives.
+#[cfg(feature = "semantic-integration")]
+struct HydratedCandidate {
+    candidate: SidecarLexicalCandidate,
+    status: TextStatus,
+    notes: NoteSpans,
 }
 
 /// What one or more expansions of a session found, applied to it once the search is served.
@@ -2633,20 +3044,22 @@ struct Expanded {
     timings: SemanticTimings,
 }
 
-/// Where a semantic search's time went, in milliseconds: logged at debug level, and read by
-/// the benchmark.
-#[cfg(feature = "semantic-integration")]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct SemanticTimings {
+/// Where a semantic search's time went, in milliseconds, summed over its expansions.
+/// The sidecar reports `embed`, `scan` and `resolve` for the stages it measures. These fields
+/// sum the reported measurements and are absent when none were reported. They are part of
+/// `semantic`, which runs beside `lexical`.
+/// `total` also holds the wait for the session; a page served from it has no expansion.
+#[frb(non_opaque)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SemanticTimings {
     pub expansions: u32,
     /// The lexical phase, on its own thread beside planning and the semantic half.
     pub lexical_ms: f64,
     /// Planning, embedding, scanning and resolving.
     pub semantic_ms: f64,
-    /// Of `semantic_ms`, as the sidecar measured them.
-    pub embed_ms: f64,
-    pub scan_ms: f64,
-    pub resolve_ms: f64,
+    pub embed_ms: Option<f64>,
+    pub scan_ms: Option<f64>,
+    pub resolve_ms: Option<f64>,
     pub fuse_ms: f64,
     pub hydrate_ms: f64,
     /// Cutting the page, reading its texts and painting it.
@@ -2654,16 +3067,39 @@ pub(crate) struct SemanticTimings {
     pub total_ms: f64,
 }
 
+// By hand, so that the bridge does not export a `default` beside the struct.
+impl Default for SemanticTimings {
+    #[frb(ignore)]
+    fn default() -> Self {
+        Self {
+            expansions: 0,
+            lexical_ms: 0.0,
+            semantic_ms: 0.0,
+            embed_ms: None,
+            scan_ms: None,
+            resolve_ms: None,
+            fuse_ms: 0.0,
+            hydrate_ms: 0.0,
+            page_ms: 0.0,
+            total_ms: 0.0,
+        }
+    }
+}
+
 #[cfg(feature = "semantic-integration")]
 impl SemanticTimings {
     fn plus(self, later: SemanticTimings) -> SemanticTimings {
+        let sum_reported = |first: Option<f64>, later: Option<f64>| match (first, later) {
+            (Some(first), Some(later)) => Some(first + later),
+            (first, later) => first.or(later),
+        };
         SemanticTimings {
             expansions: self.expansions + later.expansions,
             lexical_ms: self.lexical_ms + later.lexical_ms,
             semantic_ms: self.semantic_ms + later.semantic_ms,
-            embed_ms: self.embed_ms + later.embed_ms,
-            scan_ms: self.scan_ms + later.scan_ms,
-            resolve_ms: self.resolve_ms + later.resolve_ms,
+            embed_ms: sum_reported(self.embed_ms, later.embed_ms),
+            scan_ms: sum_reported(self.scan_ms, later.scan_ms),
+            resolve_ms: sum_reported(self.resolve_ms, later.resolve_ms),
             fuse_ms: self.fuse_ms + later.fuse_ms,
             hydrate_ms: self.hydrate_ms + later.hydrate_ms,
             page_ms: self.page_ms + later.page_ms,
@@ -2672,11 +3108,10 @@ impl SemanticTimings {
     }
 }
 
-#[cfg(all(test, feature = "semantic-integration"))]
-thread_local! {
-    /// The timings of the last semantic search this thread ran.
-    pub(crate) static LAST_SEMANTIC_TIMINGS: std::cell::Cell<SemanticTimings> =
-        std::cell::Cell::new(SemanticTimings::default());
+/// Whole milliseconds since `started`, for a timing field.
+#[cfg(feature = "semantic-integration")]
+fn started_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 #[cfg(feature = "semantic-integration")]
@@ -2698,6 +3133,18 @@ impl Expanded {
             ..later
         }
     }
+}
+
+/// A semantic search's lexical failure, unless its token was cancelled: the token stops the
+/// lexical work too, which then fails as a scan.
+fn semantic_lexical_error(
+    cancel: &SearchCancellation,
+    error: impl Into<SemanticError>,
+) -> SemanticError {
+    if cancel.is_cancelled() {
+        return SemanticError::cancelled();
+    }
+    error.into()
 }
 
 #[cfg(feature = "semantic-integration")]
@@ -2794,6 +3241,9 @@ impl SemanticSnippetPainter {
         let (lead, tail) = glued_punctuation(text, snippet.fragment_range());
         let fragment = [lead, snippet.fragment(), tail].concat();
         let fragment_start = snippet.fragment_range().start - lead.len();
+        let notes = text.note_ranges();
+        let fragment_notes =
+            note_positions::within(&notes, fragment_start..fragment_start + fragment.len());
         let term_html = || {
             (
                 fragment_start,
@@ -2809,6 +3259,7 @@ impl SemanticSnippetPainter {
                 phrase,
                 &self.hl,
                 None,
+                &fragment_notes,
             )
             .map(|(offset, html)| (fragment_start + offset, html))
             .or_else(|| {
@@ -2818,6 +3269,7 @@ impl SemanticSnippetPainter {
                     phrase,
                     &self.hl,
                     Some(self.hl.max_chars as usize),
+                    &notes,
                 )
             })
             .or_else(|| (lexically_confirmed && phrase.allow_term_fallback).then(term_html)),
@@ -2839,6 +3291,38 @@ impl SemanticSnippetPainter {
             _ => (bounded_display_snippet(text, self.hl.max_chars), false),
         }
     }
+}
+
+/// `query` plus [`VOTE_RELEVANT_WEIGHT`] times the mean of `relevant`, minus
+/// [`VOTE_IRRELEVANT_WEIGHT`] times the mean of `irrelevant`, each vector at unit length and
+/// the sum too; `None` with neither, or for a sum of zero length.
+#[cfg(feature = "semantic-integration")]
+fn moved_query(query: &[f32], relevant: &[&[f32]], irrelevant: &[&[f32]]) -> Option<Vec<f32>> {
+    if relevant.is_empty() && irrelevant.is_empty() {
+        return None;
+    }
+    let norm = |vector: &[f32]| vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let query_norm = norm(query).max(f32::EPSILON);
+    let mut moved: Vec<f32> = query.iter().map(|x| x / query_norm).collect();
+    for (weight, group) in [
+        (VOTE_RELEVANT_WEIGHT, relevant),
+        (-VOTE_IRRELEVANT_WEIGHT, irrelevant),
+    ] {
+        let share = weight / group.len().max(1) as f32;
+        for vector in group {
+            let scale = share / norm(vector).max(f32::EPSILON);
+            for (sum, x) in moved.iter_mut().zip(*vector) {
+                *sum += scale * x;
+            }
+        }
+    }
+    let moved_norm = norm(&moved);
+    (moved_norm > f32::EPSILON).then(|| {
+        for value in &mut moved {
+            *value /= moved_norm;
+        }
+        moved
+    })
 }
 
 /// A shown line for `embedded_window_texts`: address, book, id, stored text, matched window.
@@ -2944,9 +3428,12 @@ pub(crate) fn crop_around_first_occurrence<'a>(
     word_count: usize,
     budget: usize,
 ) -> Option<(&'a str, Vec<(usize, usize)>)> {
-    let occ_start = ranges.first()?.0;
-    let occ_end = ranges.get(word_count.checked_sub(1)?)?.1;
-    let extra = budget.checked_sub(occ_end - occ_start)?;
+    let occurrence = ranges
+        .get(..word_count)
+        .filter(|occurrence| !occurrence.is_empty())?;
+    let occ_start = occurrence.iter().map(|range| range.0).min()?;
+    let occ_end = occurrence.iter().map(|range| range.1).max()?;
+    let extra = budget.checked_sub(occ_end.checked_sub(occ_start)?)?;
     let mut start = occ_start.saturating_sub(extra / 2);
     let mut end = (occ_end + extra - (occ_start - start)).min(text.len());
     start = start.saturating_sub(budget.saturating_sub(end - start));
@@ -3039,6 +3526,7 @@ impl WordMatch {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultsOrder {
     Catalogue,
     Relevance,
@@ -3146,6 +3634,58 @@ pub struct HighlightRange {
     pub end: u32,
 }
 
+/// Source-bold UTF-16 ranges for each original book line. Markup state is carried
+/// across lines only within this call. Compute once for a content revision; after
+/// display transformations, map ranges through that transformation's source offsets
+/// before supplying them to a scoped matcher. This does not modify any search state.
+pub fn source_bold_ranges_for_lines(lines: Vec<String>) -> Vec<Vec<HighlightRange>> {
+    let mut parser = bold_text::SourceParser::default();
+    lines
+        .iter()
+        .map(|line| {
+            let source = parser.line(line);
+            bold_text::source_utf16_ranges_from(line, &source)
+                .into_iter()
+                .map(|range| {
+                    Some(HighlightRange {
+                        start: u32::try_from(range.start).ok()?,
+                        end: u32::try_from(range.end).ok()?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+fn checked_source_bold_ranges(data: &str, supplied: Vec<HighlightRange>) -> Vec<Range<usize>> {
+    let mut end = 0;
+    let mut ranges = Vec::with_capacity(supplied.len());
+    let mut boundaries = HashSet::new();
+    for range in supplied {
+        let (start, next) = (range.start as usize, range.end as usize);
+        if start < end || start >= next {
+            return Vec::new();
+        }
+        ranges.push(start..next);
+        boundaries.insert(start);
+        boundaries.insert(next);
+        end = next;
+    }
+    let mut units = 0;
+    for character in data.chars() {
+        if character.len_utf16() == 2 && boundaries.contains(&(units + 1)) {
+            return Vec::new();
+        }
+        units += character.len_utf16();
+    }
+    if end > units {
+        Vec::new()
+    } else {
+        ranges
+    }
+}
+
 pub struct HighlightMatch {
     pub start: u32,
     pub end: u32,
@@ -3186,6 +3726,66 @@ impl HighlightMatcher {
             self.plan
                 .find_word_matches(&data, &require_token_boundaries),
         )
+    }
+
+    /// The same phrase matcher restricted to source-bold tokens in the original
+    /// HTML. Original positions and UTF-16 offsets are retained.
+    #[frb(sync)]
+    pub fn find_matches_in_bold(
+        &self,
+        data: String,
+        require_token_boundaries: Vec<bool>,
+        source_ranges: Option<Vec<HighlightRange>>,
+    ) -> Vec<HighlightMatch> {
+        let matches = match source_ranges {
+            None => self
+                .plan
+                .find_matches_in_bold(&data, &require_token_boundaries),
+            Some(ranges) => self.plan.find_matches_in_ranges(
+                &data,
+                &require_token_boundaries,
+                Some(&checked_source_bold_ranges(&data, ranges)),
+            ),
+        };
+        convert_highlight_matches(matches)
+    }
+
+    #[frb(sync)]
+    pub fn find_word_matches_in_bold(
+        &self,
+        data: String,
+        require_token_boundaries: Vec<bool>,
+        source_ranges: Option<Vec<HighlightRange>>,
+    ) -> Vec<HighlightMatch> {
+        let matches = match source_ranges {
+            None => self
+                .plan
+                .find_word_matches_in_bold(&data, &require_token_boundaries),
+            Some(ranges) => self.plan.find_word_matches_in_ranges(
+                &data,
+                &require_token_boundaries,
+                Some(&checked_source_bold_ranges(&data, ranges)),
+            ),
+        };
+        convert_highlight_matches(matches)
+    }
+
+    /// On a plain-text PDF page, paints words on complete matching layout lines.
+    /// When the word threshold is met only across lines, paints the page's matches.
+    #[frb(sync)]
+    pub fn find_pdf_word_matches(
+        &self,
+        data: String,
+        require_token_boundaries: Vec<bool>,
+        word_match_mode: Option<WordMatchMode>,
+        word_match_count: Option<u32>,
+    ) -> Vec<HighlightMatch> {
+        let mode = WordMatch::from_api(word_match_mode, word_match_count);
+        convert_highlight_matches(self.plan.find_pdf_word_matches(
+            &data,
+            &require_token_boundaries,
+            |word_count| mode.min_words(word_count),
+        ))
     }
 }
 
@@ -3281,6 +3881,13 @@ const MAX_SEGMENTS_AFTER_OPTIMIZE: usize = 8;
 const MAX_COMPACT_SIZE_RATIO: u64 = 4;
 /// A segment whose deleted-doc share exceeds this is compacted regardless of size.
 const OPTIMIZE_COMPACT_DELETE_RATIO: f64 = 0.3;
+/// Limit both the on-disk input and the document bookkeeping of one automatic
+/// reclamation. Larger segments still qualify for explicit `optimize`.
+const BACKGROUND_RECLAIM_MAX_BYTES: u64 = 128 * 1024 * 1024;
+const BACKGROUND_RECLAIM_MAX_DOCS: u32 = 1_000_000;
+/// A sizeable absolute saving can justify work below the deleted-document share
+/// threshold. At the maximum input size this still caps estimated write amplification.
+const BACKGROUND_RECLAIM_MIN_ESTIMATED_BYTES: u64 = 16 * 1024 * 1024;
 const INDEX_METADATA_FILE_NAME: &str = "otzaria_index_meta.json";
 const INDEX_FORMAT: &str = "otzaria-search-index";
 // גרסה 3 (טרם פורסמה): המעבר ל-HebrewTokenizer (גרשיים/גרש נשמרים
@@ -3330,14 +3937,18 @@ const INDEX_FORMAT: &str = "otzaria-search-index";
 // and zero-width controls, without treating a stray mark as a preceding letter.
 // v11 adds only stored note provenance. Version 10's normalization and chunk-key
 // recipe are unchanged, and its indexes stay readable and writable in place.
-pub(crate) const INDEX_SCHEMA_VERSION: u32 = 11;
+// v12 מוסיפה שדות לעיצוב המקור, עם אותם מיקומי מילים כמו הטקסט המלא.
+// 10/11 נשארות קריאות וכתיבות, אך אינן תומכות בסינון מודגש עד בנייה מחדש.
+// מיקומי הערות השוליים (`note_positions`) אינם משנים סכמה: אינדקס קיים נשאר קריא,
+// וביטוי שעובר דרך הערה נמצא בו רק אחרי בנייה מחדש.
+pub(crate) const INDEX_SCHEMA_VERSION: u32 = 12;
 /// The oldest schema version this engine opens, searches and writes to as it was built.
 /// Every version from it to [`INDEX_SCHEMA_VERSION`] is one this engine reads, each with
 /// the one schema [`schema_of_version`] gives it; an older one is `rebuild_required`.
 const MIN_READABLE_SCHEMA_VERSION: u32 = 10;
 /// The column that holds each line's chunk key: see [`crate::semantic_keys`].
 const CHUNK_KEY_FIELD: &str = "chunkKey";
-const TANTIVY_INDEX_VERSION: &str = "0.26.2";
+const TANTIVY_INDEX_VERSION: &str = "0.27.0";
 
 /// Version of the line recipe: how [`SearchEngine::add_text_book`] turns a book's text into
 /// the documents the index stores, which is the text every semantic chunk key is computed
@@ -3398,7 +4009,9 @@ const FUZZY_BOOST_EXACT: Score = 1000.0;
 /// clauses sum, so each tier outweighs every lower one combined.
 const ADVANCED_TIER_BOOSTS: [Score; 4] = [1000.0, 100.0, 10.0, 1.0];
 /// A relevance-ordered advanced phrase: added to the phrase score when its
-/// words occur as typed, so such a match outranks every expanded one.
+/// words occur as typed, so such a match outranks every expanded one, and
+/// added again when they are also adjacent and in order, so the verbatim
+/// phrase outranks the same words spread over the allowed gap.
 const ADVANCED_EXACT_PHRASE_BOOST: Score = 1000.0;
 const FUZZY_BOOST_EXACT_REL: Score = 1.0;
 const FUZZY_BOOST_LEXICAL: Score = 30.0;
@@ -3409,6 +4022,15 @@ const FUZZY_BOOST_PHRASE: Score = 2000.0;
 // Adjacency of expanded forms (`RegexPhraseQuery`) costs 0.5-0.9 s on the real
 // library, so it stays off; only the exact-token phrase boosts.
 const LEXICAL_FUZZY_EXPANDED_PHRASE_BOOST: bool = false;
+
+/// Which positional extensions the calling phrase permits. Any-order searches
+/// use only raw document positions, including for their ordered ranking bonus.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PhraseExtension {
+    None,
+    PdfLayout,
+    NextLine,
+}
 
 /// The schema fields resolved together by [`SearchEngine::all_fields`]:
 /// `(title, reference, text, id, segment, isPdf, filePath, topics,
@@ -4123,7 +4745,8 @@ const MERGED_SIBLINGS_CAP: usize = 10;
 /// שכל עמוד בטווח התקרה נשאר מדויק — ו-`truncated` מדווח למעלה (אותו דגל
 /// "תוצאות חלקיות" שה-UI כבר מציג). `raw_total` נשאר מדויק. הזיכרון:
 /// מפה גלובלית חסומת-50k (מפתח + GroupAcc עם עד [`MERGED_SIBLINGS_CAP`]
-/// siblings + אינדקס BTreeSet) בתוספת buffers חסומים פר-סגמנט
+/// siblings), ערימת פינוי של עד 1.25×תקרה רשומות בנות 40 בייט שנבנית רק
+/// בהגעה לתקרה, בתוספת buffers חסומים פר-סגמנט
 /// ([`GROUP_FLUSH_BUFFER`]) — חסום, ללא תלות במספר הסגמנטים.
 const GROUP_COLLECTOR_MAX_GROUPS: usize = 50_000;
 
@@ -4133,25 +4756,6 @@ const GROUP_COLLECTOR_MAX_GROUPS: usize = 50_000;
 /// [`GROUP_COLLECTOR_MAX_GROUPS`]) וסעיפים שכבר נספרים ממשיכים להצטבר —
 /// המפה חסומה ל-500k רשומות `(u64, usize)`.
 const SECTION_COUNT_BUDGET: usize = 500_000;
-
-/// צובר את `sections` לתוך מפת הספירה תחת התקציב; מחזיר האם נחתך.
-fn accumulate_section_counts(
-    counts: &mut HashMap<u64, usize>,
-    sections: HashSet<u64>,
-    budget: usize,
-) -> bool {
-    let mut truncated = false;
-    for section in sections {
-        if let Some(count) = counts.get_mut(&section) {
-            *count += 1;
-        } else if counts.len() < budget {
-            counts.insert(section, 1);
-        } else {
-            truncated = true;
-        }
-    }
-    truncated
-}
 
 /// מינימום אותיות עבריות לחתימת דה-דופליקציה: שורה קצרה מזה מקבלת 0
 /// ("אין חתימה") ולעולם לא תתאחד עם שורות אחרות במצב `IdenticalText` —
@@ -4333,17 +4937,62 @@ pub(crate) fn library_book_id(file_path: &str) -> Option<i64> {
 /// attached database), in canonical form only.
 pub(crate) fn line_source_book(file_path: &str) -> Option<(crate::line_source::Source, i64)> {
     use crate::line_source::Source;
-    let (source, digits) = if let Some(digits) = file_path.strip_prefix("id:") {
-        (Source::Library, digits)
-    } else if let Some(digits) = file_path.strip_prefix("uid:") {
-        (Source::UserBooks, digits)
-    } else {
-        // As the app's `attachedSlugOfKey`: the id follows the last `:`.
-        let (slug, digits) = file_path.strip_prefix("db:")?.rsplit_once(':')?;
-        (Source::attached(slug)?, digits)
+    let book_id = |digits: &str| {
+        let id: i64 = digits.parse().ok()?;
+        (id >= 0 && id.to_string() == digits).then_some(id)
     };
-    let id: i64 = digits.parse().ok()?;
-    (id >= 0 && id.to_string() == digits).then_some((source, id))
+    if let Some(digits) = file_path.strip_prefix("id:") {
+        return Some((Source::Library, book_id(digits)?));
+    }
+    if let Some(digits) = file_path.strip_prefix("uid:") {
+        return Some((Source::UserBooks, book_id(digits)?));
+    }
+    // As the app's `attachedSlugOfKey`: the id follows the last `:`. Checked before the slug
+    // registers, since a registered slug's cell lives for the whole process.
+    let (slug, digits) = file_path.strip_prefix("db:")?.rsplit_once(':')?;
+    let id = book_id(digits)?;
+    Some((Source::attached(slug)?, id))
+}
+
+#[cfg(test)]
+mod line_source_book_tests {
+    use super::line_source_book;
+    use crate::line_source::Source;
+
+    fn registered(slug: &str) -> bool {
+        format!("{:?}", Source::all()).contains(&format!("{slug:?}"))
+    }
+
+    #[test]
+    fn a_malformed_attached_path_registers_no_slug() {
+        let slug = "malformed-book-id-probe";
+        for path in [
+            "db:malformed-book-id-probe:",
+            "db:malformed-book-id-probe:abc",
+            "db:malformed-book-id-probe:-1",
+            "db:malformed-book-id-probe:+1",
+            "db:malformed-book-id-probe:01",
+            "db:malformed-book-id-probe: 1",
+            "db:malformed-book-id-probe:99999999999999999999",
+        ] {
+            assert_eq!(line_source_book(path), None, "{path}");
+        }
+        assert!(!registered(slug));
+    }
+
+    #[test]
+    fn canonical_paths_keep_their_source_and_id() {
+        assert_eq!(line_source_book("id:0"), Some((Source::Library, 0)));
+        assert_eq!(line_source_book("uid:42"), Some((Source::UserBooks, 42)));
+        for bad in ["id:", "id:01", "uid:-3", "id:1a", "x:1", "db:no-id"] {
+            assert_eq!(line_source_book(bad), None, "{bad}");
+        }
+        let (source, id) = line_source_book("db:canonical-book-id-probe:7").unwrap();
+        assert_eq!(id, 7);
+        assert_eq!(Source::attached("canonical-book-id-probe"), Some(source));
+        // The id follows the last `:`, so this slug holds a `:` and is refused as before.
+        assert_eq!(line_source_book("db:a:b:7"), None);
+    }
 }
 
 /// `DocumentInput` always stores its text: nothing ties a ready-made document's `segment`
@@ -4832,7 +5481,8 @@ fn current_schema() -> Schema {
 /// The one schema an index of `version` has, for the versions this engine reads.
 fn schema_of_version(version: u32) -> Option<Schema> {
     match version {
-        10 => Some(index_schema_of_version(false)),
+        10 => Some(index_schema_of_version(false, false)),
+        11 => Some(index_schema_of_version(true, false)),
         INDEX_SCHEMA_VERSION => Some(index_schema()),
         _ => None,
     }
@@ -4840,10 +5490,10 @@ fn schema_of_version(version: u32) -> Option<Schema> {
 
 /// The schema of version [`INDEX_SCHEMA_VERSION`].
 fn index_schema() -> Schema {
-    index_schema_of_version(true)
+    index_schema_of_version(true, true)
 }
 
-fn index_schema_of_version(notes: bool) -> Schema {
+fn index_schema_of_version(notes: bool, bold: bool) -> Schema {
     let mut schema_builder = Schema::builder();
     // Deliberately NOT fast: a text fast field stores every raw line in a
     // columnar dictionary — a second full copy of the corpus — and nothing
@@ -4882,7 +5532,7 @@ fn index_schema_of_version(notes: bool) -> Schema {
                     .set_tokenizer("raw")
                     .set_fieldnorms(false),
             )
-            .set_fast(None),
+            .set_fast(RAW_TOKENIZER_NAME),
     );
     // Not indexed: a lookup by id scans the column instead (see `id_lookup`).
     schema_builder.add_u64_field("id", FAST | STORED);
@@ -4896,7 +5546,7 @@ fn index_schema_of_version(notes: bool) -> Schema {
                     .set_tokenizer("raw")
                     .set_fieldnorms(false),
             )
-            .set_fast(None),
+            .set_fast(RAW_TOKENIZER_NAME),
     );
     // Book-level content fingerprint, stamped identically on all documents of
     // a book. FAST-only: read columnar by get_book_fingerprints, never searched
@@ -4955,6 +5605,31 @@ fn index_schema_of_version(notes: bool) -> Schema {
     if notes {
         schema_builder.add_text_field(note_spans::FIELD, STORED);
     }
+    if bold {
+        for (name, tokenizer) in [
+            (bold_text::TEXT_FIELD, "hebrew"),
+            (bold_text::VOCALIZED_FIELD, "hebrew_vocalized"),
+        ] {
+            schema_builder.add_text_field(
+                name,
+                TextOptions::default().set_indexing_options(
+                    TextFieldIndexing::default()
+                        .set_tokenizer(tokenizer)
+                        .set_index_option(IndexRecordOption::WithFreqsAndPositions),
+                ),
+            );
+        }
+        schema_builder.add_text_field(bold_text::SPANS_FIELD, STORED);
+        schema_builder.add_text_field(
+            bold_text::EDGE_FIELD,
+            TextOptions::default().set_indexing_options(
+                TextFieldIndexing::default()
+                    .set_tokenizer("raw")
+                    .set_fieldnorms(false)
+                    .set_index_option(IndexRecordOption::Basic),
+            ),
+        );
+    }
     schema_builder.build()
 }
 
@@ -4979,11 +5654,237 @@ struct TermCacheKey {
     /// path); part of the key because the same branches with different typo
     /// tokens materialize different term sets.
     typo_tokens: Vec<String>,
+    /// Sorted, distinct facet paths. Scope changes the candidate vocabulary;
+    /// it must not reuse either an unrestricted or another book's term set.
+    facets: Vec<String>,
+    ranges: Arc<crate::line_ranges::LineRanges>,
+    include_next_line: bool,
     max_expansions: u32,
     /// The postings-cost ceiling the terms were collected under (differs
     /// between the single-word path and the phrase-position path, which can
     /// otherwise share every other key component through the string API).
     postings_budget: u64,
+}
+
+/// One snapshot and facet selection shared by a query's word tasks. Resolve
+/// document ids only on a term-cache miss, once for the whole query. They are
+/// transient: the bounded LRU stores terms, never another copy of the scope.
+struct TermExpansionScope {
+    searcher: Searcher,
+    facets: Vec<String>,
+    ranges: Arc<crate::line_ranges::LineRanges>,
+    filter: Option<Box<dyn Query>>,
+    documents: once_cell::sync::OnceCell<Vec<term_automaton::SegmentTermScope>>,
+    include_next_line: bool,
+    cancellation: crate::lexical_cancellation::LexicalFlag,
+    meter: query_plan::PlanMeter,
+}
+
+impl TermExpansionScope {
+    fn new(searcher: Searcher, facets: &[String], filter: Option<&dyn Query>) -> Self {
+        let mut facets = facets.to_vec();
+        facets.sort_unstable();
+        facets.dedup();
+        Self {
+            searcher,
+            facets,
+            ranges: Arc::default(),
+            filter: filter.map(|query| query.box_clone()),
+            documents: once_cell::sync::OnceCell::new(),
+            include_next_line: false,
+            // Capture before entering parallel word tasks: thread-local request
+            // state is not inherited by another Rayon worker.
+            cancellation: crate::lexical_cancellation::LexicalFlag::current(),
+            meter: query_plan::PlanMeter::current(),
+        }
+    }
+
+    fn with_ranges(mut self, ranges: &Arc<crate::line_ranges::LineRanges>) -> Self {
+        self.ranges = Arc::clone(ranges);
+        self
+    }
+
+    fn including_next_line(&self) -> Self {
+        Self {
+            searcher: self.searcher.clone(),
+            facets: self.facets.clone(),
+            ranges: Arc::clone(&self.ranges),
+            filter: self.filter.as_ref().map(|filter| filter.box_clone()),
+            documents: once_cell::sync::OnceCell::new(),
+            include_next_line: true,
+            cancellation: self.cancellation.clone(),
+            meter: self.meter.clone(),
+        }
+    }
+
+    fn documents(&self) -> Result<Option<&[term_automaton::SegmentTermScope]>> {
+        let Some(filter) = &self.filter else {
+            return Ok(None);
+        };
+        let documents = self.documents.get_or_try_init(|| -> Result<Vec<_>> {
+            use tantivy::query::EnableScoring;
+            use tantivy::TERMINATED;
+            self.cancellation.check()?;
+            // The app's ordinary all-books filter is ["/"]. Prove that it
+            // covers every raw document using one term-info lookup per segment,
+            // without enumerating millions of document ids or building a Vec.
+            // Keep unrestricted collection behavior, including deleted-only
+            // vocabulary, in this equivalent all-books case. Dimension filters
+            // are ANDed with the category root and must still collect live ids.
+            if self.ranges.is_empty()
+                && self.facets.iter().any(|facet| facet == "/")
+                && !self.facets.iter().any(|facet| {
+                    let root = facet
+                        .trim_start_matches('/')
+                        .split('/')
+                        .next()
+                        .unwrap_or("");
+                    FACET_DIMENSION_ROOTS.contains(&root)
+                })
+            {
+                let topics = self.searcher.schema().get_field("topics")?;
+                let root = Term::from_facet(topics, &Facet::from_text("/")?);
+                let mut covers_all = true;
+                for reader in self.searcher.segment_readers() {
+                    self.cancellation.check()?;
+                    let info = reader.inverted_index(topics)?.get_term_info(&root)?;
+                    if info.map_or(0, |info| info.doc_freq) != reader.max_doc() {
+                        covers_all = false;
+                        break;
+                    }
+                }
+                if covers_all {
+                    return Ok(self
+                        .searcher
+                        .segment_readers()
+                        .iter()
+                        .map(|_| term_automaton::SegmentTermScope::All)
+                        .collect());
+                }
+            }
+            let weight = filter.weight(EnableScoring::disabled_from_searcher(&self.searcher))?;
+            let mut scopes: Vec<term_automaton::SegmentTermScope> = self
+                .searcher
+                .segment_readers()
+                .iter()
+                .map(|reader| {
+                    self.cancellation.check()?;
+                    let mut scorer = weight.scorer(reader, 1.0)?;
+                    let mut docs = Vec::new();
+                    let mut doc = scorer.doc();
+                    while doc != TERMINATED {
+                        self.cancellation.check()?;
+                        if !reader.is_deleted(doc) {
+                            docs.push(doc);
+                        }
+                        doc = scorer.advance();
+                    }
+                    Ok(if docs.len() == reader.max_doc() as usize {
+                        term_automaton::SegmentTermScope::All
+                    } else {
+                        term_automaton::SegmentTermScope::Documents(docs)
+                    })
+                })
+                .collect::<Result<_>>()?;
+            if self.include_next_line
+                && scopes
+                    .iter()
+                    .any(|scope| matches!(scope, term_automaton::SegmentTermScope::Documents(_)))
+            {
+                // A cross-line match is attributed to the selected first line,
+                // while its continuation can be outside the facet filter.
+                // Include every live successor, even across segment boundaries.
+                // Bound cross-segment work: hash at most one successor per selected
+                // document, then choose sparse lookups or a single linear scan per
+                // partial segment. Both paths include all documents sharing an id.
+                const SPARSE_SUCCESSORS: usize = 4096;
+                let mut successors = std::collections::HashSet::new();
+                for (reader, scope) in self.searcher.segment_readers().iter().zip(&scopes) {
+                    self.cancellation.check()?;
+                    let ids = reader.fast_fields().u64("id")?;
+                    match scope {
+                        term_automaton::SegmentTermScope::All => {
+                            for doc in 0..reader.max_doc() {
+                                self.cancellation.check()?;
+                                if !reader.is_deleted(doc) {
+                                    if let Some(id) =
+                                        ids.first(doc).and_then(|id| id.checked_add(1))
+                                    {
+                                        successors.insert(id);
+                                    }
+                                }
+                            }
+                        }
+                        term_automaton::SegmentTermScope::Documents(docs) => {
+                            for &doc in docs {
+                                self.cancellation.check()?;
+                                if let Some(id) = ids.first(doc).and_then(|id| id.checked_add(1)) {
+                                    successors.insert(id);
+                                }
+                            }
+                        }
+                    }
+                }
+                if successors.len() <= SPARSE_SUCCESSORS {
+                    let successors: Vec<u64> = successors.into_iter().collect();
+                    for (reader, scope) in self.searcher.segment_readers().iter().zip(&mut scopes) {
+                        if let term_automaton::SegmentTermScope::Documents(docs) = scope {
+                            self.cancellation.check()?;
+                            let range_columns = (!self.ranges.is_empty())
+                                .then(|| self.ranges.columns(reader))
+                                .transpose()?;
+                            let successors = crate::id_lookup::docs_with_ids_cancellable(
+                                reader,
+                                &successors,
+                                &self.cancellation,
+                            )?;
+                            docs.extend(successors.into_iter().filter(|&doc| {
+                                range_columns
+                                    .as_ref()
+                                    .is_none_or(|ranges| ranges.contains(doc))
+                            }));
+                            docs.sort_unstable();
+                            docs.dedup();
+                        }
+                    }
+                } else {
+                    // Scanning once avoids querying every id against every segment.
+                    // The merge yields sorted, unique document ids without a sort.
+                    for (reader, scope) in self.searcher.segment_readers().iter().zip(&mut scopes) {
+                        if let term_automaton::SegmentTermScope::Documents(docs) = scope {
+                            let ids = reader.fast_fields().u64("id")?;
+                            let range_columns = (!self.ranges.is_empty())
+                                .then(|| self.ranges.columns(reader))
+                                .transpose()?;
+                            let mut selected = docs.iter().copied().peekable();
+                            let mut combined = Vec::with_capacity(docs.len());
+                            for doc in 0..reader.max_doc() {
+                                self.cancellation.check()?;
+                                let included = selected.peek() == Some(&doc);
+                                if included {
+                                    selected.next();
+                                }
+                                if included
+                                    || (!reader.is_deleted(doc)
+                                        && range_columns
+                                            .as_ref()
+                                            .is_none_or(|ranges| ranges.contains(doc))
+                                        && ids
+                                            .first(doc)
+                                            .is_some_and(|id| successors.contains(&id)))
+                                {
+                                    combined.push(doc);
+                                }
+                            }
+                            *docs = combined;
+                        }
+                    }
+                }
+            }
+            Ok(scopes)
+        })?;
+        Ok(Some(documents.as_slice()))
+    }
 }
 
 /// Entries kept in [`SearchEngine::term_cache`]. Each entry holds at most
@@ -5001,6 +5902,17 @@ const TERM_CACHE_ENTRIES: usize = 32;
 struct CachedTermSet {
     terms: Arc<Vec<Term>>,
     truncated: bool,
+    /// Summed global `doc_freq` of `terms`: how selective the word is.
+    postings: u64,
+}
+
+impl CachedTermSet {
+    fn term_bytes(&self) -> usize {
+        self.terms
+            .iter()
+            .map(|term| std::mem::size_of::<Term>() + term.value().as_str().map_or(0, str::len))
+            .sum()
+    }
 }
 
 /// Ceiling on the summed `doc_freq` (over all segments) of the terms a
@@ -5055,6 +5967,198 @@ const VOC_VARIANTS_PER_TOKEN: usize = 128;
 #[cfg(feature = "semantic-integration")]
 const MAX_SEMANTIC_CANDIDATE_WINDOW: u32 = 10_000;
 
+/// How far the marks move the query (Rocchio, over unit vectors): the query, plus these
+/// weights times the mean of the passages marked relevant and minus the mean of those marked
+/// not. Offline on real queries a relevant mark helped up to about 1, and past it no more.
+#[cfg(feature = "semantic-integration")]
+const VOTE_RELEVANT_WEIGHT: f32 = 1.0;
+#[cfg(feature = "semantic-integration")]
+const VOTE_IRRELEVANT_WEIGHT: f32 = 0.3;
+#[cfg(feature = "semantic-integration")]
+const VOTE_EMBEDDING_CACHE_ENTRIES: NonZeroUsize = NonZeroUsize::new(256).unwrap();
+
+// One result list is serialized while its paging identity is checked and updated.
+// Separate lists still search concurrently.
+#[frb(ignore)]
+#[derive(Default)]
+struct SemanticPagingIdentity {
+    busy: bool,
+    signature: Option<u128>,
+    backend: Option<bool>,
+    touched: Option<Instant>,
+}
+
+#[frb(ignore)]
+#[derive(Default)]
+struct SemanticPagingSlot {
+    state: Mutex<SemanticPagingIdentity>,
+    changed: std::sync::Condvar,
+}
+
+type SemanticPagingCache = Mutex<LruCache<u128, Arc<SemanticPagingSlot>>>;
+
+// Stream Debug representations into a fixed-size key: a very long query or identifier
+// must not be retained again in each paging identity.
+fn paging_fingerprint(args: std::fmt::Arguments<'_>) -> u128 {
+    use std::hash::{DefaultHasher, Hasher};
+    struct Writer(DefaultHasher, DefaultHasher);
+    impl std::fmt::Write for Writer {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0.write(text.as_bytes());
+            self.1.write(text.as_bytes());
+            Ok(())
+        }
+    }
+    let mut writer = Writer(DefaultHasher::new(), DefaultHasher::new());
+    writer.1.write_u8(0xa5);
+    std::fmt::write(&mut writer, args).expect("hash writer cannot fail");
+    ((writer.1.finish() as u128) << 64) | writer.0.finish() as u128
+}
+
+#[frb(ignore)]
+struct SemanticPagingLease {
+    slot: Arc<SemanticPagingSlot>,
+    cache: std::sync::Weak<SemanticPagingCache>,
+}
+
+fn prune_paging_identities(
+    cache: &SemanticPagingCache,
+    expired: bool,
+    finishing: Option<&Arc<SemanticPagingSlot>>,
+) {
+    let mut entries = cache.lock().unwrap_or_else(PoisonError::into_inner);
+    let remove: Vec<_> = entries
+        .iter()
+        .rev()
+        .filter_map(|(key, slot)| {
+            if Arc::strong_count(slot) != 1 {
+                return None;
+            }
+            let state = slot.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let old = state
+                .touched
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(600));
+            (expired && old).then_some(*key)
+        })
+        .collect();
+    for key in remove {
+        entries.pop(&key);
+    }
+    while entries.len() > 16 {
+        let key = entries
+            .iter()
+            .rev()
+            .find(|(_, slot)| {
+                let count = Arc::strong_count(slot);
+                count == 1
+                    || (count == 2 && finishing.is_some_and(|current| Arc::ptr_eq(slot, current)))
+            })
+            .map(|(key, _)| *key);
+        match key {
+            Some(key) => {
+                entries.pop(&key);
+            }
+            None => break,
+        }
+    }
+}
+
+impl SemanticPagingSlot {
+    fn acquire(
+        self: &Arc<Self>,
+        cancel: &SearchCancellation,
+        cache: &Arc<SemanticPagingCache>,
+    ) -> Result<SemanticPagingLease, SemanticError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while state.busy {
+            if cancel.is_cancelled() {
+                return Err(SemanticError::cancelled());
+            }
+            state = self
+                .changed
+                .wait_timeout(state, std::time::Duration::from_millis(10))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if cancel.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        state.busy = true;
+        Ok(SemanticPagingLease {
+            slot: Arc::clone(self),
+            cache: Arc::downgrade(cache),
+        })
+    }
+}
+
+impl Drop for SemanticPagingLease {
+    fn drop(&mut self) {
+        let mut state = self
+            .slot
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.busy = false;
+        self.slot.changed.notify_all();
+        drop(state);
+        if let Some(cache) = self.cache.upgrade() {
+            prune_paging_identities(&cache, false, Some(&self.slot));
+        }
+    }
+}
+
+#[cfg(test)]
+mod paging_identity_tests {
+    use super::*;
+
+    #[test]
+    fn active_identities_can_exceed_capacity_but_are_trimmed_on_completion() {
+        let cache = Arc::new(Mutex::new(LruCache::unbounded()));
+        let mut leases = Vec::new();
+        for i in 0..24 {
+            let slot = Arc::new(SemanticPagingSlot::default());
+            cache.lock().unwrap().put(i as u128, Arc::clone(&slot));
+            leases.push(
+                slot.acquire(&SearchCancellation::default(), &cache)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(cache.lock().unwrap().len(), 24);
+        drop(leases);
+        assert!(cache.lock().unwrap().len() <= 16);
+        prune_paging_identities(&cache, true, None);
+        assert_eq!(cache.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn cancelled_waiter_does_not_wait_for_the_active_search() {
+        let slot = Arc::new(SemanticPagingSlot::default());
+        let cache = Arc::new(Mutex::new(LruCache::unbounded()));
+        let owner = slot
+            .acquire(&SearchCancellation::default(), &cache)
+            .unwrap();
+        let token = Arc::new(SearchCancellation::default());
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker_slot = Arc::clone(&slot);
+        let worker_token = Arc::clone(&token);
+        let worker_cache = Arc::clone(&cache);
+        let worker = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            done_tx
+                .send(worker_slot.acquire(&worker_token, &worker_cache).is_err())
+                .unwrap();
+        });
+        started_rx.recv().unwrap();
+        token.cancel();
+        assert!(done_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap());
+        drop(owner);
+        worker.join().unwrap();
+    }
+}
+
 pub struct SearchEngine {
     /// The schema of the index this engine opened, which is the one it was built with.
     schema: Schema,
@@ -5069,7 +6173,8 @@ pub struct SearchEngine {
     #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
     index_path: PathBuf,
     index: Index,
-    index_writer: Option<IndexWriter>,
+    /// The writer, behind its own lock (see [`WriterSlot`]).
+    index_writer: WriterSlot,
     writer_closed: bool,
     // This handle may read an app-owned index but can never create a writer or
     // mutate index/order/vector files, even if a caller invokes a write API.
@@ -5099,6 +6204,7 @@ pub struct SearchEngine {
     /// Bulk-indexing mode (see [`SearchEngine::set_bulk_indexing`]): while
     /// on, the live writer (and any lazily-reopened one) uses `NoMergePolicy`.
     bulk_indexing: bool,
+    background_reclaim: Arc<Mutex<Option<ActiveReclaim>>>,
     /// Optional semantic sidecar. It owns vector retrieval, fusion, grouping
     /// and semantic-index lifecycle; Tantivy remains owned by this engine.
     #[cfg_attr(not(feature = "semantic-integration"), allow(dead_code))]
@@ -5115,11 +6221,17 @@ pub struct SearchEngine {
     /// The results recent semantic searches showed, which their next pages continue.
     #[cfg(feature = "semantic-integration")]
     semantic_sessions: SemanticSessionCache,
+    /// Vote embeddings are keyed by the same index and model snapshot as search sessions.
+    #[cfg(feature = "semantic-integration")]
+    vote_embeddings: VoteEmbeddingCache,
     /// Passage highlights already computed: see [`Self::semantic_passage_highlights`].
     #[cfg(feature = "semantic-integration")]
     semantic_highlights: crate::semantic_highlight::HighlightCache,
     /// Ranked hits and counts of recent searches: see [`crate::page_cache`].
     page_cache: PageCache,
+    /// Built advanced queries: see [`query_plan`].
+    plan_cache: query_plan::PlanCache,
+    paging_identities: Arc<SemanticPagingCache>,
     /// Highlight term sets and display patterns: see [`crate::highlight_cache`].
     highlight_cache: HighlightCache,
     grouped_cache: GroupCache,
@@ -5137,6 +6249,40 @@ pub struct SearchEngine {
     book_order: RwLock<BookOrderState>,
     /// The rank tables of the current mapping and book numbers.
     order_tables: Mutex<Option<CachedOrderTables>>,
+    /// Lets a test hold a commit while it holds the writer: see [`CommitPause`].
+    #[cfg(test)]
+    pub(crate) commit_pause: CommitPause,
+}
+
+/// A test arms it to stop the next commit right before tantivy's commit, with the writer
+/// locked, until the test lets it go on.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct CommitPause(Mutex<Option<CommitPauseBarriers>>);
+
+#[cfg(test)]
+type CommitPauseBarriers = (Arc<std::sync::Barrier>, Arc<std::sync::Barrier>);
+
+#[cfg(test)]
+impl CommitPause {
+    /// `(reached, release)`: wait on `reached` until the commit stopped, then on
+    /// `release` to let it go on.
+    pub(crate) fn arm(&self) -> CommitPauseBarriers {
+        let barriers = (
+            Arc::new(std::sync::Barrier::new(2)),
+            Arc::new(std::sync::Barrier::new(2)),
+        );
+        *self.0.lock().unwrap() = Some(barriers.clone());
+        barriers
+    }
+
+    fn wait(&self) {
+        let barriers = self.0.lock().unwrap().take();
+        if let Some((reached, release)) = barriers {
+            reached.wait();
+            release.wait();
+        }
+    }
 }
 
 /// How [`SearchEngine::write_inputs_with`] makes a document's id.
@@ -5157,6 +6303,73 @@ enum Stamping {
     FirstInBatch,
     /// Line 0 only: one line written at a time would otherwise stamp every line.
     LineZero,
+}
+
+/// The engine's index writer, behind a lock of its own, so that [`SearchEngine::commit`]
+/// takes the engine by shared reference: searches go on during a commit, on the snapshot
+/// from before it, instead of waiting for the whole commit.
+///
+/// Lock order, the only one: the engine's lock (FRB takes it for every call: shared for
+/// `&self`, exclusive for `&mut self`), then this one. Calls holding the engine exclusively
+/// reach the writer through [`Self::get_mut`] without locking; `commit` locks it for
+/// writing and `add_library_books` for reading, both under the shared engine lock. Nothing
+/// takes the engine lock while holding this one, and nothing locks it twice on one thread.
+struct WriterSlot {
+    writer: RwLock<Option<IndexWriter>>,
+    /// Whether `writer` holds one, known without its lock: [`SearchEngine::book_number`]
+    /// asks it from inside `add_library_books`, which holds the lock for reading.
+    held: AtomicBool,
+}
+
+impl WriterSlot {
+    fn new(writer: Option<IndexWriter>) -> Self {
+        Self {
+            held: AtomicBool::new(writer.is_some()),
+            writer: RwLock::new(writer),
+        }
+    }
+
+    fn is_some(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
+    fn is_none(&self) -> bool {
+        !self.is_some()
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, Option<IndexWriter>> {
+        self.writer.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Option<IndexWriter>> {
+        self.writer.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The writer, with the engine held exclusively.
+    fn get_mut(&mut self) -> Option<&mut IndexWriter> {
+        self.writer
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+    }
+
+    fn take(&mut self) -> Option<IndexWriter> {
+        let writer = self
+            .writer
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        self.held.store(false, Ordering::Release);
+        writer
+    }
+
+    fn set(&mut self, writer: IndexWriter) {
+        *self
+            .writer
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = Some(writer);
+        self.held.store(true, Ordering::Release);
+    }
 }
 
 /// The order mapping as an engine holds it.
@@ -5214,16 +6427,30 @@ fn register_hebrew_tokenizers_with(index: &Index, index_twins: bool) {
         ("hebrew_query", false, false),
         ("hebrew_vocalized_query", false, true),
     ] {
-        index.tokenizers().register(
-            name,
+        let analyzer = || {
             TextAnalyzer::builder(HebrewTokenizer {
                 emit_quote_free,
                 keep_marks,
             })
             .filter(RemoveLongFilter::limit(MAX_TOKEN_BYTES))
             .filter(LowerCaser)
-            .build(),
-        );
+        };
+        if let Some(scan_name) = scan_analyzer_name(name) {
+            let scan = analyzer().filter(crate::hydration::StopOnCancel).build();
+            index.tokenizers().register(scan_name, scan);
+        }
+        index.tokenizers().register(name, analyzer().build());
+    }
+}
+
+/// The name of a page-scan analyzer's copy registered with `hydration::StopOnCancel`: same
+/// tokens, and streams that stop on cancel without a wrapper's allocations.
+pub(crate) fn scan_analyzer_name(name: &str) -> Option<&'static str> {
+    match name {
+        "hebrew" => Some("hebrew_scan"),
+        DISPLAY_ANALYZER => Some("hebrew_display_scan"),
+        VOCALIZED_DISPLAY_ANALYZER => Some("hebrew_vocalized_display_scan"),
+        _ => None,
     }
 }
 
@@ -5294,7 +6521,7 @@ impl SearchEngine {
             chunk_key_field,
             index_path: PathBuf::from(path),
             index,
-            index_writer,
+            index_writer: WriterSlot::new(index_writer),
             writer_closed: false,
             read_only: false,
             writer_heap_size: DEFAULT_WRITER_HEAP_SIZE,
@@ -5308,6 +6535,7 @@ impl SearchEngine {
                 NonZeroUsize::new(TERM_CACHE_ENTRIES).expect("cache size is non-zero"),
             )),
             bulk_indexing: false,
+            background_reclaim: Arc::default(),
             #[cfg(feature = "semantic-integration")]
             semantic_runtime: RwLock::new(None),
             #[cfg(not(feature = "semantic-integration"))]
@@ -5319,8 +6547,12 @@ impl SearchEngine {
             #[cfg(feature = "semantic-integration")]
             semantic_sessions: SemanticSessionCache::default(),
             #[cfg(feature = "semantic-integration")]
+            vote_embeddings: Mutex::new(LruCache::new(VOTE_EMBEDDING_CACHE_ENTRIES)),
+            #[cfg(feature = "semantic-integration")]
             semantic_highlights: Default::default(),
             page_cache: PageCache::default(),
+            plan_cache: query_plan::PlanCache::default(),
+            paging_identities: Arc::new(Mutex::new(LruCache::unbounded())),
             highlight_cache: HighlightCache::default(),
             grouped_cache: GroupCache::default(),
             dictionary_epoch: book_order::next_epoch(),
@@ -5330,6 +6562,8 @@ impl SearchEngine {
             numbers_stale: AtomicBool::new(true),
             book_order: RwLock::new(BookOrderState::read(Path::new(path))),
             order_tables: Mutex::new(None),
+            #[cfg(test)]
+            commit_pause: CommitPause::default(),
         }
     }
 
@@ -5411,7 +6645,7 @@ impl SearchEngine {
             chunk_key_field,
             index_path: path.to_path_buf(),
             index,
-            index_writer: None,
+            index_writer: WriterSlot::new(None),
             writer_closed: false,
             read_only: true,
             writer_heap_size: DEFAULT_WRITER_HEAP_SIZE,
@@ -5425,6 +6659,7 @@ impl SearchEngine {
                 NonZeroUsize::new(TERM_CACHE_ENTRIES).expect("cache size is non-zero"),
             )),
             bulk_indexing: false,
+            background_reclaim: Arc::default(),
             #[cfg(feature = "semantic-integration")]
             semantic_runtime: RwLock::new(None),
             #[cfg(not(feature = "semantic-integration"))]
@@ -5436,8 +6671,12 @@ impl SearchEngine {
             #[cfg(feature = "semantic-integration")]
             semantic_sessions: SemanticSessionCache::default(),
             #[cfg(feature = "semantic-integration")]
+            vote_embeddings: Mutex::new(LruCache::new(VOTE_EMBEDDING_CACHE_ENTRIES)),
+            #[cfg(feature = "semantic-integration")]
             semantic_highlights: Default::default(),
             page_cache: PageCache::default(),
+            plan_cache: query_plan::PlanCache::default(),
+            paging_identities: Arc::new(Mutex::new(LruCache::unbounded())),
             highlight_cache: HighlightCache::default(),
             grouped_cache: GroupCache::default(),
             dictionary_epoch: book_order::next_epoch(),
@@ -5447,6 +6686,8 @@ impl SearchEngine {
             numbers_stale: AtomicBool::new(true),
             book_order: RwLock::new(BookOrderState::read(path)),
             order_tables: Mutex::new(None),
+            #[cfg(test)]
+            commit_pause: CommitPause::default(),
         })
     }
 
@@ -5819,14 +7060,32 @@ impl SearchEngine {
         facets: &[String],
         window: u32,
         fuzzy_distance: Option<u8>,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<BenchLexicalPhase> {
         let searcher = self.index_reader.searcher();
         let phase = match fuzzy_distance {
             None => self.semantic_exact_lexical_candidates(
-                &searcher, query, facets, window, false, false, true,
+                &searcher,
+                query,
+                facets,
+                window,
+                false,
+                false,
+                true,
+                ranges,
+                &mut LexicalCandidateCache::default(),
             )?,
             Some(distance) => self.semantic_fuzzy_lexical_candidates(
-                &searcher, query, facets, window, distance, false, false, true,
+                &searcher,
+                query,
+                facets,
+                window,
+                distance,
+                false,
+                false,
+                true,
+                ranges,
+                &mut LexicalCandidateCache::default(),
             )?,
         };
         Ok(BenchLexicalPhase {
@@ -5849,6 +7108,7 @@ impl SearchEngine {
         self.dictionary_epoch = book_order::next_epoch();
         self.highlight_cache.clear();
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.grouped_cache.clear();
         #[cfg(feature = "semantic-integration")]
         let _sessions = crate::semantic_session::InvalidateOnDrop(&self.semantic_sessions);
@@ -5877,25 +7137,9 @@ impl SearchEngine {
     /// `false` אם חסר/פגום — ואז האפשרות לא מרחיבה דבר (אין שגיאה כלפי
     /// האפליקציה, שיכולה לקרוא לזה ללא תנאי באתחול).
     pub fn set_translation_dictionary_path(&mut self, path: String) -> bool {
-        self.dictionary_epoch = book_order::next_epoch();
-        self.highlight_cache.clear();
-        self.page_cache.clear();
-        self.grouped_cache.clear();
-        match TranslationLexicon::load(Path::new(&path)) {
-            Ok(lexicon) => {
-                debug!(
-                    "translation dictionary loaded from {path} ({} headwords)",
-                    lexicon.len()
-                );
-                self.translation_dict = Some(lexicon);
-                true
-            }
-            Err(err) => {
-                warn!("translation dictionary unavailable at {path}: {err:#}");
-                self.translation_dict = None;
-                false
-            }
-        }
+        let input = SearchLexiconInput { path, bytes: None };
+        let prepared = prepare_search_lexicons(Some(input), None);
+        self.install_search_lexicons(&prepared).translation == Some(true)
     }
 
     /// האם מילון תרגום ארמי-עברי טעון כרגע.
@@ -5908,30 +7152,50 @@ impl SearchEngine {
     /// `false` אם חסר/פגום — ואז האפשרות לא מרחיבה דבר (אין שגיאה כלפי
     /// האפליקציה, שיכולה לקרוא לזה ללא תנאי באתחול).
     pub fn set_acronyms_dictionary_path(&mut self, path: String) -> bool {
-        self.dictionary_epoch = book_order::next_epoch();
-        self.highlight_cache.clear();
-        self.page_cache.clear();
-        self.grouped_cache.clear();
-        match AcronymLexicon::load(Path::new(&path)) {
-            Ok(lexicon) => {
-                debug!(
-                    "acronyms dictionary loaded from {path} ({} acronyms)",
-                    lexicon.len()
-                );
-                self.acronym_dict = Some(lexicon);
-                true
-            }
-            Err(err) => {
-                warn!("acronyms dictionary unavailable at {path}: {err:#}");
-                self.acronym_dict = None;
-                false
-            }
-        }
+        let input = SearchLexiconInput { path, bytes: None };
+        let prepared = prepare_search_lexicons(None, Some(input));
+        self.install_search_lexicons(&prepared).acronyms == Some(true)
     }
 
     /// האם מילון ראשי-תיבות טעון כרגע.
     pub fn has_acronyms_dictionary(&self) -> bool {
         self.acronym_dict.is_some()
+    }
+
+    /// Swaps in the dictionaries [`prepare_search_lexicons`] parsed, so the engine is locked
+    /// for the swap only. Each one given replaces the installed one, or clears it if it failed
+    /// to load; the replaced ones are freed with `prepared`, off the engine lock. Installing
+    /// the same `prepared` again changes nothing.
+    pub fn install_search_lexicons(
+        &mut self,
+        prepared: &PreparedSearchLexicons,
+    ) -> SearchLexiconsStatus {
+        let mut status = SearchLexiconsStatus {
+            translation: None,
+            acronyms: None,
+        };
+        let Some(lexicons) = prepared.take() else {
+            return status;
+        };
+        if lexicons.translation.is_none() && lexicons.acronyms.is_none() {
+            return status;
+        }
+        self.dictionary_epoch = book_order::next_epoch();
+        self.highlight_cache.clear();
+        self.page_cache.clear();
+        self.plan_cache.clear();
+        self.grouped_cache.clear();
+        let (mut old_translation, mut old_acronyms) = (None, None);
+        if let Some(translation) = lexicons.translation {
+            status.translation = Some(translation.is_some());
+            old_translation = std::mem::replace(&mut self.translation_dict, translation);
+        }
+        if let Some(acronyms) = lexicons.acronyms {
+            status.acronyms = Some(acronyms.is_some());
+            old_acronyms = std::mem::replace(&mut self.acronym_dict, acronyms);
+        }
+        prepared.retire(old_translation, old_acronyms);
+        status
     }
 
     // ── Semantic sidecar API ────────────────────────────────────────────────
@@ -6566,6 +7830,7 @@ impl SearchEngine {
             let expectation = InstallExpectation {
                 identity: installation_identity(model, &release.identity.store),
                 published_manifest_sha256: input.published_manifest_sha256,
+                update_from_identity_digest: input.update_from_identity_digest,
             };
             let installed = waiting_for_set_lock(cancel, SET_LOCK_WAIT, || {
                 segment_set::install_package(&vectors_dir, &source, &expectation, cancel)
@@ -6707,8 +7972,8 @@ impl SearchEngine {
     /// falling back ([`SemanticVectorsInfo::recovered_from_previous`] `false`), such as after
     /// an install and a successful [`Self::open_semantic_artifact`].
     ///
-    /// Under the set's lock, as an install: the live generation is opened first, and only
-    /// then is the fallback's pointer removed and the garbage collected. A crash at any point
+    /// Under the set's lock, the live generation is opened and its block checksums verified
+    /// before the fallback's pointer is removed and the garbage collected. A crash at any point
     /// leaves the live generation as it was, so the set opens. With no fallback it changes
     /// nothing and reports `retired` `false`. An open session on the live generation keeps
     /// serving, and its open result pages stay valid; one that serves the fallback moves onto
@@ -6774,6 +8039,67 @@ impl SearchEngine {
         #[cfg(not(feature = "semantic-integration"))]
         {
             let _ = vectors_dir;
+            Err(Self::semantic_not_in_build())
+        }
+    }
+
+    /// Give up the fallback only if this engine's open artifact serves `CURRENT` at `vectors_dir`.
+    /// The generation comparison, checksum verification and retirement share the set's lock.
+    /// A different `CURRENT` leaves the fallback intact and returns `retired` `false`.
+    /// With no matching artifact session this returns `NotConfigured`. Cancellation before
+    /// removing the fallback leaves it intact. An open session's result pages stay valid.
+    pub fn retire_previous_opened_semantic_generation(
+        &self,
+        vectors_dir: String,
+        cancellation: &SemanticCancellationToken,
+    ) -> Result<SemanticGenerationRetireReport, SemanticError> {
+        if self.read_only {
+            return Err(SemanticError::new(
+                SemanticErrorKind::ReadOnlySession,
+                "index was opened read-only",
+            ));
+        }
+        #[cfg(feature = "semantic-integration")]
+        {
+            use otzaria_semantic_search::semantic::segment_set;
+            let vectors_dir = PathBuf::from(vectors_dir);
+            let doing = "retiring the previous vectors";
+            let _work = VectorSetWork::take(&vectors_dir, doing)?;
+            let generation = self
+                .open_vectors_coordinator(&vectors_dir)
+                .and_then(|coordinator| coordinator.opened_vector_generation())
+                .ok_or_else(|| {
+                    SemanticError::new(
+                        SemanticErrorKind::NotConfigured,
+                        "no open artifact session for the vector set",
+                    )
+                })?;
+            let report = waiting_for_set_lock(&cancellation.flag, SET_LOCK_WAIT, || {
+                segment_set::retire_previous_for_open_generation(
+                    &vectors_dir,
+                    &generation,
+                    &cancellation.flag,
+                )
+            })
+            .map_err(|err| {
+                vector_set_error(
+                    &err,
+                    &vectors_dir,
+                    format!("failed to retire the previous semantic vectors: {err}"),
+                    doing,
+                )
+            })?;
+            Ok(SemanticGenerationRetireReport {
+                generation: report.generation,
+                retired: report.retired,
+                retired_generation: report.retired_generation,
+                bytes_freed: report.bytes_freed,
+            })
+        }
+
+        #[cfg(not(feature = "semantic-integration"))]
+        {
+            let _ = (vectors_dir, cancellation);
             Err(Self::semantic_not_in_build())
         }
     }
@@ -6910,6 +8236,13 @@ impl SearchEngine {
     /// The generation the open session serves of the set at `vectors_dir`, if one does.
     #[cfg(feature = "semantic-integration")]
     fn open_vectors_generation(&self, vectors_dir: &Path) -> Option<u64> {
+        self.open_vectors_coordinator(vectors_dir)?
+            .vector_set_info()
+            .map(|info| info.generation)
+    }
+
+    #[cfg(feature = "semantic-integration")]
+    fn open_vectors_coordinator(&self, vectors_dir: &Path) -> Option<Arc<HybridCoordinator>> {
         let active = self
             .semantic_runtime
             .read()
@@ -6919,7 +8252,7 @@ impl SearchEngine {
                 coordinator,
                 source: SemanticSource::Artifact(opened),
             }) if same_directory(&opened.key.vectors_dir, vectors_dir) => {
-                coordinator.vector_set_info().map(|info| info.generation)
+                Some(Arc::clone(coordinator))
             }
             _ => None,
         }
@@ -6963,6 +8296,685 @@ impl SearchEngine {
             let _ = (vectors_dir, cancellation);
             Err(Self::semantic_not_in_build())
         }
+    }
+
+    /// How long each of `texts` is as a query to the open vector set's model, with the cap a
+    /// query is cut at: for a caller that cuts a long passage into windows that each fit.
+    /// Up to [`MAX_QUERY_TOKEN_TEXTS`] texts.
+    ///
+    /// Fails `NotConfigured` with no session open, and as the session's model fails when its
+    /// backend has no tokenizer to count with.
+    pub fn semantic_query_tokens(
+        &self,
+        texts: Vec<String>,
+    ) -> Result<SemanticQueryTokens, SemanticError> {
+        #[cfg(feature = "semantic-integration")]
+        {
+            if texts.len() > MAX_QUERY_TOKEN_TEXTS {
+                return Err(SemanticError::new(
+                    SemanticErrorKind::InvalidInput,
+                    format!(
+                        "semantic_query_tokens counts at most {MAX_QUERY_TOKEN_TEXTS} texts, \
+                         not {}",
+                        texts.len()
+                    ),
+                ));
+            }
+            let open = self.semantic_engine().ok_or_else(|| {
+                SemanticError::new(
+                    SemanticErrorKind::NotConfigured,
+                    "semantic sidecar has not been configured",
+                )
+            })?;
+            let views: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let counted = open
+                .coordinator
+                .query_token_counts(&views)
+                .map_err(|err| semantic_errors::search_error(&err, open.call()))?;
+            Ok(SemanticQueryTokens {
+                counts: counted.counts,
+                query_max_tokens: counted.query_max_tokens,
+                overhead_tokens: counted.overhead_tokens,
+            })
+        }
+
+        #[cfg(not(feature = "semantic-integration"))]
+        {
+            let _ = texts;
+            Err(Self::semantic_not_in_build())
+        }
+    }
+
+    /// Encode 1 to [`MAX_EMBED_TEXTS`] texts with the installed vector set's model.
+    /// `as_passage = false` uses exactly the query normalization, role prefix, token
+    /// cap and cache of `semantic_nearest`; `true` uses its passage encoder instead.
+    /// Texts must be non-blank and at most [`MAX_EMBED_TEXT_LENGTH`] UTF-16 units.
+    /// Their order and raw contents are preserved; preprocessing belongs to the recipe.
+    ///
+    /// Returns no partial batch on failure or cancellation. The runtime validates each
+    /// vector's width, finiteness and norm before normalizing it. A replaced session or
+    /// vector generation is `VectorsBusy`, so old vectors never acquire new metadata.
+    /// No model is downloaded and no library text is read by this call. An installed
+    /// vector set must already be open; a self-built session is `NotConfigured`.
+    pub fn semantic_embed(
+        &self,
+        texts: Vec<String>,
+        as_passage: bool,
+        cancellation: &SemanticCancellationToken,
+    ) -> Result<SemanticEmbeddingBatch, SemanticError> {
+        let cancel = &cancellation.flag;
+        search_cancellation::look(cancel, SearchCheckpoint::Start)?;
+        #[cfg(feature = "semantic-integration")]
+        {
+            let invalid = |message| SemanticError::new(SemanticErrorKind::InvalidInput, message);
+            if texts.is_empty() || texts.len() > MAX_EMBED_TEXTS {
+                return Err(invalid(format!(
+                    "semantic_embed takes 1 to {MAX_EMBED_TEXTS} texts, not {}",
+                    texts.len()
+                )));
+            }
+            for (index, text) in texts.iter().enumerate() {
+                if text.trim().is_empty()
+                    || text.encode_utf16().take(MAX_EMBED_TEXT_LENGTH + 1).count()
+                        > MAX_EMBED_TEXT_LENGTH
+                {
+                    return Err(invalid(format!(
+                        "text {index} must be non-blank and at most {MAX_EMBED_TEXT_LENGTH} UTF-16 units"
+                    )));
+                }
+            }
+            let open = self.semantic_engine().ok_or_else(|| {
+                SemanticError::new(
+                    SemanticErrorKind::NotConfigured,
+                    "semantic sidecar has not been configured",
+                )
+            })?;
+            let info = open.coordinator.vector_set_info().ok_or_else(|| {
+                SemanticError::new(
+                    SemanticErrorKind::NotConfigured,
+                    "semantic_embed requires an installed vector set",
+                )
+            })?;
+            let mut vectors = Vec::with_capacity(texts.len());
+            for text in &texts {
+                let encoded = if as_passage {
+                    open.coordinator.embed_passages(&[text.as_str()], cancel)
+                } else {
+                    open.coordinator.embed_queries(&[text.as_str()], cancel)
+                }
+                .map_err(|err| semantic_errors::search_error(&err, open.call()))?;
+                vectors.extend(encoded);
+                // Keep an unfinished batch private, including a cancel/session change
+                // seen after one encoder invocation and before the next text starts.
+                search_cancellation::look(cancel, SearchCheckpoint::Embedded)?;
+                self.check_embedding_snapshot(&open, info.generation, &info.identity_digest)?;
+            }
+            let model = info.identity.model;
+            let max_tokens = if as_passage {
+                model.max_tokens
+            } else {
+                model.query_max_tokens.unwrap_or(model.max_tokens)
+            };
+            Ok(SemanticEmbeddingBatch {
+                vectors,
+                as_passage,
+                model_family_id: model.family_id,
+                embedding_dim: model.embedding_dim,
+                max_tokens: max_tokens as u32,
+                generation: info.generation,
+                vectors_library_version: info.library_version,
+            })
+        }
+        #[cfg(not(feature = "semantic-integration"))]
+        {
+            let _ = (texts, as_passage);
+            Err(Self::semantic_not_in_build())
+        }
+    }
+
+    #[cfg(feature = "semantic-integration")]
+    fn check_embedding_snapshot(
+        &self,
+        open: &OpenSession,
+        generation: u64,
+        identity_digest: &str,
+    ) -> Result<(), SemanticError> {
+        let current = self.semantic_engine();
+        let same_session = current
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(&current.coordinator, &open.coordinator));
+        let same_generation = open.coordinator.vector_set_info().is_some_and(|info| {
+            info.generation == generation && info.identity_digest == identity_digest
+        });
+        if !same_session || !same_generation {
+            return Err(SemanticError::new(
+                SemanticErrorKind::VectorsBusy,
+                "the model session or vector generation changed during semantic_embed; try again",
+            )
+            .with_field("vectors_dir"));
+        }
+        Ok(())
+    }
+
+    /// The live lines nearest each of several points in an installed vector set.
+    ///
+    /// Each point is embedded as `search_semantic` embeds a query (or, `as_passage`, as a
+    /// stored line). The scan groups points to bound working memory. It resolves each
+    /// vector to the live lines in books admitted by `facets` and `book_paths`, under the
+    /// search screen's window and alias penalties. Results carry line metadata.
+    ///
+    /// Fails `NotConfigured` with no session open, or with one built on this device, which
+    /// has no vector set; `InvalidInput` for a point that is neither one text nor one vector
+    /// of the set's width, or a limit out of range. Returns `VectorsBusy` if an install or
+    /// compaction prevents a consistent read. Cancelling returns `Cancelled`.
+    #[cfg(feature = "flutter-bridge")]
+    #[doc(hidden)]
+    #[frb(name = "semanticNearest")]
+    pub fn semantic_nearest_with_book_paths(
+        &self,
+        input: SemanticNearestInput,
+        cancellation: &SemanticCancellationToken,
+    ) -> Result<SemanticNearestResponse, SemanticError> {
+        self.semantic_nearest(input, cancellation)
+    }
+
+    #[frb(ignore)]
+    pub fn semantic_nearest(
+        &self,
+        input: SemanticNearestInput,
+        cancellation: &SemanticCancellationToken,
+    ) -> Result<SemanticNearestResponse, SemanticError> {
+        let cancel = &cancellation.flag;
+        search_cancellation::look(cancel, SearchCheckpoint::Start)?;
+        #[cfg(feature = "semantic-integration")]
+        {
+            self.semantic_nearest_in_set(input, cancel)
+        }
+
+        #[cfg(not(feature = "semantic-integration"))]
+        {
+            let _ = input;
+            Err(Self::semantic_not_in_build())
+        }
+    }
+
+    #[cfg(feature = "semantic-integration")]
+    fn semantic_nearest_in_set(
+        &self,
+        input: SemanticNearestInput,
+        cancel: &SearchCancellation,
+    ) -> Result<SemanticNearestResponse, SemanticError> {
+        use otzaria_semantic_search::semantic::oxv::occurrence::ALIAS_WINDOW;
+        use otzaria_semantic_search::semantic::resolve::{
+            CandidateResolver, ResolveError, ResolvedLine, SlotRef, VectorHit,
+        };
+        let invalid =
+            |message: String| SemanticError::new(SemanticErrorKind::InvalidInput, message);
+        if input.points.is_empty() || input.points.len() > MAX_NEAREST_POINTS {
+            return Err(invalid(format!(
+                "semantic_nearest takes 1 to {MAX_NEAREST_POINTS} points, not {}",
+                input.points.len()
+            )));
+        }
+        if !(1..=MAX_NEAREST_TOP_K).contains(&input.top_k) {
+            return Err(invalid(format!(
+                "top_k is 1 to {MAX_NEAREST_TOP_K}, not {}",
+                input.top_k
+            )));
+        }
+        if input.pool == SemanticPool::Best
+            && !(1..=MAX_NEAREST_CANDIDATES).contains(&input.max_candidates)
+        {
+            return Err(invalid(format!(
+                "max_candidates is 1 to {MAX_NEAREST_CANDIDATES}, not {}",
+                input.max_candidates
+            )));
+        }
+        let book_paths = if let Some(mut paths) = input.book_paths {
+            if paths.is_empty() {
+                return Err(
+                    invalid("book_paths cannot be empty".to_string()).with_field("book_paths")
+                );
+            }
+            paths.sort_unstable();
+            paths.dedup();
+            Some(paths)
+        } else {
+            None
+        };
+        let open = self.semantic_engine().ok_or_else(|| {
+            SemanticError::new(
+                SemanticErrorKind::NotConfigured,
+                "semantic sidecar has not been configured",
+            )
+        })?;
+        let set_info = || {
+            open.coordinator.vector_set_info().ok_or_else(|| {
+                SemanticError::new(
+                    SemanticErrorKind::NotConfigured,
+                    "semantic_nearest reads an installed vector set, and the open session was \
+                 built on this device",
+                )
+            })
+        };
+        let mut info = set_info()?;
+        let changed = || {
+            SemanticError::new(
+                SemanticErrorKind::VectorsBusy,
+                "the vector generation changed during semantic_nearest; try again",
+            )
+            .with_field("vectors_dir")
+        };
+        let failed = |err: &otzaria_semantic_search::errors::SemanticSearchError| {
+            semantic_errors::search_error(err, open.call())
+        };
+        let unreadable = |err: ResolveError| {
+            if err == ResolveError::Cancelled {
+                return SemanticError::cancelled();
+            }
+            SemanticError::new(
+                SemanticErrorKind::Internal,
+                format!("the index could not be read to resolve semantic results: {err}"),
+            )
+        };
+        let ranking = ranking_profile(&SemanticRankingOptions::defaults())?;
+        let (window_penalty, alias_penalty) = (ranking.window_penalty, ranking.alias_penalty);
+        let line_penalty = |window: u8| match window {
+            0 => 0.0,
+            // A short line found through the neighbour whose vector it shares.
+            ALIAS_WINDOW => alias_penalty,
+            _ => window_penalty,
+        };
+
+        // The points' vectors: texts embedded by their role, vectors checked and scaled.
+        let embed_started = Instant::now();
+        let dim = info.identity.model.embedding_dim as usize;
+        let mut vectors: Vec<Vec<f32>> = vec![Vec::new(); input.points.len()];
+        let mut queries: (Vec<usize>, Vec<&str>) = (Vec::new(), Vec::new());
+        let mut passages: (Vec<usize>, Vec<&str>) = (Vec::new(), Vec::new());
+        for (index, point) in input.points.iter().enumerate() {
+            match (&point.text, &point.vector) {
+                (Some(text), None) => {
+                    let role = if point.as_passage {
+                        &mut passages
+                    } else {
+                        &mut queries
+                    };
+                    role.0.push(index);
+                    role.1.push(text.as_str());
+                }
+                (None, Some(vector)) => {
+                    if vector.len() != dim {
+                        return Err(invalid(format!(
+                            "point {index}: expected a {dim}-dimensional vector, got {}",
+                            vector.len()
+                        )));
+                    }
+                    let norm = vector
+                        .iter()
+                        .map(|&value| f64::from(value).powi(2))
+                        .sum::<f64>()
+                        .sqrt();
+                    if !norm.is_finite() || norm == 0.0 {
+                        return Err(invalid(format!(
+                            "point {index}: a vector must contain finite values with at least one nonzero value"
+                        )));
+                    }
+                    vectors[index] = vector
+                        .iter()
+                        .map(|&value| (f64::from(value) / norm) as f32)
+                        .collect();
+                }
+                _ => {
+                    return Err(invalid(format!(
+                        "point {index}: a point is a text or a vector, exactly one of them"
+                    )))
+                }
+            }
+        }
+        if !queries.1.is_empty() {
+            let embedded = open
+                .coordinator
+                .embed_queries(&queries.1, cancel)
+                .map_err(|err| failed(&err))?;
+            for (index, vector) in queries.0.iter().zip(embedded) {
+                vectors[*index] = vector;
+            }
+        }
+        if !passages.1.is_empty() {
+            let embedded = open
+                .coordinator
+                .embed_passages(&passages.1, cancel)
+                .map_err(|err| failed(&err))?;
+            for (index, vector) in passages.0.iter().zip(embedded) {
+                vectors[*index] = vector;
+            }
+        }
+        let embed_ms = started_ms(embed_started);
+        if cancel.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+
+        // Plan against the same generation as the scan. An install can change it
+        // while planning, so retry once with the replacement.
+        let searcher = self.index_reader.searcher();
+        let filters = SidecarSearchFilters {
+            book_paths,
+            facets: (!input.facets.is_empty()).then_some(input.facets),
+            include_pdf: None,
+            line_ranges: None,
+        };
+        let filters_ref = Some(&filters);
+        let scan_started = Instant::now();
+        let views: Vec<&[f32]> = vectors.iter().map(Vec::as_slice).collect();
+        let top_k = input.top_k as usize;
+        let scan = |generation| -> Result<_, SemanticError> {
+            let mut resolver = crate::semantic_resolver::LiveResolver::for_chunking(
+                searcher.clone(),
+                self.chunk_key_field,
+                &self.semantic_resolver,
+                open.chunking.clone(),
+            )
+            .map_err(unreadable)?;
+            resolver.set_alias_penalty(alias_penalty);
+            resolver.share_keys(crate::line_source::query_cache_generation());
+            let view = open
+                .vectors_dir
+                .as_ref()
+                .and_then(|dir| self.semantic_set_view(dir, generation));
+            if let Some(view) = &view {
+                match resolver.plan(&filters, view, cancel) {
+                    Ok(_) => {}
+                    Err(ResolveError::Cancelled) => return Err(SemanticError::cancelled()),
+                    Err(error) => warn!("a nearest semantic search goes unplanned: {error}"),
+                }
+            }
+            let books = resolver.admissible_books(filters_ref).map_err(unreadable)?;
+            let many = open
+                .coordinator
+                .vector_hits_many(&views, top_k, books.as_ref(), window_penalty, cancel)
+                .map_err(|err| failed(&err))?;
+            Ok((resolver, view, many))
+        };
+        let (mut resolver, mut view, mut many) = scan(info.generation)?;
+        if many.generation != info.generation {
+            info = set_info()?;
+            (resolver, view, many) = scan(info.generation)?;
+            if many.generation != info.generation {
+                return Err(changed());
+            }
+        }
+        if let Some(view) = &view {
+            let slots = resolver
+                .unreached(filters_ref, info.generation, cancel)
+                .map_err(unreadable)?;
+            if !slots.is_empty() {
+                for (query, hits) in views.iter().zip(&mut many.per_query) {
+                    hits.extend(
+                        view.scan_unreached(query, &slots, top_k, window_penalty, cancel)
+                            .map_err(|err| failed(&err.into()))?,
+                    );
+                    hits.sort_unstable_by(|a, b| {
+                        b.score
+                            .total_cmp(&a.score)
+                            .then_with(|| a.key.cmp(&b.key))
+                            .then_with(|| (a.seg, a.slot).cmp(&(b.seg, b.slot)))
+                    });
+                    hits.truncate(top_k);
+                }
+            }
+        }
+        let scan_ms = started_ms(scan_started);
+
+        // A line, the vector that found it, and the point that vector is best for.
+        struct Found {
+            line: ResolvedLine,
+            hit: usize,
+            point: u32,
+            score: f32,
+        }
+        let resolve_started = Instant::now();
+        let mut unresolved = 0u32;
+        let mut exclusions: HashMap<&str, Vec<_>> = HashMap::new();
+        for span in &input.exclude {
+            exclusions
+                .entry(&span.file_path)
+                .or_default()
+                .push(span.from_segment..=span.to_segment);
+        }
+        let mut found_of =
+            |hits: &[VectorHit], point: &dyn Fn(usize) -> u32, lines: Vec<ResolvedLine>| {
+                let mut resolved = vec![false; hits.len()];
+                let mut found = Vec::new();
+                for line in lines {
+                    if cancel.is_cancelled() {
+                        return Err(SemanticError::cancelled());
+                    }
+                    let index = line.hit as usize;
+                    let hit = &hits[index];
+                    resolved[index] = true;
+                    let score = hit.score + hit.applied_penalty - line_penalty(line.window);
+                    let excluded = exclusions
+                        .get(line.file_path.as_str())
+                        .is_some_and(|spans| spans.iter().any(|span| span.contains(&line.segment)));
+                    if !excluded && input.min_score.is_none_or(|least| score >= least) {
+                        found.push(Found {
+                            line,
+                            hit: index,
+                            point: point(index),
+                            score,
+                        });
+                    }
+                }
+                unresolved += resolved.iter().filter(|resolved| !**resolved).count() as u32;
+                Ok(found)
+            };
+
+        // Open each segment's document metadata columns only once for the whole response.
+        let mut loader = DocumentLoader::new(&searcher);
+        let mut stale_dropped = 0u32;
+        let mut hydrate = |list: Vec<Found>, raw_scores: &[Vec<f32>]| -> Result<_, SemanticError> {
+            search_cancellation::look(cancel, SearchCheckpoint::Hydration)?;
+            let records = resolver.records();
+            let mut hits = Vec::with_capacity(list.len());
+            for found in list {
+                if cancel.is_cancelled() {
+                    return Err(SemanticError::cancelled());
+                }
+                let line = (found.line.file_path, found.line.line_id);
+                let address = match records.get(&line) {
+                    Some(record) => Some(record.address),
+                    None => self.address_in_book(&searcher, &line.0, line.1)?,
+                };
+                let Some(address) = address else {
+                    stale_dropped = stale_dropped.saturating_add(1);
+                    continue;
+                };
+                let stored = loader.load(address).map_err(anyhow::Error::from)?;
+                let document =
+                    self.result_for_document(&searcher, address, line.1, stored, false)?;
+                let penalty = line_penalty(found.line.window);
+                let point_scores = raw_scores.get(found.hit).map_or_else(Vec::new, |scores| {
+                    scores.iter().map(|raw| raw - penalty).collect()
+                });
+                hits.push(SemanticNearestHit {
+                    file_path: document.file_path,
+                    id: document.id,
+                    title: document.title,
+                    reference: document.reference,
+                    segment: document.segment,
+                    is_pdf: document.is_pdf,
+                    matched_window: found.line.window,
+                    score: found.score,
+                    point: found.point,
+                    point_scores,
+                });
+            }
+            Ok(hits)
+        };
+        let mut rescore_ms = 0;
+        let mut truncated = false;
+        let (hits, per_point) = match input.pool {
+            SemanticPool::Best => {
+                struct Candidate {
+                    point: u32,
+                    hit: VectorHit,
+                    raw_scores: Vec<f32>,
+                }
+                let mut best: HashMap<(u16, u32), Candidate> = HashMap::new();
+                for (point, hits) in many.per_query.into_iter().enumerate() {
+                    if cancel.is_cancelled() {
+                        return Err(SemanticError::cancelled());
+                    }
+                    for hit in hits {
+                        let candidate = Candidate {
+                            point: point as u32,
+                            hit,
+                            raw_scores: Vec::new(),
+                        };
+                        match best.entry((candidate.hit.seg, candidate.hit.slot)) {
+                            std::collections::hash_map::Entry::Vacant(entry) => {
+                                entry.insert(candidate);
+                            }
+                            std::collections::hash_map::Entry::Occupied(mut entry)
+                                if candidate.hit.score > entry.get().hit.score =>
+                            {
+                                entry.insert(candidate);
+                            }
+                            _ => {}
+                        };
+                    }
+                }
+                let mut pool: Vec<_> = best.into_values().collect();
+                let limit = input.max_candidates as usize;
+                truncated = pool.len() > limit;
+                let score_slots = |slots: &[SlotRef]| -> Result<_, SemanticError> {
+                    if let Some(view) = &view {
+                        return view
+                            .score_slots(&views, slots, cancel)
+                            .map_err(|err| failed(&err.into()));
+                    }
+                    let scores = open
+                        .coordinator
+                        .score_selected_slots_many(&views, slots, info.generation, cancel)
+                        .map_err(|err| failed(&err))?;
+                    if set_info()?.generation != info.generation {
+                        return Err(changed());
+                    }
+                    Ok(scores)
+                };
+                // A point that missed this vector's top-k can still score it best.
+                // Read the matrix in batches to keep scratch space bounded.
+                const SCORE_BATCH: usize = 4096;
+                let mut score_pool =
+                    |pool: &mut [Candidate], keep_scores| -> Result<(), SemanticError> {
+                        let rescore_started = Instant::now();
+                        for batch in pool.chunks_mut(SCORE_BATCH) {
+                            let slots: Vec<_> = batch
+                                .iter()
+                                .map(|candidate| SlotRef {
+                                    seg: candidate.hit.seg,
+                                    slot: candidate.hit.slot,
+                                    key: candidate.hit.key,
+                                })
+                                .collect();
+                            let rows = score_slots(&slots)?;
+                            for (index, candidate) in batch.iter_mut().enumerate() {
+                                let hit = &mut candidate.hit;
+                                let original = candidate.point as usize;
+                                let original_score = hit.score + hit.applied_penalty;
+                                let mut best_raw = f32::NEG_INFINITY;
+                                if keep_scores {
+                                    candidate.raw_scores.reserve_exact(rows.len());
+                                }
+                                for (point, row) in rows.iter().enumerate() {
+                                    let raw = row[index].unwrap_or(if point == original {
+                                        original_score
+                                    } else {
+                                        f32::NAN
+                                    });
+                                    if raw > best_raw {
+                                        best_raw = raw;
+                                        candidate.point = point as u32;
+                                    }
+                                    if keep_scores {
+                                        candidate.raw_scores.push(raw);
+                                    }
+                                }
+                                hit.score = best_raw - hit.applied_penalty;
+                            }
+                        }
+                        rescore_ms += started_ms(rescore_started);
+                        Ok(())
+                    };
+                if views.len() > 1 {
+                    score_pool(&mut pool, input.rescore && !truncated)?;
+                }
+                let compare = |a: &Candidate, b: &Candidate| {
+                    b.hit
+                        .score
+                        .total_cmp(&a.hit.score)
+                        .then_with(|| (a.hit.seg, a.hit.slot).cmp(&(b.hit.seg, b.hit.slot)))
+                };
+                if truncated {
+                    pool.select_nth_unstable_by(limit, compare);
+                    pool.truncate(limit);
+                }
+                pool.sort_unstable_by(compare);
+                if input.rescore {
+                    if views.len() == 1 {
+                        for candidate in &mut pool {
+                            let hit = &candidate.hit;
+                            candidate.raw_scores.push(hit.score + hit.applied_penalty);
+                        }
+                    } else if truncated {
+                        score_pool(&mut pool, true)?;
+                    }
+                }
+                drop(view);
+                let (hits, points): (Vec<_>, Vec<_>) = pool
+                    .into_iter()
+                    .map(|candidate| (candidate.hit, (candidate.point, candidate.raw_scores)))
+                    .unzip();
+                let (points, raw_scores): (Vec<_>, Vec<_>) = points.into_iter().unzip();
+                let lines = resolver
+                    .resolve(&hits, filters_ref, cancel)
+                    .map_err(unreadable)?;
+                (
+                    hydrate(found_of(&hits, &|index| points[index], lines)?, &raw_scores)?,
+                    Vec::new(),
+                )
+            }
+            SemanticPool::PerPoint => {
+                drop(view);
+                let mut per_point = Vec::with_capacity(many.per_query.len());
+                for (point, hits) in many.per_query.into_iter().enumerate() {
+                    let lines = resolver
+                        .resolve(&hits, filters_ref, cancel)
+                        .map_err(unreadable)?;
+                    let hits = hydrate(found_of(&hits, &|_| point as u32, lines)?, &[])?;
+                    per_point.push(SemanticNearestList { hits });
+                }
+                (Vec::new(), per_point)
+            }
+        };
+        if cancel.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        let resolve_ms = started_ms(resolve_started).saturating_sub(rescore_ms);
+        Ok(SemanticNearestResponse {
+            hits,
+            per_point,
+            generation: many.generation,
+            vectors_library_version: info.library_version,
+            unresolved,
+            stale_dropped,
+            truncated,
+            embed_ms,
+            scan_ms,
+            resolve_ms,
+            rescore_ms,
+        })
     }
 
     /// The set at `vectors_dir`, and what of the open index it covers.
@@ -7425,6 +9437,14 @@ impl SearchEngine {
     /// replaces its displayed results. A changed page size also starts a new session.
     /// `has_more` says whether a page follows; the counts describe the last candidate window.
     ///
+    /// `votes` are the user's marks on lines (see [`Self::search_semantic_voted`]): the search
+    /// runs with the query moved toward what was marked relevant; when they change, the next
+    /// page ranks the results not yet shown again. `None` for none.
+    ///
+    /// Pass a unique `pagination_session_id` for each independent result list, and reuse
+    /// it on every page of that list. This keeps identical searches with different marks
+    /// independent. Without an id, requests with the same search parameters share paging.
+    ///
     /// Quoted words are looked up verbatim, with adjacency inside each quoted phrase.
     /// A single quotation covering the whole query uses `Exact`; words outside a quotation
     /// keep the requested lexical mode. An acronym's gershayim (רמב"ם) quotes nothing.
@@ -7449,6 +9469,61 @@ impl SearchEngine {
     /// lexical fallback is looked at before it runs and once its page is ready. Required,
     /// since flutter_rust_bridge 2.13 cannot pass an optional borrowed opaque type: an
     /// application with nothing to cancel passes a fresh token, which changes nothing.
+    #[cfg(feature = "flutter-bridge")]
+    #[doc(hidden)]
+    #[frb(ignore)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_semantic_with_pagination_session(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: Option<Vec<SemanticVote>>,
+        pagination_session_id: Option<String>,
+        cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        // FRB 2.13 hashes exported Rust function names, so the wire name changes when the
+        // arguments or response change. Dart's public name remains searchSemantic.
+        self.search_semantic_in_session(
+            query,
+            facets,
+            limit,
+            offset,
+            lexical_mode,
+            fuzzy_max_distance,
+            retrieval_mode,
+            grouping,
+            match_nikud,
+            match_taamim,
+            ranking,
+            votes.as_deref().unwrap_or_default(),
+            pagination_session_id,
+            ResultsOrder::Relevance,
+            cancellation,
+            line_ranges,
+            true,
+        )
+    }
+
+    /// Search through the sidecar, with lexical fallback and session-based paging.
+    /// Pages reuse the session's result order while it is cached. A commit, a library or
+    /// semantic change, expiry, eviction, or a changed page size starts a fresh search.
+    /// When a continuation loses its session, it returns the first page with
+    /// [`SemanticSearchResponse::session_restarted`] set so the caller replaces its results.
+    ///
+    /// If the semantic path cannot serve, the response reports the typed
+    /// [`SemanticSearchResponse::fallback_kind`]. Hybrid searches can then return lexical hits.
+    /// Cancelling the token returns [`SemanticErrorKind::Cancelled`] at the next checkpoint.
+    #[frb(ignore)]
     #[allow(clippy::too_many_arguments)]
     pub fn search_semantic(
         &self,
@@ -7464,12 +9539,405 @@ impl SearchEngine {
         match_taamim: bool,
         ranking: Option<SemanticRankingOptions>,
         cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SemanticSearchResponse, SemanticError> {
+        self.search_semantic_voted(
+            query,
+            facets,
+            limit,
+            offset,
+            lexical_mode,
+            fuzzy_max_distance,
+            retrieval_mode,
+            grouping,
+            match_nikud,
+            match_taamim,
+            ranking,
+            &[],
+            cancellation,
+            line_ranges,
+        )
+    }
+
+    /// [`Self::search_semantic`], with the user's marks on lines of the library: relevant or
+    /// not. The search runs with the query moved toward the passages marked relevant and away
+    /// from those marked not. A first page with marks starts a session of its own, ranked by
+    /// them from the top (marks carried into an edited search); a continuation whose marks
+    /// differ from those its session last ranked by ranks the results not yet shown again,
+    /// and the pages shown keep their order.
+    #[frb(ignore)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_semantic_voted(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: &[SemanticVote],
+        cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        self.search_semantic_in_session(
+            query,
+            facets,
+            limit,
+            offset,
+            lexical_mode,
+            fuzzy_max_distance,
+            retrieval_mode,
+            grouping,
+            match_nikud,
+            match_taamim,
+            ranking,
+            votes,
+            None,
+            ResultsOrder::Relevance,
+            cancellation,
+            line_ranges,
+            true,
+        )
+    }
+
+    /// Semantic paging with an explicit display order. `None` retains relevance ordering.
+    /// Catalogue/generation collect the entire bounded candidate session before the first
+    /// page is shown, then order its representatives by the same book-order table as lexical
+    /// search. This does not turn semantic candidates into all matches in the corpus:
+    /// `counts_are_exact` stays false and a reached candidate cap is reported explicitly.
+    /// Unmapped books follow mapped books; generation ties use catalogue order, then line.
+    /// A changed order mapping or marks restart an ordered continuation rather than moving
+    /// already displayed results. Relevance sessions retain their incremental vote behavior.
+    #[frb(name = "searchSemantic")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_semantic_ordered(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: Option<Vec<SemanticVote>>,
+        pagination_session_id: Option<String>,
+        order: Option<ResultsOrder>,
+        cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        self.search_semantic_in_session(
+            query,
+            facets,
+            limit,
+            offset,
+            lexical_mode,
+            fuzzy_max_distance,
+            retrieval_mode,
+            grouping,
+            match_nikud,
+            match_taamim,
+            ranking,
+            votes.as_deref().unwrap_or_default(),
+            pagination_session_id,
+            order.unwrap_or(ResultsOrder::Relevance),
+            cancellation,
+            line_ranges,
+            true,
+        )
+    }
+
+    /// [`Self::search_semantic_ordered`], where `lexical_count: false` lets a `SemanticOnly`
+    /// search skip its corpus-wide lexical count, which it otherwise waits for beside the
+    /// semantic half. The response then has `lexical_count_skipped` set, and
+    /// `lexical_total_count` 0. Other modes count as part of their lexical half regardless.
+    /// A later page of the same list that asks for the count runs it once, so from that page
+    /// on `lexical_total_count` and `lexical_count_skipped` change.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_semantic_with_lexical_count(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: Option<Vec<SemanticVote>>,
+        pagination_session_id: Option<String>,
+        order: Option<ResultsOrder>,
+        cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
+        lexical_count: bool,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        self.search_semantic_in_session(
+            query,
+            facets,
+            limit,
+            offset,
+            lexical_mode,
+            fuzzy_max_distance,
+            retrieval_mode,
+            grouping,
+            match_nikud,
+            match_taamim,
+            ranking,
+            votes.as_deref().unwrap_or_default(),
+            pagination_session_id,
+            order.unwrap_or(ResultsOrder::Relevance),
+            cancellation,
+            line_ranges,
+            lexical_count,
+        )
+    }
+
+    /// Ends the session of a result list the caller will not page again, so that it lets go
+    /// of what it holds; a page of it still running is not kept either. Its next page, if
+    /// asked anyway, restarts it. Await this before searching again under the same id: a
+    /// search that starts before the end is treated as one that was running.
+    pub fn end_semantic_session(&self, pagination_session_id: String) {
+        #[cfg(feature = "semantic-integration")]
+        self.semantic_sessions.end(&pagination_session_id);
+        let identity = paging_fingerprint(format_args!("id={pagination_session_id:?}"));
+        let mut identities = self
+            .paging_identities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // One in use stays: a second slot for the same id must never exist.
+        if identities
+            .peek(&identity)
+            .is_some_and(|slot| Arc::strong_count(slot) == 1)
+        {
+            identities.pop(&identity);
+        }
+    }
+
+    #[frb(ignore)]
+    #[allow(clippy::too_many_arguments)]
+    fn search_semantic_in_session(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: &[SemanticVote],
+        pagination_session_id: Option<String>,
+        order: ResultsOrder,
+        cancellation: &SemanticCancellationToken,
+        line_ranges: Option<Vec<BookLineRange>>,
+        lexical_count: bool,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        let mut trace = crate::request_trace::SemanticTrace::begin(
+            &cancellation.cancelled_at,
+            &cancellation.flag,
+        );
+        // A queued call belongs to the list as it was when the call started. Taking this
+        // after acquire would let an end while waiting resurrect the ended session.
+        #[cfg(feature = "semantic-integration")]
+        let session_ticket = self.semantic_sessions.ticket();
+        #[cfg(not(feature = "semantic-integration"))]
+        let session_ticket = 0;
+        search_cancellation::look(&cancellation.flag, SearchCheckpoint::Start)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+        let mut normalized_facets = facets.clone();
+        normalized_facets.sort();
+        normalized_facets.dedup();
+        // An absent identifier continues to allow distinct query lists to coexist.
+        let identity = match &pagination_session_id {
+            Some(id) => paging_fingerprint(format_args!("id={id:?}")),
+            None => paging_fingerprint(format_args!(
+                "anonymous={:?}",
+                (
+                    &query,
+                    &normalized_facets,
+                    lexical_mode,
+                    fuzzy_max_distance,
+                    retrieval_mode,
+                    grouping,
+                    match_nikud,
+                    match_taamim,
+                    &ranking,
+                    limit
+                )
+            )),
+        };
+        let shared = {
+            let mut identities = self
+                .paging_identities
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = identities.get(&identity) {
+                Arc::clone(existing)
+            } else {
+                // Never evict a list in use: that would let a concurrent call create a
+                // second mutex for the same id. At most 16 idle identities are kept.
+                while identities.len() >= 16 {
+                    let candidate = identities
+                        .iter()
+                        .rev()
+                        .find(|(_, entry)| Arc::strong_count(entry) == 1)
+                        .map(|(key, _)| *key);
+                    match candidate {
+                        Some(key) => {
+                            identities.pop(&key);
+                        }
+                        None => break,
+                    }
+                }
+                let entry = Arc::new(SemanticPagingSlot::default());
+                identities.put(identity, Arc::clone(&entry));
+                entry
+            }
+        };
+        let lease = match shared.acquire(&cancellation.flag, &self.paging_identities) {
+            Ok(lease) => lease,
+            Err(error) => {
+                drop(shared);
+                prune_paging_identities(&self.paging_identities, false, None);
+                return Err(error);
+            }
+        };
+        drop(shared);
+        let shared = &lease.slot;
+        if cancellation.flag.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        self.refresh_book_order();
+        let mapping_epoch = if order == ResultsOrder::Relevance {
+            0
+        } else {
+            self.order_epoch()
+        };
+        let mut normalized_votes = BTreeMap::new();
+        if order != ResultsOrder::Relevance && retrieval_mode != SemanticRetrievalMode::LexicalOnly
+        {
+            for vote in votes {
+                normalized_votes.insert((&vote.file_path, vote.id), vote.relevant);
+            }
+        }
+        let signature = paging_fingerprint(format_args!(
+            "{:?}",
+            (
+                (
+                    &query,
+                    &normalized_facets,
+                    limit,
+                    lexical_mode,
+                    fuzzy_max_distance,
+                    retrieval_mode,
+                    grouping,
+                    match_nikud,
+                    match_taamim,
+                    &ranking
+                ),
+                (
+                    order,
+                    mapping_epoch,
+                    normalized_votes,
+                    &ranges,
+                    page_cache::snapshot_of(&self.index_reader.searcher())
+                )
+            )
+        ));
+        let state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = state
+            .touched
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(600));
+        let mut restart = offset > 0 && (!fresh || state.signature.as_ref() != Some(&signature));
+        let previous_backend = state.backend;
+        drop(state);
+        // Backends are checked after executing as a sidecar can become unavailable during a call.
+        let run = |requested_offset| {
+            self.search_semantic_in_session_inner(
+                query.clone(),
+                facets.clone(),
+                limit,
+                requested_offset,
+                lexical_mode,
+                fuzzy_max_distance,
+                retrieval_mode,
+                grouping,
+                match_nikud,
+                match_taamim,
+                ranking.clone(),
+                votes,
+                pagination_session_id.clone(),
+                order,
+                cancellation,
+                &ranges,
+                lexical_count,
+                session_ticket,
+            )
+        };
+        let mut response = run(if restart { 0 } else { offset })?;
+        let backend = response.timings.is_some();
+        if offset > 0 && !restart && previous_backend != Some(backend) {
+            restart = true;
+            response = run(0)?;
+        }
+        if cancellation.flag.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        if restart {
+            response.session_restarted = true;
+        }
+        let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.signature = Some(signature);
+        state.backend = Some(response.timings.is_some());
+        state.touched = Some(Instant::now());
+        if let Some(trace) = &mut trace {
+            trace.completed(response.timings.as_ref());
+        }
+        Ok(response)
+    }
+
+    #[frb(ignore)]
+    #[allow(clippy::too_many_arguments)]
+    fn search_semantic_in_session_inner(
+        &self,
+        query: String,
+        facets: Vec<String>,
+        limit: u32,
+        offset: u32,
+        lexical_mode: SemanticLexicalMode,
+        fuzzy_max_distance: u8,
+        retrieval_mode: SemanticRetrievalMode,
+        grouping: Option<SemanticGroupingMode>,
+        match_nikud: bool,
+        match_taamim: bool,
+        ranking: Option<SemanticRankingOptions>,
+        votes: &[SemanticVote],
+        pagination_session_id: Option<String>,
+        order: ResultsOrder,
+        cancellation: &SemanticCancellationToken,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+        lexical_count: bool,
+        session_ticket: u64,
+    ) -> Result<SemanticSearchResponse, SemanticError> {
+        #[cfg(not(feature = "semantic-integration"))]
+        let _ = (votes, pagination_session_id, session_ticket);
         let started = Instant::now();
         let cancel = &cancellation.flag;
-        // Before anything, the sidecar's own first look included: a search cancelled before
-        // it starts costs nothing.
-        search_cancellation::look(cancel, SearchCheckpoint::Start)?;
         #[cfg(feature = "semantic-integration")]
         {
             // By the rules the coordinator checks it by, but before the lexical phase rather
@@ -7494,6 +9962,7 @@ impl SearchEngine {
                     fuzzy_max_distance,
                     retrieval_mode,
                     grouping,
+                    &order,
                     match_nikud,
                     match_taamim,
                     SemanticError::new(
@@ -7502,38 +9971,79 @@ impl SearchEngine {
                     ),
                     started.elapsed().as_millis() as u64,
                     cancel,
+                    ranges,
+                    lexical_count,
                 );
             };
             let request = SemanticRequest {
                 query: &query,
                 facets: &facets,
+                ranges,
                 lexical_mode,
                 fuzzy_max_distance,
                 retrieval_mode,
                 grouping,
+                order,
                 match_nikud,
                 match_taamim,
                 ranking: &ranking,
+                lexical_count,
             };
 
             let searcher = self.index_reader.searcher();
-            let key = request.session_key(
+            let order_kind = match order {
+                ResultsOrder::Relevance => None,
+                ResultsOrder::Catalogue => Some(OrderKind::Catalogue),
+                ResultsOrder::Generation => Some(OrderKind::Generation),
+            };
+            // Sample the mapping once. A concurrent change is observed by the next request,
+            // whose different epoch starts a fresh session instead of mixing two orders.
+            let ordering = order_kind
+                .map(|kind| {
+                    self.order_tables()
+                        .map(|(epoch, tables)| (kind, epoch, tables))
+                })
+                .transpose()?;
+            let mut key = request.session_key(
                 &searcher,
                 open.coordinator
                     .vector_set_info()
                     .map(|info| info.generation),
                 self.semantic_sessions.epoch(),
                 limit,
+                pagination_session_id,
             );
-            // A search whose semantic half failed is searched again, but its pages still page.
+            let votes = if retrieval_mode == SemanticRetrievalMode::LexicalOnly {
+                Vec::new()
+            } else {
+                let mut by_line = BTreeMap::new();
+                for vote in votes {
+                    by_line.insert((&vote.file_path, vote.id), vote.relevant);
+                }
+                by_line
+                    .into_iter()
+                    .map(|((file_path, id), relevant)| SemanticVote {
+                        file_path: file_path.clone(),
+                        id,
+                        relevant,
+                    })
+                    .collect()
+            };
+            if let Some((_, epoch, _)) = &ordering {
+                // A vote can change which candidates belong to the complete ordered set.
+                // Its next page must therefore restart, rather than append an earlier book.
+                key.options
+                    .push_str(&format!(" order_epoch={epoch} votes={votes:?}"));
+            }
+            // A search whose semantic half failed is searched again, but its pages still page;
+            // a first page with marks other than its session's is ranked by them afresh.
             let kept = self.semantic_sessions.get(&key).filter(|kept| {
-                offset > 0
-                    || kept
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .state
-                        .fallback_reason
-                        .is_none()
+                if offset > 0 {
+                    return true;
+                }
+                let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.state.fallback_reason.is_none()
+                    && (key.pagination_session_id.is_some() || kept.state.votes == votes)
             });
             let session_restarted = offset > 0 && kept.is_none();
             let offset = if session_restarted { 0 } else { offset };
@@ -7552,29 +10062,88 @@ impl SearchEngine {
             // resolver's caches follow, reads every address the session holds alike.
             session.searcher = searcher;
 
+            let votes =
+                if key.pagination_session_id.is_some() && session.has_shown_page(offset, limit) {
+                    session.state.votes.clone()
+                } else {
+                    votes
+                };
+            let mut votes_applied = true;
+            let same_votes = votes == session.state.votes && session.state.votes_applied;
+            let query_vector = if same_votes {
+                session.state.query_vector.clone()
+            } else {
+                match self.voted_query_vector(
+                    &open,
+                    &request,
+                    &key,
+                    &session.searcher,
+                    &votes,
+                    cancel,
+                ) {
+                    Ok(vector) => vector,
+                    Err(error) if error.kind == SemanticErrorKind::Cancelled => return Err(error),
+                    Err(error) => {
+                        warn!(
+                            "the marked passages could not be embedded: {}",
+                            error.message
+                        );
+                        votes_applied = false;
+                        None
+                    }
+                }
+            };
+            let replace_unshown =
+                session.window > 0 && !same_votes && query_vector != session.state.query_vector;
+            let mut revote = replace_unshown;
+
             // One past the page, so that whether another page follows is known.
             let wanted = (offset as usize)
                 .saturating_add(limit as usize)
                 .saturating_add(1);
             let mut window = session.window;
             let mut exhausted = session.exhausted;
-            let mut additions = if session.len() < wanted && !exhausted {
+            let collect_all = ordering.is_some();
+            let order_entries = collect_all && window == 0;
+            let mut additions = if replace_unshown {
+                session.replace_unshown()
+            } else if (collect_all || session.len() < wanted) && !exhausted {
                 session.reopen()
             } else {
                 Additions::default()
             };
             let mut expanded: Option<Expanded> = None;
-            while session.len_with(&additions) < wanted && !exhausted {
-                // Doubling: a session asked for page after page fuses a logarithmic number
-                // of windows, and the first page's leaves room for the second.
-                let requested_window = u64::from(offset)
-                    .saturating_add(u64::from(limit))
-                    .saturating_mul(2)
-                    .saturating_add(1)
-                    .max(u64::from(window).saturating_mul(2));
-                let capped = requested_window > u64::from(MAX_SEMANTIC_CANDIDATE_WINDOW);
+            let mut candidates = LexicalCandidateCache::default();
+            while revote || ((collect_all || session.len_with(&additions) < wanted) && !exhausted) {
+                // Try the already fused depth first after a vote. A wider window is useful
+                // only when the updated ranking cannot fill the requested page at that depth.
+                let requested_window = if revote {
+                    u64::from(window)
+                } else {
+                    (u64::from(offset) + u64::from(limit))
+                        .saturating_mul(2)
+                        .saturating_add(1)
+                        .max(u64::from(window).saturating_mul(2))
+                };
+                if collect_all || (replace_unshown && !revote) {
+                    // No ordered page is shown before collection finishes. Keep one coherent
+                    // final fusion window, including its representatives and scores, rather
+                    // than carrying preliminary rankings from smaller windows into it.
+                    additions = session.replace_unshown();
+                }
+                revote = false;
                 window = requested_window.min(u64::from(MAX_SEMANTIC_CANDIDATE_WINDOW)) as u32;
                 let first = session.window == 0 && expanded.is_none();
+                #[cfg(test)]
+                if crate::semantic_session::hooks::fresh_candidates() {
+                    candidates = LexicalCandidateCache::default();
+                }
+                // Once a session: by its first expansion, unless an earlier page skipped it.
+                let count = request.lexical_count
+                    && !session.state.lexical_counted
+                    && expanded
+                        .as_ref()
+                        .is_none_or(|earlier| earlier.lexical.is_none());
                 let step = self.expand_semantic_session(
                     &open,
                     &request,
@@ -7582,16 +10151,23 @@ impl SearchEngine {
                     &mut additions,
                     window,
                     first,
+                    count,
+                    query_vector.as_deref(),
                     cancel,
+                    &mut candidates,
                 )?;
-                exhausted = step.exhausted;
+                let at_cap = window >= MAX_SEMANTIC_CANDIDATE_WINDOW;
+                let needs_wider_window = !step.exhausted;
+                exhausted = step.exhausted || at_cap;
                 expanded = Some(match expanded.take() {
                     Some(earlier) => earlier.followed_by(step),
                     None => step,
                 });
-                if capped {
+                if at_cap && needs_wider_window {
                     let expanded = expanded.as_mut().expect("just set");
-                    expanded.capped_request = Some(requested_window);
+                    // An exact-MAX request is also incomplete when the collectors have not
+                    // exhausted their candidates. The next required depth exceeds the cap.
+                    expanded.capped_request = Some(requested_window.max(u64::from(window) + 1));
                 }
             }
             search_cancellation::look(cancel, SearchCheckpoint::Painting)?;
@@ -7601,14 +10177,46 @@ impl SearchEngine {
                 .map_or_else(SemanticTimings::default, |expanded| expanded.timings);
 
             session.commit(additions);
+            if order_entries {
+                let (kind, _, tables) = ordering.as_ref().expect("an ordered session");
+                session.order_before_showing(|first, second| {
+                    tables
+                        .key(*kind, first.item.id)
+                        .cmp(&tables.key(*kind, second.item.id))
+                        .then_with(|| first.item.file_path.cmp(&second.item.file_path))
+                        .then_with(|| first.item.id.cmp(&second.item.id))
+                });
+            }
             session.window = window;
             session.exhausted = exhausted;
+            session.state.votes = votes;
+            session.state.votes_applied = votes_applied;
+            session.state.query_vector = query_vector;
             if let Some(expanded) = expanded {
                 session.state.absorb(expanded);
             }
-            self.semantic_sessions.put(key, Arc::clone(&shared));
+            if retrieval_mode == SemanticRetrievalMode::SemanticOnly
+                && request.lexical_count
+                && !session.state.lexical_counted
+            {
+                // A page served from a session whose earlier pages skipped the count.
+                let _cancel =
+                    crate::lexical_cancellation::LexicalFlag::from_semantic(cancel).enter();
+                let phase = self
+                    .semantic_lexical_phase(
+                        &request,
+                        &session.searcher,
+                        0,
+                        false,
+                        true,
+                        &mut candidates,
+                    )
+                    .map_err(|error| semantic_lexical_error(cancel, error))?;
+                session.state.lexical_total_count = phase.total_count;
+                session.state.truncated = phase.truncated;
+                session.state.lexical_counted = true;
+            }
             let has_more = session.len() > (offset as usize).saturating_add(limit as usize);
-            session.show(offset, limit);
 
             // Built once a session, the first time it has a page to paint.
             if session.state.painter.is_none() && session.len() > offset as usize {
@@ -7820,9 +10428,7 @@ impl SearchEngine {
             timings.page_ms = elapsed_ms(page_started);
             timings.total_ms = elapsed_ms(started);
             debug!("semantic page at {offset} of {limit}: {timings:?}");
-            #[cfg(test)]
-            LAST_SEMANTIC_TIMINGS.set(timings);
-            Ok(SemanticSearchResponse {
+            let response = SemanticSearchResponse {
                 results,
                 // The last expansion's candidate-set counts: stable across the pages it
                 // serves, and never the number of results a session will show.
@@ -7840,7 +10446,16 @@ impl SearchEngine {
                 truncated: state.truncated,
                 has_more,
                 session_restarted,
-            })
+                timings: Some(timings),
+                lexical_count_skipped: retrieval_mode == SemanticRetrievalMode::SemanticOnly
+                    && !state.lexical_counted,
+            };
+            search_cancellation::look(cancel, SearchCheckpoint::ReturnPage)?;
+            guard.show(offset, limit);
+            let bytes = guard.heap_bytes(session_entry_bytes) + session_state_bytes(&guard.state);
+            self.semantic_sessions
+                .put(key, Arc::clone(&shared), bytes, session_ticket);
+            Ok(response)
         }
 
         #[cfg(not(feature = "semantic-integration"))]
@@ -7856,6 +10471,7 @@ impl SearchEngine {
                 fuzzy_max_distance,
                 retrieval_mode,
                 grouping,
+                &order,
                 match_nikud,
                 match_taamim,
                 SemanticError::new(
@@ -7864,6 +10480,8 @@ impl SearchEngine {
                 ),
                 started.elapsed().as_millis() as u64,
                 cancel,
+                ranges,
+                lexical_count,
             )
         }
     }
@@ -8113,8 +10731,166 @@ impl SearchEngine {
         Ok(words)
     }
 
+    /// The query moved by the marked lines (Rocchio). Reuse line embeddings across votes
+    /// and edited queries until the index, library text or model changes.
+    #[cfg(feature = "semantic-integration")]
+    fn voted_query_vector(
+        &self,
+        open: &OpenSession,
+        request: &SemanticRequest<'_>,
+        session_key: &SessionKey,
+        searcher: &Searcher,
+        votes: &[SemanticVote],
+        cancel: &SearchCancellation,
+    ) -> Result<Option<Arc<[f32]>>, SemanticError> {
+        if votes.is_empty() {
+            return Ok(None);
+        }
+        let generation = VoteEmbeddingGeneration {
+            index_content: session_key.index_content,
+            library_generation: session_key.library_generation,
+            vectors_generation: session_key.vectors_generation,
+            epoch: session_key.epoch,
+        };
+        let memory_epoch = self.memory_epoch.load(Ordering::Acquire);
+        let mut embeddings = HashMap::with_capacity(votes.len());
+        let mut needed = HashSet::new();
+        {
+            let mut cache = self
+                .vote_embeddings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for vote in votes {
+                let key = (generation.clone(), (vote.file_path.clone(), vote.id));
+                if let Some(embedding) = cache.get(&key) {
+                    embeddings.insert(key.1, Arc::clone(embedding));
+                } else {
+                    needed.insert(key.1);
+                }
+            }
+        }
+
+        if !needed.is_empty() {
+            let passages = self.vote_passages(searcher, &needed, cancel)?;
+            if !passages.is_empty() {
+                let inputs: Vec<_> = passages.iter().map(|(_, text)| text.as_str()).collect();
+                let vectors = open
+                    .coordinator
+                    .embed_passages(&inputs, cancel)
+                    .map_err(|err| semantic_errors::search_error(&err, open.call()))?;
+                let mut cache = self
+                    .vote_embeddings
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let keep = self.memory_epoch.load(Ordering::Acquire) == memory_epoch;
+                for ((line, _), vector) in passages.into_iter().zip(vectors) {
+                    let vector: Arc<[f32]> = vector.into();
+                    if keep {
+                        cache.put((generation.clone(), line.clone()), Arc::clone(&vector));
+                    }
+                    embeddings.insert(line, vector);
+                }
+            }
+        }
+
+        if embeddings.is_empty() {
+            return Ok(None);
+        }
+        let query = open
+            .coordinator
+            .embed_query_cached(&smart_query::canonical(request.query), cancel)
+            .map_err(|err| semantic_errors::search_error(&err, open.call()))?;
+        let mut relevant = Vec::new();
+        let mut irrelevant = Vec::new();
+        for vote in votes {
+            if let Some(vector) = embeddings.get(&(vote.file_path.clone(), vote.id)) {
+                let group = if vote.relevant {
+                    &mut relevant
+                } else {
+                    &mut irrelevant
+                };
+                group.push(vector.as_ref());
+            }
+        }
+        Ok(moved_query(&query, &relevant, &irrelevant).map(Arc::from))
+    }
+
+    /// Find uncached votes together in the index and read their library text in one batch.
+    /// The same id can belong to more than one book, so verify the full line identity.
+    #[cfg(feature = "semantic-integration")]
+    fn vote_passages(
+        &self,
+        searcher: &Searcher,
+        requested: &HashSet<LineKey>,
+        cancel: &SearchCancellation,
+    ) -> Result<Vec<(LineKey, String)>, SemanticError> {
+        if cancel.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
+        let mut books_by_id = HashMap::<_, HashSet<_>>::new();
+        for (path, id) in requested {
+            books_by_id.entry(*id).or_default().insert(path.as_str());
+        }
+        let mut ids: Vec<_> = books_by_id.keys().copied().collect();
+        ids.sort_unstable();
+        let mut lines = Vec::with_capacity(requested.len());
+        let mut documents = Vec::with_capacity(requested.len());
+        let mut loader = DocumentLoader::new(searcher);
+        let mut path = String::new();
+        for (ordinal, reader) in searcher.segment_readers().iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(SemanticError::cancelled());
+            }
+            let docs =
+                crate::id_lookup::docs_with_ids(reader, &ids).map_err(anyhow::Error::from)?;
+            if docs.is_empty() {
+                continue;
+            }
+            let fields = reader.fast_fields();
+            let id_column = fields.u64("id").map_err(anyhow::Error::from)?;
+            let Some(paths) = fields.str("filePath").map_err(anyhow::Error::from)? else {
+                continue;
+            };
+            for doc in docs {
+                if cancel.is_cancelled() {
+                    return Err(SemanticError::cancelled());
+                }
+                let Some(id) = id_column.first(doc) else {
+                    continue;
+                };
+                let Some(books) = books_by_id.get_mut(&id) else {
+                    continue;
+                };
+                let Some(path_ord) = paths.term_ords(doc).next() else {
+                    continue;
+                };
+                if paths
+                    .ord_to_str(path_ord, &mut path)
+                    .map_err(anyhow::Error::from)?
+                    && books.remove(path.as_str())
+                {
+                    let address = DocAddress::new(ordinal as u32, doc);
+                    lines.push((path.clone(), id));
+                    documents.push((address, loader.load(address).map_err(anyhow::Error::from)?));
+                }
+            }
+            if lines.len() == requested.len() {
+                break;
+            }
+        }
+        let texts =
+            Self::resolve_hit_texts(&self.schema, searcher, &documents, HitRendering::Plain)?;
+        Ok(lines
+            .into_iter()
+            .zip(texts)
+            .filter(|(_, text)| text.status == TextStatus::Ok && !text.plain.trim().is_empty())
+            .map(|(line, text)| (line, text.plain))
+            .collect())
+    }
+
     /// Fuse `session`'s search over a `window`, its two halves side by side, and take every
-    /// result the session lacks into `additions`; `first` also builds the highlight and count.
+    /// result the session lacks into `additions`; `first` also builds the highlight, and
+    /// `count` a `SemanticOnly` search's count.
     #[cfg(feature = "semantic-integration")]
     #[allow(clippy::too_many_arguments)]
     fn expand_semantic_session(
@@ -8125,7 +10901,10 @@ impl SearchEngine {
         additions: &mut Additions<SessionEntry>,
         window: u32,
         first: bool,
+        count: bool,
+        query_vector: Option<&[f32]>,
         cancel: &SearchCancellation,
+        candidates: &mut LexicalCandidateCache,
     ) -> Result<Expanded, SemanticError> {
         #[cfg(test)]
         self.semantic_sessions
@@ -8156,6 +10935,7 @@ impl SearchEngine {
             book_paths: None,
             facets: (!request.facets.is_empty()).then(|| request.facets.to_vec()),
             include_pdf: None,
+            line_ranges: request.ranges.sidecar_ranges(),
         };
         let params = HybridSearchParams {
             limit: window as usize,
@@ -8175,17 +10955,33 @@ impl SearchEngine {
             profile: None,
             feature_flags: None,
             ranking: Some(request.ranking.clone()),
+            query_vector: query_vector.map(<[f32]>::to_vec),
         };
 
         // The lexical phase on its own thread, the semantic half on this one, where a test's
-        // probes see it.
+        // probes see it. The token stops the lexical phase too, so neither waits on stale work.
         let semantic_started = Instant::now();
         let canonical = smart_query::canonical(request.query);
+        let lexical_cancel = crate::lexical_cancellation::LexicalFlag::from_semantic(cancel);
+        // `SemanticOnly` past its count has no lexical work, and no thread for it.
+        let lexical_work =
+            count || !matches!(request.retrieval_mode, SemanticRetrievalMode::SemanticOnly);
         let ((lexical, lexical_ms), (prepared, semantic_ms)) = std::thread::scope(|scope| {
-            let lexical = scope.spawn(|| {
-                let started = Instant::now();
-                let phase = self.semantic_lexical_phase(request, searcher, window, first);
-                (phase, elapsed_ms(started))
+            let lexical = lexical_work.then(move || {
+                #[cfg(test)]
+                let hook = crate::semantic_session::hooks::take_lexical_phase();
+                scope.spawn(move || {
+                    let _cancel = lexical_cancel.enter();
+                    #[cfg(test)]
+                    if let Some(hook) = hook {
+                        hook();
+                    }
+                    let started = Instant::now();
+                    let phase = self.semantic_lexical_phase(
+                        request, searcher, window, first, count, candidates,
+                    );
+                    (phase, elapsed_ms(started))
+                })
             });
             let prepared = self.plan_semantic_scan(open, request, &filters, &mut resolver, cancel);
             let prepared = prepared.and_then(|()| {
@@ -8197,20 +10993,26 @@ impl SearchEngine {
                     .map_err(|err| semantic_errors::search_error(&err, open.call()))
             });
             let semantic_ms = elapsed_ms(semantic_started);
-            let lexical = lexical
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            #[cfg(test)]
+            crate::semantic_session::hooks::after_semantic_half();
+            let lexical = match lexical {
+                Some(lexical) => lexical
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                None => (Ok(SemanticLexicalPhase::default()), 0.0),
+            };
             (lexical, (prepared, semantic_ms))
         });
+        // Before either half's error: a lexical phase the token stopped fails as a scan.
+        if cancel.is_cancelled() {
+            return Err(SemanticError::cancelled());
+        }
         let prepared = match prepared {
             Err(error) if error.kind == SemanticErrorKind::Cancelled => return Err(error),
             prepared => prepared,
         };
         let lexical = lexical?;
         let prepared = prepared?;
-        if cancel.is_cancelled() {
-            return Err(SemanticError::cancelled());
-        }
 
         let SemanticLexicalPhase {
             candidates: lexical_candidates,
@@ -8229,17 +11031,17 @@ impl SearchEngine {
             .fuse_prepared(lexical_candidates, prepared, &params, cancel)
             .map_err(|err| semantic_errors::search_error(&err, open.call()))?;
         let fuse_ms = elapsed_ms(fuse_started);
-        let telemetry = result.telemetry.clone();
+        let telemetry = result.telemetry.as_ref();
         let sidecar_ms =
             |field: fn(&otzaria_semantic_search::telemetry::SearchTelemetry) -> Option<u64>| {
-                telemetry.as_ref().and_then(field).unwrap_or(0) as f64
+                telemetry.and_then(field).map(|ms| ms as f64)
             };
         // Hydration is a lookup per result, and nobody may be waiting for them.
         search_cancellation::look(cancel, SearchCheckpoint::Hydration)?;
         let hydrate_started = Instant::now();
         let fused = result.group_count.unwrap_or(result.total_count);
-        let exhausted = (lexical_done && semantic_done && fused <= window)
-            || window >= MAX_SEMANTIC_CANDIDATE_WINDOW;
+        // Natural exhaustion, distinct from the hard cap imposed by the caller.
+        let exhausted = lexical_done && semantic_done && fused <= window;
 
         // Where each line a vector set's hit was resolved to is, by (book, id); empty for a
         // session built on this device, whose lines are hydrated by book and id.
@@ -8301,6 +11103,12 @@ impl SearchEngine {
                 .get(&item.id)
                 .copied()
                 .unwrap_or(TextStatus::Ok);
+            let notes = candidate_notes.remove(&line).unwrap_or_default();
+            let notes_bytes = if notes.is_empty() {
+                0
+            } else {
+                notes.encode().map_or(0, |encoded| encoded.len())
+            };
             // Its fields are the item's own, and its text a second copy of the line.
             item.provenance = None;
             let window = records.get(&line).map_or(0, |record| record.window);
@@ -8309,14 +11117,15 @@ impl SearchEngine {
                 hydrated,
                 siblings: sibling_addresses,
                 text_status,
-                notes: candidate_notes.remove(&line).unwrap_or_default(),
+                notes,
+                notes_bytes,
                 window,
             };
             SemanticSearchSession::take(additions, line, &siblings, group, Some(entry));
         }
 
         Ok(Expanded {
-            lexical: (first
+            lexical: (count
                 || !matches!(request.retrieval_mode, SemanticRetrievalMode::SemanticOnly))
             .then_some((lexical_total_count, truncated)),
             highlight,
@@ -8348,7 +11157,7 @@ impl SearchEngine {
     }
 
     /// The lexical half of one expansion, in `searcher`: the candidates of a `window`, or for
-    /// `SemanticOnly`, which discards them, the count alone, once a session.
+    /// `SemanticOnly`, which discards them, the count alone when `count` asks for it.
     #[cfg(feature = "semantic-integration")]
     fn semantic_lexical_phase(
         &self,
@@ -8356,26 +11165,14 @@ impl SearchEngine {
         searcher: &Searcher,
         window: u32,
         first: bool,
+        count: bool,
+        cache: &mut LexicalCandidateCache,
     ) -> Result<SemanticLexicalPhase, SemanticError> {
         if matches!(request.retrieval_mode, SemanticRetrievalMode::SemanticOnly) {
-            let count = if !first {
+            let count = if !count {
                 None
             } else {
-                Some(match request.lexical_mode {
-                    SemanticLexicalMode::Exact => self.count_smart_exact(
-                        request.query,
-                        request.facets,
-                        request.match_nikud,
-                        request.match_taamim,
-                    )?,
-                    SemanticLexicalMode::Fuzzy => self.count_smart_fuzzy(
-                        request.query,
-                        request.facets,
-                        request.fuzzy_max_distance,
-                        request.match_nikud,
-                        request.match_taamim,
-                    )?,
-                })
+                Some(self.semantic_lexical_count(request, searcher)?)
             };
             return Ok(SemanticLexicalPhase {
                 candidates: Vec::new(),
@@ -8395,6 +11192,8 @@ impl SearchEngine {
                 request.match_nikud,
                 request.match_taamim,
                 first,
+                request.ranges,
+                cache,
             )?,
             SemanticLexicalMode::Fuzzy => self.semantic_fuzzy_lexical_candidates(
                 searcher,
@@ -8405,7 +11204,42 @@ impl SearchEngine {
                 request.match_nikud,
                 request.match_taamim,
                 first,
+                request.ranges,
+                cache,
             )?,
+        })
+    }
+
+    /// A `SemanticOnly` search's lexical count, as `count_smart_*` count it but in the
+    /// session's `searcher`, whose snapshot its results are of.
+    #[cfg(feature = "semantic-integration")]
+    fn semantic_lexical_count(
+        &self,
+        request: &SemanticRequest<'_>,
+        searcher: &Searcher,
+    ) -> Result<CountResult> {
+        let voc = SearchText::new(request.match_nikud, request.match_taamim);
+        let (query, truncated) = match request.lexical_mode {
+            SemanticLexicalMode::Exact => self.build_smart_exact_query(
+                request.query,
+                request.facets,
+                &voc,
+                true,
+                request.ranges,
+            )?,
+            SemanticLexicalMode::Fuzzy => self.build_smart_fuzzy_query(
+                request.query,
+                request.facets,
+                request.fuzzy_max_distance,
+                &voc,
+                false,
+                request.ranges,
+            )?,
+        };
+        let query = crate::lexical_cancellation::LexicalFlag::current().wrap(query);
+        Ok(CountResult {
+            count: self.count_on(searcher, &*query)?,
+            truncated,
         })
     }
 
@@ -8425,7 +11259,7 @@ impl SearchEngine {
             return Ok(());
         };
         if matches!(request.retrieval_mode, SemanticRetrievalMode::LexicalOnly)
-            || !resolver.has_column()
+            || (!resolver.has_column() && request.ranges.is_empty())
         {
             return Ok(());
         }
@@ -8441,6 +11275,12 @@ impl SearchEngine {
         match resolver.plan(filters, &view, cancel) {
             Ok(_) => {}
             Err(ResolveError::Cancelled) => return Err(SemanticError::cancelled()),
+            Err(error) if !request.ranges.is_empty() => {
+                return Err(SemanticError::new(
+                    SemanticErrorKind::Internal,
+                    format!("the selected line ranges could not be planned: {error}"),
+                ))
+            }
             Err(error) => warn!("a filtered semantic search goes unplanned: {error}"),
         }
         if !PLAN_FOUNDATIONAL_QUERY
@@ -8460,6 +11300,12 @@ impl SearchEngine {
         match resolver.plan(&foundational, &view, cancel) {
             Ok(_) => {}
             Err(ResolveError::Cancelled) => return Err(SemanticError::cancelled()),
+            Err(error) if !request.ranges.is_empty() => {
+                return Err(SemanticError::new(
+                    SemanticErrorKind::Internal,
+                    format!("the selected foundational line ranges could not be planned: {error}"),
+                ))
+            }
             // Unplanned, the foundational query scans the books it admits, without the texts
             // that moved into them: worse recall for it alone, not a failed search.
             Err(error) => warn!("the foundational books' semantic query goes unplanned: {error}"),
@@ -8544,26 +11390,43 @@ impl SearchEngine {
         fuzzy_max_distance: u8,
         requested_mode: SemanticRetrievalMode,
         grouping: Option<SemanticGroupingMode>,
+        order: &ResultsOrder,
         match_nikud: bool,
         match_taamim: bool,
         why: SemanticError,
         latency_ms: u64,
         cancel: &SearchCancellation,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+        lexical_count: bool,
     ) -> Result<SemanticSearchResponse, SemanticError> {
         let fallback_reason = Some(why.message);
         let fallback_kind = Some(why.kind);
+        // The token stops the lexical work too, and a scan it stopped is the cancellation.
+        let _cancel = crate::lexical_cancellation::LexicalFlag::from_semantic(cancel).enter();
+        let lexical_error = |error: anyhow::Error| semantic_lexical_error(cancel, error);
+        #[cfg(all(test, feature = "semantic-integration"))]
+        if let Some(hook) = crate::semantic_session::hooks::take_lexical_phase() {
+            hook();
+        }
         if matches!(requested_mode, SemanticRetrievalMode::SemanticOnly) {
             let count = match lexical_mode {
-                SemanticLexicalMode::Exact => {
-                    self.count_smart_exact(query, facets, match_nikud, match_taamim)?
-                }
-                SemanticLexicalMode::Fuzzy => self.count_smart_fuzzy(
-                    query,
-                    facets,
-                    fuzzy_max_distance,
-                    match_nikud,
-                    match_taamim,
-                )?,
+                _ if !lexical_count => CountResult {
+                    count: 0,
+                    truncated: false,
+                },
+                SemanticLexicalMode::Exact => self
+                    .count_smart_exact(query, facets, match_nikud, match_taamim, ranges)
+                    .map_err(lexical_error)?,
+                SemanticLexicalMode::Fuzzy => self
+                    .count_smart_fuzzy(
+                        query,
+                        facets,
+                        fuzzy_max_distance,
+                        match_nikud,
+                        match_taamim,
+                        ranges,
+                    )
+                    .map_err(lexical_error)?,
             };
             search_cancellation::look(cancel, SearchCheckpoint::Fallback)?;
             return Ok(SemanticSearchResponse {
@@ -8582,6 +11445,8 @@ impl SearchEngine {
                 truncated: count.truncated,
                 has_more: false,
                 session_restarted: false,
+                timings: None,
+                lexical_count_skipped: !lexical_count,
             });
         }
 
@@ -8590,25 +11455,33 @@ impl SearchEngine {
             SemanticGroupingMode::IdenticalText => ResultGrouping::IdenticalText,
         });
         let page = match lexical_mode {
-            SemanticLexicalMode::Exact => self.search_and_count_smart_exact(
-                query,
-                facets,
-                limit,
-                offset,
-                match_nikud,
-                match_taamim,
-                grouping,
-            )?,
-            SemanticLexicalMode::Fuzzy => self.search_and_count_smart_fuzzy(
-                query,
-                facets,
-                limit,
-                offset,
-                fuzzy_max_distance,
-                match_nikud,
-                match_taamim,
-                grouping,
-            )?,
+            SemanticLexicalMode::Exact => self
+                .search_and_count_smart_exact(
+                    query,
+                    facets,
+                    limit,
+                    offset,
+                    match_nikud,
+                    match_taamim,
+                    grouping,
+                    order,
+                    ranges,
+                )
+                .map_err(lexical_error)?,
+            SemanticLexicalMode::Fuzzy => self
+                .search_and_count_smart_fuzzy(
+                    query,
+                    facets,
+                    limit,
+                    offset,
+                    fuzzy_max_distance,
+                    match_nikud,
+                    match_taamim,
+                    grouping,
+                    order,
+                    ranges,
+                )
+                .map_err(lexical_error)?,
         };
         let hl = HighlightConfig::default();
         let results: Vec<SemanticSearchResult> = page
@@ -8681,6 +11554,8 @@ impl SearchEngine {
             truncated: page.truncated,
             has_more,
             session_restarted: false,
+            timings: None,
+            lexical_count_skipped: false,
         })
     }
 
@@ -8838,6 +11713,8 @@ impl SearchEngine {
             }
         }
         let mut stamped: HashMap<String, Stamps> = HashMap::new();
+        let mut bold_indexer = self.bold_indexer()?;
+        let mut note_indexer = self.note_indexer()?;
         let writer = self.writer_mut()?;
         for (id, doc) in docs {
             let base = id & !0xFFFF_FFFF;
@@ -8864,7 +11741,6 @@ impl SearchEngine {
             let mut document = doc!(
                 title_f        => doc.title,
                 reference_f    => doc.reference,
-                text_f         => normalized_text.as_str(),
                 id_f           => id,
                 is_pdf_f       => doc.is_pdf,
                 file_path_f    => doc.file_path.as_str(),
@@ -8894,20 +11770,35 @@ impl SearchEngine {
                 .as_deref()
                 .filter(|vocalized| !vocalized.is_empty())
                 .map(hebrew_query::normalize_vocalized_text_for_indexing);
-            if let Some(field) = note_field {
-                let notes = NoteSpans::from_renderings(
+            let notes = NoteSpans::from_renderings(
+                &doc.text,
+                doc.text_vocalized.as_deref().unwrap_or(&doc.text),
+                &normalized_text,
+                vocalized.as_deref(),
+            );
+            let positioned = note_indexer.prepare(&notes, &normalized_text, vocalized.as_deref());
+            if let Some(indexer) = bold_indexer.as_mut().filter(|_| !doc.is_pdf) {
+                if let Some(mut prepared) = indexer.prepare(
                     &doc.text,
                     doc.text_vocalized.as_deref().unwrap_or(&doc.text),
                     &normalized_text,
                     vocalized.as_deref(),
-                );
+                ) {
+                    prepared.reposition(&positioned);
+                    indexer.add(&mut document, prepared, None);
+                }
+            }
+            if let Some(field) = note_field {
                 if let Some(encoded) = notes.encode() {
                     document.add_text(field, encoded);
                 }
             }
-            if let Some(vocalized) = &vocalized {
-                document.add_text(text_vocalized_f, vocalized);
-            }
+            positioned.add(
+                &mut document,
+                (text_f, text_vocalized_f),
+                &normalized_text,
+                vocalized.as_deref(),
+            );
             add_stored_text(
                 &mut document,
                 stored_fields,
@@ -9065,13 +11956,14 @@ impl SearchEngine {
         text_storage: TextStorage,
         stored_lines: &[u32],
     ) -> Result<PreparedTextBook> {
-        if self.normal_fast_preparation(text) {
+        let policy = self.admit_indexing_preparation()?;
+        if Self::normal_fast_preparation(text, policy) {
             return self.prepare_text_book_fast(
                 book,
                 text,
                 text_storage,
                 stored_lines,
-                self.library_preparation_policy().document_bytes,
+                policy,
                 &|| false,
             );
         }
@@ -9080,21 +11972,19 @@ impl SearchEngine {
             sorted.to_mut().sort_unstable();
         }
         let mut stored = sorted.iter().copied().map(Ok);
+        // Every line with notes needs them: its body keeps consecutive positions across them.
         let mut notes = note_spans::BookNotes::new(&self.index_path);
-        if self.schema.get_field(note_spans::FIELD).is_ok()
-            && (text_storage == TextStorage::InIndex || !stored_lines.is_empty())
-        {
-            notes.push_text(text)?;
-        }
+        notes.push_text(text)?;
         self.prepare_text_book_reader(
             book,
             &mut std::io::Cursor::new(text),
             &mut notes,
+            self.semantic_notes(text_storage, !stored_lines.is_empty()),
             book_fingerprint(text, &book.title, &book.topics, book.extra_facets.clone()),
             content_fingerprint(text),
             text_storage,
             &mut stored,
-            self.library_preparation_policy().document_bytes,
+            policy,
             &|| false,
         )
     }
@@ -9105,19 +11995,19 @@ impl SearchEngine {
         text: &mut crate::indexing_buffers::TextBuffer,
         text_storage: TextStorage,
         stored_lines: &mut crate::indexing_buffers::OrdinalBuffer,
-        document_budget: usize,
+        policy: PreparationPolicy,
         stop: &dyn Fn() -> bool,
     ) -> Result<PreparedTextBook> {
         use std::io::Read;
         if let Some(source) = text.as_str()? {
-            if self.normal_fast_preparation(source) {
+            if Self::normal_fast_preparation(source, policy) {
                 let stored: Vec<u32> = stored_lines.iter()?.collect::<Result<_>>()?;
                 return self.prepare_text_book_fast(
                     book,
                     source,
                     text_storage,
                     &stored,
-                    document_budget,
+                    policy,
                     stop,
                 );
             }
@@ -9126,9 +12016,10 @@ impl SearchEngine {
         content.feed(&text.len().to_le_bytes());
         let mut text_hash = Fnv::new();
         let mut notes = note_spans::BookNotes::new(&self.index_path);
-        let collect_notes = self.schema.get_field(note_spans::FIELD).is_ok()
-            && (text_storage == TextStorage::InIndex
-                || stored_lines.iter()?.next().transpose()?.is_some());
+        let semantic_notes = self.semantic_notes(
+            text_storage,
+            stored_lines.iter()?.next().transpose()?.is_some(),
+        );
         let mut reader = text.reader()?;
         let mut buffer = [0u8; 64 << 10];
         loop {
@@ -9139,9 +12030,7 @@ impl SearchEngine {
             }
             content.feed(&buffer[..count]);
             text_hash.feed(&buffer[..count]);
-            if collect_notes {
-                notes.push(&buffer[..count])?;
-            }
+            notes.push(&buffer[..count])?;
         }
         drop(reader);
         feed_metadata(
@@ -9155,26 +12044,20 @@ impl SearchEngine {
             book,
             &mut text.reader()?,
             &mut notes,
+            semantic_notes,
             content.finish(),
             text_hash.finish(),
             text_storage,
             &mut stored,
-            document_budget,
+            policy,
             stop,
         )
     }
 
     // Bound the original full-book parallel preparation by both bytes and rows.
     // Oversized books retain the streaming safety path; economy always streams.
-    fn normal_fast_preparation(&self, text: &str) -> bool {
-        !self.economy_indexing
-            && text.len() <= self.library_preparation_policy().text_bytes
-            && text
-                .bytes()
-                .filter(|byte| *byte == b'\n')
-                .take(65_536)
-                .count()
-                < 65_536
+    fn normal_fast_preparation(text: &str, policy: PreparationPolicy) -> bool {
+        policy.full_book(text.as_bytes())
     }
 
     fn prepare_text_book_fast(
@@ -9183,10 +12066,12 @@ impl SearchEngine {
         text: &str,
         text_storage: TextStorage,
         stored_lines: &[u32],
-        document_budget: usize,
+        policy: PreparationPolicy,
         stop: &dyn Fn() -> bool,
     ) -> Result<PreparedTextBook> {
         anyhow::ensure!(!stop(), "indexing preparation interrupted");
+        #[cfg(test)]
+        crate::semantic_prep_golden_tests::FAST_PREPARATIONS.with(|runs| runs.set(runs.get() + 1));
         let TextBookMeta {
             title,
             topics,
@@ -9246,6 +12131,8 @@ impl SearchEngine {
         // writer.add_document (queue push; grows only when tantivy's indexing
         // threads apply backpressure).
         let prepare_started = Instant::now();
+        let bold_indexer = self.bold_indexer()?;
+        let note_indexer = self.note_indexer()?;
 
         // Sequential cheap pass: the reference trail is stateful across
         // lines, so resolve each line to its reference index first. The
@@ -9253,7 +12140,16 @@ impl SearchEngine {
         let mut trail: Vec<&str> = Vec::new();
         let mut references: Vec<String> = vec![String::new()];
         let mut reference_of_line: Vec<u32> = Vec::with_capacity(lines.len());
+        let mut bold_source = bold_text::SourceParser::default();
+        let mut bold_ranges = Vec::with_capacity(if bold_indexer.is_some() {
+            lines.len()
+        } else {
+            0
+        });
         for raw_line in &lines {
+            if bold_indexer.is_some() {
+                bold_ranges.push(bold_source.line(raw_line));
+            }
             if raw_line.starts_with("<h") {
                 update_reference_trail(&mut trail, raw_line);
                 // כיווץ אחרי ההסרה: תג הכותרת עצמו (תג שבירה) הופך לרווח.
@@ -9281,6 +12177,8 @@ impl SearchEngine {
             Option<u32>,
             Option<cross_line::LineEdges>,
             Option<String>,
+            Option<bold_text::Prepared>,
+            note_positions::Prepared,
         );
         anyhow::ensure!(!stop(), "indexing preparation interrupted");
         let mut source_notes = note_spans::BookNotes::new(&self.index_path);
@@ -9295,37 +12193,73 @@ impl SearchEngine {
                 notes
             })
             .collect::<Result<Vec<_>>>()?;
-        let normalized: Vec<Prepared> = crate::indexing_buffers::preparation_cpu(
-            self.library_preparation_policy().cpu_threads,
-            || {
-                lines
-                    .par_iter()
-                    .enumerate()
-                    .map_init(
-                        || edge_analyzer.clone(),
-                        |analyzer, (segment, raw_line)| {
-                            let (plain, vocalized) =
-                                hebrew_query::normalize_line_for_indexing(raw_line);
-                            let line_hash = line_dedup_hash(&plain);
-                            let line_check = (!stores_text(segment))
-                                .then(|| crate::line_source::line_check(raw_line));
-                            // A heading interrupts the text: no phrase continues into or out of it.
-                            let edges = (!raw_line.starts_with("<h"))
-                                .then(|| cross_line::line_edges(analyzer, &plain))
-                                .flatten();
-                            let notes = (note_field.is_some() && stores_text(segment))
-                                .then(|| {
-                                    line_notes[segment]
-                                        .normalize(raw_line, &plain, vocalized.as_deref())
-                                        .encode()
-                                })
-                                .flatten();
-                            (plain, vocalized, line_hash, line_check, edges, notes)
-                        },
-                    )
-                    .collect()
-            },
-        )?;
+        // Recipe 4 keys read the same spans as the pass below, which keeps them per line.
+        let chunking = semantic_keys::index_chunking();
+        let semantic_prep = chunk_key_f.is_some() && chunking.embedding_text_version == 4;
+        type Semantic = (Option<String>, Vec<String>);
+        let (normalized, semantic): (Vec<Prepared>, Vec<Semantic>) =
+            crate::indexing_buffers::preparation_cpu(policy.cpu_threads, || {
+                let prepared = lines.par_iter().enumerate().map_init(
+                    || {
+                        (
+                            edge_analyzer.clone(),
+                            bold_indexer.clone(),
+                            note_indexer.clone(),
+                        )
+                    },
+                    |(analyzer, bold, positions), (segment, raw_line)| {
+                        let (plain, vocalized) =
+                            hebrew_query::normalize_line_for_indexing(raw_line);
+                        let line_hash = line_dedup_hash(&plain);
+                        let line_check = (!stores_text(segment))
+                            .then(|| crate::line_source::line_check(raw_line));
+                        // A heading interrupts the text: no phrase continues into or out of it.
+                        let spans = Some(line_notes[segment].normalize(
+                            raw_line,
+                            &plain,
+                            vocalized.as_deref(),
+                        ));
+                        let positioned = spans.as_ref().map_or_else(Default::default, |spans| {
+                            positions.prepare(spans, &plain, vocalized.as_deref())
+                        });
+                        let edges = (!raw_line.starts_with("<h"))
+                            .then(|| {
+                                let body = note_positions::body_text(&plain, spans.as_ref());
+                                cross_line::line_edges(analyzer, &body)
+                            })
+                            .flatten();
+                        let semantic: Semantic = match &spans {
+                            Some(spans) if semantic_prep => spans.semantic_main(&plain),
+                            _ => (None, Vec::new()),
+                        };
+                        let notes = spans
+                            .filter(|_| note_field.is_some() && stores_text(segment))
+                            .and_then(|spans| spans.encode());
+                        let bold = bold.as_mut().and_then(|indexer| {
+                            let mut prepared = indexer.prepare_source_line(
+                                raw_line,
+                                &bold_ranges[segment],
+                                &plain,
+                                vocalized.as_deref(),
+                            )?;
+                            prepared.reposition(&positioned);
+                            Some(prepared)
+                        });
+                        (
+                            (
+                                plain, vocalized, line_hash, line_check, edges, notes, bold,
+                                positioned,
+                            ),
+                            semantic,
+                        )
+                    },
+                );
+                if semantic_prep {
+                    prepared.unzip()
+                } else {
+                    (prepared.map(|(line, _)| line).collect(), Vec::new())
+                }
+            })?;
         let prepare_time = prepare_started.elapsed();
 
         // The key each line's vector is stored under: the production recipe over the text
@@ -9334,14 +12268,13 @@ impl SearchEngine {
         // absent.
         anyhow::ensure!(!stop(), "indexing preparation interrupted");
         let keys_started = Instant::now();
-        let chunk_keys: Vec<u64> = crate::indexing_buffers::preparation_cpu(
-            self.library_preparation_policy().cpu_threads,
-            || match chunk_key_f {
-                Some(_) if semantic_keys::production_chunking().embedding_text_version != 4 => {
+        let chunk_keys: Vec<u64> =
+            crate::indexing_buffers::preparation_cpu(policy.cpu_threads, || match chunk_key_f {
+                Some(_) if chunking.embedding_text_version != 4 => {
                     let lines: Vec<_> = normalized
                         .iter()
                         .zip(&reference_of_line)
-                        .map(|((plain, _, _, _, _, _), section)| LineRef {
+                        .map(|((plain, _, _, _, _, _, _, _), section)| LineRef {
                             text: plain,
                             section: u64::from(*section),
                         })
@@ -9349,33 +12282,23 @@ impl SearchEngine {
                     semantic_keys::column_values(&lines)
                 }
                 Some(_) => {
-                    let semantic: Vec<_> = normalized
-                        .iter()
-                        .enumerate()
-                        .map(|(index, (plain, _, _, _, _, _))| {
-                            if semantic_keys::production_chunking().embedding_text_version == 4 {
-                                line_notes[index]
-                                    .normalize(lines[index], plain, None)
-                                    .semantic_parts(plain)
-                            } else {
-                                (plain.clone(), Vec::new())
-                            }
-                        })
-                        .collect();
                     let lines: Vec<LineRef<'_>> = semantic
                         .iter()
+                        .zip(&normalized)
                         .zip(&reference_of_line)
-                        .map(|((main, _), section)| LineRef {
-                            text: main,
-                            section: u64::from(*section),
-                        })
+                        .map(
+                            |(((main, _), (plain, _, _, _, _, _, _, _)), section)| LineRef {
+                                text: main.as_deref().unwrap_or(plain),
+                                section: u64::from(*section),
+                            },
+                        )
                         .collect();
-                    let notes: Vec<_> = semantic.iter().map(|(_, notes)| notes.clone()).collect();
-                    semantic_keys::column_values_with_notes(&lines, &notes)
+                    let notes: Vec<&[String]> =
+                        semantic.iter().map(|(_, notes)| notes.as_slice()).collect();
+                    semantic_keys::column_values_under(&chunking, &lines, &notes)
                 }
                 None => Vec::new(),
-            },
-        )?;
+            })?;
         let keys_time = keys_started.elapsed();
         anyhow::ensure!(!stop(), "indexing preparation interrupted");
 
@@ -9383,8 +12306,19 @@ impl SearchEngine {
         let mut spooled_documents: Option<crate::indexing_buffers::DocumentSpool> = None;
         let mut buffered_documents = crate::indexing_diagnostics::BufferedBytes::default();
         let mut document_bytes = 0usize;
-        for (segment, (normalized_line, vocalized_line, line_hash, line_check, edges, notes)) in
-            normalized.into_iter().enumerate()
+        for (
+            segment,
+            (
+                normalized_line,
+                vocalized_line,
+                line_hash,
+                line_check,
+                edges,
+                notes,
+                bold,
+                positioned,
+            ),
+        ) in normalized.into_iter().enumerate()
         {
             anyhow::ensure!(!stop(), "indexing preparation interrupted");
             let reference = references[reference_of_line[segment] as usize].as_str();
@@ -9392,7 +12326,6 @@ impl SearchEngine {
             let mut document = doc!(
                 title_f        => title.as_str(),
                 reference_f    => reference,
-                text_f         => normalized_line.as_str(),
                 id_f           => id,
                 is_pdf_f       => false,
                 file_path_f    => file_path.as_str(),
@@ -9413,11 +12346,17 @@ impl SearchEngine {
             for facet in &extra_facet_values {
                 document.add_facet(topics_f, facet.clone());
             }
-            if let Some(vocalized) = &vocalized_line {
-                document.add_text(text_vocalized_f, vocalized);
-            }
             if let Some(edges) = &edges {
                 edge_fields.add(&mut document, edges, true, true);
+            }
+            positioned.add(
+                &mut document,
+                (text_f, text_vocalized_f),
+                &normalized_line,
+                vocalized_line.as_deref(),
+            );
+            if let (Some(indexer), Some(prepared)) = (&bold_indexer, bold) {
+                indexer.add(&mut document, prepared, edges.as_ref());
             }
             if let (Some(field), Some(notes)) = (note_field, notes) {
                 document.add_text(field, notes);
@@ -9432,10 +12371,11 @@ impl SearchEngine {
                     vocalized_line.as_deref(),
                 );
             }
-            let bytes = document.node_data.capacity()
+            let bytes = document.node_data_capacity()
                 + document.len() * 16
                 + std::mem::size_of::<TantivyDocument>();
-            if spooled_documents.is_none() && document_bytes.saturating_add(bytes) > document_budget
+            if spooled_documents.is_none()
+                && document_bytes.saturating_add(bytes) > policy.document_bytes
             {
                 let mut spool =
                     crate::indexing_buffers::DocumentSpool::new(&self.schema, &self.index_path)?;
@@ -9476,11 +12416,12 @@ impl SearchEngine {
         book: &TextBookMeta,
         reader: &mut dyn std::io::BufRead,
         source_notes: &mut note_spans::BookNotes,
+        semantic_notes: bool,
         content_hash: u64,
         text_hash: u64,
         text_storage: TextStorage,
         stored_lines: &mut dyn Iterator<Item = Result<u32>>,
-        document_budget: usize,
+        policy: PreparationPolicy,
         stop: &dyn Fn() -> bool,
     ) -> Result<PreparedTextBook> {
         use rayon::prelude::*;
@@ -9494,6 +12435,8 @@ impl SearchEngine {
             check: Option<u32>,
             edges: Option<cross_line::LineEdges>,
             notes: Option<String>,
+            bold: Option<bold_text::Prepared>,
+            positioned: note_positions::Prepared,
             reference: Arc<String>,
             section: u32,
             ordinal: usize,
@@ -9531,10 +12474,14 @@ impl SearchEngine {
         let note_field = self.schema.get_field(note_spans::FIELD).ok();
         let mut note_reader = source_notes.reader()?;
         let mut source_offset = 0;
+        let no_notes = note_spans::LineNotes::default();
         let line_check_f = self.schema.get_field(LINE_CHECK_FIELD)?;
         let edge_fields = cross_line::EdgeFields::from_schema(&self.schema)?;
         let edge_analyzer = self.text_index_analyzer()?;
         let mut next_stored = stored_lines.next().transpose()?;
+        let bold_indexer = self.bold_indexer()?;
+        let note_indexer = self.note_indexer()?;
+        let mut bold_source = bold_text::SourceParser::default();
         let mut documents = Vec::new();
         let mut spooled_documents: Option<crate::indexing_buffers::DocumentSpool> = None;
         let mut buffered_documents = crate::indexing_diagnostics::BufferedBytes::default();
@@ -9547,8 +12494,10 @@ impl SearchEngine {
         let mut previous = 0usize;
         let mut finished = false;
         let mut keys_time = std::time::Duration::ZERO;
-        let reach = semantic_keys::production_chunking().context_window_lines;
-        let policy = self.library_preparation_policy();
+        let chunking = semantic_keys::index_chunking();
+        let reach = chunking.context_window_lines;
+        // Only a written chunkKey column reads the recipe-4 projection.
+        let semantic_prep = self.chunk_key_field.is_some() && chunking.embedding_text_version == 4;
         while !finished || previous < window.len() {
             anyhow::ensure!(!stop(), "indexing preparation interrupted");
             let mut raw_lines = Vec::new();
@@ -9586,41 +12535,90 @@ impl SearchEngine {
                 let stores_text =
                     text_storage != TextStorage::LibraryDb || next_stored == Some(ordinal as u32);
                 let notes = note_reader.line(source_offset, raw.len())?;
+                let bold = if bold_indexer.is_some() {
+                    bold_source.line(&raw)
+                } else {
+                    Vec::new()
+                };
                 source_offset += read;
                 raw_bytes += raw.len();
-                raw_lines.push((raw, reference.clone(), section, ordinal, stores_text, notes));
+                raw_lines.push((
+                    raw,
+                    reference.clone(),
+                    section,
+                    ordinal,
+                    stores_text,
+                    notes,
+                    bold,
+                ));
                 ordinal += 1;
                 if read == 0 {
                     finished = true;
                 }
             }
             anyhow::ensure!(!stop(), "indexing preparation interrupted");
-            let normalized: Vec<Line> = crate::indexing_buffers::preparation_cpu(
-                policy.cpu_threads,
-                || {
+            let normalized: Vec<Line> =
+                crate::indexing_buffers::preparation_cpu(policy.cpu_threads, || {
                     raw_lines
                         .par_iter()
                         .map_init(
-                            || edge_analyzer.clone(),
-                            |analyzer, (raw, reference, section, ordinal, stores_text, source_notes)| {
+                            || {
+                                (
+                                    edge_analyzer.clone(),
+                                    bold_indexer.clone(),
+                                    note_indexer.clone(),
+                                )
+                            },
+                            |(analyzer, bold, positions),
+                             (
+                                raw,
+                                reference,
+                                section,
+                                ordinal,
+                                stores_text,
+                                source_notes,
+                                source_bold,
+                            )| {
                                 let (plain, vocalized) =
                                     hebrew_query::normalize_line_for_indexing(raw);
                                 let hash = line_dedup_hash(&plain);
                                 let check =
                                     (!stores_text).then(|| crate::line_source::line_check(raw));
+                                let spans =
+                                    Some(source_notes.normalize(raw, &plain, vocalized.as_deref()));
+                                let positioned =
+                                    spans.as_ref().map_or_else(Default::default, |spans| {
+                                        positions.prepare(spans, &plain, vocalized.as_deref())
+                                    });
                                 let edges = (!raw.starts_with("<h"))
-                                    .then(|| cross_line::line_edges(analyzer, &plain))
-                                    .flatten();
-                                let notes = (note_field.is_some() && *stores_text)
                                     .then(|| {
-                                        source_notes.normalize(raw, &plain, vocalized.as_deref())
-                                            .encode()
+                                        let body =
+                                            note_positions::body_text(&plain, spans.as_ref());
+                                        cross_line::line_edges(analyzer, &body)
                                     })
                                     .flatten();
-                                let (semantic, semantic_notes) = if semantic_keys::production_chunking().embedding_text_version == 4 {
-                                    let (main, notes) = source_notes.normalize(raw, &plain, None).semantic_parts(&plain);
-                                    (Some(main), notes)
-                                } else { (None, Vec::new()) };
+                                let notes = spans
+                                    .as_ref()
+                                    .filter(|_| note_field.is_some() && *stores_text)
+                                    .and_then(|spans| spans.encode());
+                                // `spans` read `source_notes`; vocalization does not change them.
+                                let (semantic, semantic_notes) = match &spans {
+                                    _ if !semantic_prep => (None, Vec::new()),
+                                    Some(spans) if semantic_notes => spans.semantic_main(&plain),
+                                    _ => {
+                                        no_notes.normalize(raw, &plain, None).semantic_main(&plain)
+                                    }
+                                };
+                                let bold = bold.as_mut().and_then(|indexer| {
+                                    let mut prepared = indexer.prepare_source_line(
+                                        raw,
+                                        source_bold,
+                                        &plain,
+                                        vocalized.as_deref(),
+                                    )?;
+                                    prepared.reposition(&positioned);
+                                    Some(prepared)
+                                });
                                 Line {
                                     plain,
                                     semantic,
@@ -9630,6 +12628,8 @@ impl SearchEngine {
                                     check,
                                     edges,
                                     notes,
+                                    bold,
+                                    positioned,
                                     reference: reference.clone(),
                                     section: *section,
                                     ordinal: *ordinal,
@@ -9637,8 +12637,7 @@ impl SearchEngine {
                             },
                         )
                         .collect()
-                },
-            )?;
+                })?;
             drop(raw_lines);
             window.extend(normalized);
             let end = if finished {
@@ -9656,22 +12655,22 @@ impl SearchEngine {
                             section: u64::from(line.section),
                         })
                         .collect();
-                    let notes: Vec<_> = window
+                    let notes: Vec<&[String]> = window
                         .iter()
-                        .map(|line| line.semantic_notes.clone())
+                        .map(|line| line.semantic_notes.as_slice())
                         .collect();
-                    semantic_keys::column_values_with_notes(&lines, &notes)
+                    semantic_keys::column_values_under(&chunking, &lines, &notes)
                 })?
             } else {
                 Vec::new()
             };
             keys_time += keys_started.elapsed();
-            for (offset, line) in window.iter().enumerate().take(end).skip(previous) {
+            for (offset, line) in window.iter_mut().enumerate().take(end).skip(previous) {
                 anyhow::ensure!(!stop(), "indexing preparation interrupted");
                 let segment = line.ordinal;
                 let id = id_base + segment as u64 + 1;
                 let mut document = doc!(title_f => book.title.as_str(),
-                    reference_f => line.reference.as_str(), text_f => line.plain.as_str(),
+                    reference_f => line.reference.as_str(),
                     id_f => id, is_pdf_f => false, file_path_f => book.file_path.as_str(),
                     topics_f => topics_facet.clone(), section_id_f => u64::from(line.section),
                     line_hash_f => line.hash);
@@ -9689,11 +12688,17 @@ impl SearchEngine {
                 for facet in &extra_facets {
                     document.add_facet(topics_f, facet.clone());
                 }
-                if let Some(vocalized) = &line.vocalized {
-                    document.add_text(text_vocalized_f, vocalized);
-                }
                 if let Some(edges) = &line.edges {
                     edge_fields.add(&mut document, edges, true, true);
+                }
+                std::mem::take(&mut line.positioned).add(
+                    &mut document,
+                    (text_f, text_vocalized_f),
+                    &line.plain,
+                    line.vocalized.as_deref(),
+                );
+                if let (Some(indexer), Some(prepared)) = (&bold_indexer, line.bold.take()) {
+                    indexer.add(&mut document, prepared, line.edges.as_ref());
                 }
                 if let (Some(field), Some(notes)) = (note_field, &line.notes) {
                     document.add_text(field, notes);
@@ -9708,11 +12713,11 @@ impl SearchEngine {
                         line.vocalized.as_deref(),
                     );
                 }
-                let bytes = document.node_data.capacity()
+                let bytes = document.node_data_capacity()
                     + document.len() * 16
                     + std::mem::size_of::<TantivyDocument>();
                 if spooled_documents.is_none()
-                    && document_bytes.saturating_add(bytes) > document_budget
+                    && document_bytes.saturating_add(bytes) > policy.document_bytes
                 {
                     let mut spool = crate::indexing_buffers::DocumentSpool::new(
                         &self.schema,
@@ -9770,16 +12775,17 @@ impl SearchEngine {
     ///
     /// Takes the engine by shared reference, so searches are not held up while the batch
     /// prepares; it needs an open writer ([`Self::open_index_writer`]). `cancel` stops the
-    /// batch before its next book. One result per input book, in order. An `Err` means
-    /// the writer failed: books of this batch may be in it, as after a failed
-    /// `add_text_book_bytes`.
+    /// batch before its next book. One result per input book, in order. Insufficient
+    /// memory can reject the batch before preparation. On a later writer error,
+    /// books of this batch may be in the writer, as after a failed `add_text_book_bytes`.
     pub fn add_library_books(
         &self,
         books: Vec<LibraryBookInput>,
         cancel: &IndexingCancellationToken,
     ) -> Result<Vec<LibraryBookResult>> {
         self.ensure_write_access()?;
-        let writer = self.index_writer.as_ref().context(
+        let writer = self.index_writer.read();
+        let writer = writer.as_ref().context(
             "add_library_books needs an open index writer: call open_index_writer first",
         )?;
         crate::library_indexing::add_library_books(self, writer, books, Some(cancel))
@@ -9887,7 +12893,7 @@ impl SearchEngine {
         let stored_fields = self.stored_text_fields()?;
         let edge_fields = cross_line::EdgeFields::from_schema(&self.schema)?;
         let edge_analyzer = self.text_index_analyzer()?;
-        let preparation_threads = self.library_preparation_policy().cpu_threads;
+        let preparation_threads = self.admit_indexing_preparation()?.cpu_threads;
         let writer = self.writer_mut()?;
 
         // Normalize on the bounded indexing pool, then enqueue sequentially.
@@ -10193,13 +13199,8 @@ impl SearchEngine {
     pub fn set_bulk_indexing(&mut self, enabled: bool) -> Result<()> {
         self.ensure_write_access()?;
         self.bulk_indexing = enabled;
-        let index_path = self.index_path.clone();
-        let writer = self.writer_mut()?;
-        if enabled {
-            writer.set_merge_policy(Box::new(NoMergePolicy));
-        } else {
-            writer.set_merge_policy(Box::new(SizeAwareMergePolicy { index_path }));
-        }
+        let policy = self.writer_merge_policy();
+        self.writer_mut()?.set_merge_policy(policy);
         debug!("bulk_indexing={enabled}");
         Ok(())
     }
@@ -10208,18 +13209,23 @@ impl SearchEngine {
         &self.index_path
     }
 
-    pub(crate) fn library_preparation_policy(&self) -> crate::indexing_buffers::PreparationPolicy {
-        crate::indexing_buffers::PreparationPolicy::new(
+    pub(crate) fn library_preparation_policy(&self) -> PreparationPolicy {
+        PreparationPolicy::new(
             self.economy_indexing,
             std::thread::available_parallelism().map_or(1, |n| n.get()),
         )
     }
 
-    /// Economy mode uses one preparation and one writer thread, small spilling buffers
-    /// and a 50MB writer. Normal mode limits CPU concurrency for foreground work and
-    /// adapts preparation workers to available CPUs and platform. At most four workers
-    /// reserve 384 MiB of source/document buffers, excluding normalized text, SQLite
-    /// and the writer; this is not a process RSS limit. Bulk merge policy is independent.
+    pub(crate) fn admit_indexing_preparation(&self) -> Result<PreparationPolicy> {
+        self.library_preparation_policy()
+            .limited_by(crate::memory_budget::preparation_memory())
+            .context("not enough available memory to prepare books for indexing")
+    }
+
+    /// Economy mode uses one preparation, writer and merge thread, small spilling buffers
+    /// and a writer budget of up to 50MB. Normal mode adapts preparation workers to the
+    /// available CPUs, platform and memory. At most four workers reserve 384 MiB of
+    /// source/document buffers; each read book also charges its transient copies and SQLite.
     /// Live writer changes commit pending documents before replacement.
     pub fn set_economy_indexing(&mut self, enabled: bool) -> Result<()> {
         self.ensure_write_access()?;
@@ -10236,10 +13242,14 @@ impl SearchEngine {
         } else {
             DEFAULT_WRITER_HEAP_SIZE
         };
-        if target != self.writer_heap_size {
+        if enabled != self.economy_indexing {
             if let Some(mut writer) = self.index_writer.take() {
+                // This call holds exclusive engine access. Drain accepted merges,
+                // but leave new background maintenance to the replacement writer.
+                writer.set_merge_policy(Box::new(NoMergePolicy));
                 if let Err(error) = writer.commit() {
-                    self.index_writer = Some(writer);
+                    writer.set_merge_policy(self.writer_merge_policy());
+                    self.index_writer.set(writer);
                     return Err(error.into());
                 }
                 writer.wait_merging_threads()?;
@@ -10283,20 +13293,58 @@ impl SearchEngine {
     }
 
     /// Flush pending writes to disk and refresh the reader.
-    pub fn commit(&mut self) -> Result<()> {
+    ///
+    /// Takes the engine by shared reference: searches running meanwhile read the snapshot
+    /// from before the commit, and the first search after it returns sees every change.
+    /// Two commits, or a commit and `add_library_books`, wait for each other on the writer.
+    pub fn commit(&self) -> Result<()> {
         self.ensure_write_access()?;
         let started = Instant::now();
-        self.writer_mut()?.commit()?;
+        // Held to the end, so commits reload and retire snapshots in the order they commit.
+        let mut slot = self.index_writer.write();
+        if slot.is_none() {
+            debug!("writer: reopening lazily");
+            *slot = Some(self.open_writer()?);
+            self.index_writer.held.store(true, Ordering::Release);
+            self.numbers_stale.store(true, Ordering::Release);
+        }
+        let writer = slot.as_mut().context("index writer is not available")?;
+        let before = page_cache::snapshot_of(&self.index_reader.searcher());
+        #[cfg(test)]
+        self.commit_pause.wait();
+        writer.commit()?;
         let commit_elapsed = started.elapsed();
         let reload_started = Instant::now();
         self.index_reader.reload()?;
-        self.page_cache.clear();
+        self.retire_snapshot(before);
         self.highlight_cache.clear();
         info!(
             "commit: {commit_elapsed:?} (reader reload {:?})",
             reload_started.elapsed()
         );
         Ok(())
+    }
+
+    /// Drops cached searches and plans of index snapshots the reloaded reader no longer reads.
+    fn retain_current_snapshot(&self) {
+        let snapshot = page_cache::snapshot_of(&self.index_reader.searcher());
+        self.page_cache.retain_snapshot(snapshot);
+        self.grouped_cache.retain_snapshot(snapshot);
+        self.plan_cache.retain_snapshot(snapshot);
+    }
+
+    /// After a commit's reload: as [`Self::retain_current_snapshot`], and `before`, the
+    /// snapshot read until the reload, is retired: a search still running on it, which
+    /// no longer holds the engine off a commit, stores nothing of it when it ends.
+    fn retire_snapshot(&self, before: u64) {
+        let snapshot = page_cache::snapshot_of(&self.index_reader.searcher());
+        if before != snapshot {
+            self.page_cache.retire(before);
+            self.grouped_cache.retire(before);
+        }
+        self.page_cache.retain_snapshot(snapshot);
+        self.grouped_cache.retain_snapshot(snapshot);
+        self.plan_cache.retain_snapshot(snapshot);
     }
 
     /// Discard all pending writes since the last commit.
@@ -10356,6 +13404,7 @@ impl SearchEngine {
             *state = BookOrderState::of(mapping, order_file_stamp(&self.index_path));
             drop(state);
             self.page_cache.clear();
+            self.plan_cache.clear();
         }
         Ok(revision)
     }
@@ -10403,6 +13452,7 @@ impl SearchEngine {
         *state = read;
         drop(state);
         self.page_cache.clear();
+        self.plan_cache.clear();
     }
 
     /// The number of `file_path`, handed out on the book's first write. Only while this
@@ -10510,10 +13560,12 @@ impl SearchEngine {
     pub fn release_memory(&self) {
         self.memory_epoch.fetch_add(1, Ordering::AcqRel);
         self.page_cache.clear();
+        self.plan_cache.clear();
         self.grouped_cache.clear();
         self.highlight_cache.clear();
         self.term_cache.lock().unwrap().clear();
         self.term_work.clear_idle();
+        prune_paging_identities(&self.paging_identities, true, None);
         if let Some(dictionary) = &self.magic_dict {
             dictionary.release_memory();
         }
@@ -10523,6 +13575,10 @@ impl SearchEngine {
         {
             self.semantic_sessions.prune_expired();
             self.semantic_highlights.clear();
+            self.vote_embeddings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
             *self
                 .semantic_resolver
                 .lock()
@@ -10548,10 +13604,14 @@ impl SearchEngine {
         order: ResultsOrder,
         highlight: Option<HighlightConfig>,
         cancel_request_id: Option<u32>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let (query, _) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+            let (query, _) =
+                self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
             self.run_search(
                 query,
@@ -10579,10 +13639,14 @@ impl SearchEngine {
         order: ResultsOrder,
         highlight: Option<HighlightConfig>,
         cancel_request_id: Option<u32>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let (query, truncated) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+            let (query, truncated) =
+                self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
             self.run_search_and_count(
                 query,
@@ -10609,9 +13673,16 @@ impl SearchEngine {
         facets: &[String],
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<u32> {
         Ok(self
-            .count_with_status(regex_terms, facets, slop, max_expansions)?
+            .count_with_status(
+                regex_terms,
+                facets,
+                slop,
+                max_expansions,
+                line_ranges.clone(),
+            )?
             .count)
     }
 
@@ -10623,9 +13694,13 @@ impl SearchEngine {
         facets: &[String],
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let (query, truncated) =
-            self.build_query(regex_terms, facets.to_vec(), slop, max_expansions)?;
+            self.build_query(regex_terms, facets.to_vec(), slop, max_expansions, &ranges)?;
         Ok(CountResult {
             count: self.run_count(query)?,
             truncated,
@@ -10640,9 +13715,16 @@ impl SearchEngine {
         facets: Vec<String>,
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
-            .count_by_book_with_status(regex_terms, facets, slop, max_expansions)?
+            .count_by_book_with_status(
+                regex_terms,
+                facets,
+                slop,
+                max_expansions,
+                line_ranges.clone(),
+            )?
             .counts)
     }
 
@@ -10653,8 +13735,13 @@ impl SearchEngine {
         facets: Vec<String>,
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
-        let (query, truncated) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let (query, truncated) =
+            self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
         Ok(BookCountResult {
             counts: self.run_count_by_book(query)?,
             truncated,
@@ -10678,9 +13765,17 @@ impl SearchEngine {
         facet_prefix: String,
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
-            .get_facet_counts_with_status(regex_terms, facets, facet_prefix, slop, max_expansions)?
+            .get_facet_counts_with_status(
+                regex_terms,
+                facets,
+                facet_prefix,
+                slop,
+                max_expansions,
+                line_ranges.clone(),
+            )?
             .counts)
     }
 
@@ -10692,8 +13787,13 @@ impl SearchEngine {
         facet_prefix: String,
         slop: u32,
         max_expansions: u32,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
-        let (query, truncated) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let (query, truncated) =
+            self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(query, facet_prefix)?,
             truncated,
@@ -10706,8 +13806,9 @@ impl SearchEngine {
     /// first (only committed segments take part in manual merges); then the
     /// searchable segments are brought toward `MAX_SEGMENTS_AFTER_OPTIMIZE`
     /// by merging similarly sized small segments. The target may be exceeded
-    /// when its only alternative is rewriting a much larger healthy segment.
-    /// Segments with a high deleted-doc share are compacted independently.
+    /// when available memory is low or its only alternative is rewriting a much
+    /// larger healthy segment. Segments with a high deleted-doc share are compacted
+    /// independently when they fit the merge budget. Bulk indexing skips the merge budget.
     pub fn optimize(&mut self) -> Result<()> {
         self.ensure_write_access()?;
         let started = Instant::now();
@@ -10740,6 +13841,7 @@ impl SearchEngine {
 
         maintenance_result?;
         self.index_reader.reload()?;
+        self.retain_current_snapshot();
         self.collect_garbage_after_optimize();
         let after_count = self.index.searchable_segment_ids()?.len();
         info!(
@@ -10771,6 +13873,12 @@ impl SearchEngine {
 
     pub fn get_document_count(&self) -> u64 {
         self.index_reader.searcher().num_docs()
+    }
+
+    /// האם האינדקס נבנה עם נתוני עיצוב המקור. אינדקס 10/11 דורש בנייה מחדש
+    /// לבקשת המשתמש; פתיחה או הוספת ספרים אינן משדרגות אותו באופן חלקי.
+    pub fn supports_bold_text_search(&self) -> bool {
+        self.schema.get_field(bold_text::TEXT_FIELD).is_ok()
     }
 
     pub fn get_segment_count(&self) -> Result<u32> {
@@ -10935,6 +14043,17 @@ impl SearchEngine {
         with_text: bool,
     ) -> Result<SearchResult> {
         let doc = load_document(searcher, address)?;
+        self.result_for_document(searcher, address, id, doc, with_text)
+    }
+
+    fn result_for_document(
+        &self,
+        searcher: &Searcher,
+        address: DocAddress,
+        id: u64,
+        doc: TantivyDocument,
+        with_text: bool,
+    ) -> Result<SearchResult> {
         let title_f = self.schema.get_field("title")?;
         let reference_f = self.schema.get_field("reference")?;
         let segment_f = self.schema.get_field("segment")?;
@@ -11158,13 +14277,33 @@ impl SearchEngine {
         max_distance: u8,
         order: ResultsOrder,
         highlight: Option<HighlightConfig>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let rank = matches!(order, ResultsOrder::Relevance);
-        let query = self.build_fuzzy_search_query(&terms, &[], &facets, max_distance, rank)?;
+        let query = self.build_fuzzy_search_query(
+            &terms,
+            &[],
+            &facets,
+            max_distance,
+            rank,
+            self.schema.get_field("text")?,
+            &ranges,
+        )?;
         let hl = highlight.unwrap_or_else(HighlightConfig::default);
         self.run_search(
             query,
-            |s| self.fuzzy_highlight_plan(s, &terms, &[], max_distance),
+            |s| {
+                self.fuzzy_highlight_plan(
+                    s,
+                    &terms,
+                    &[],
+                    max_distance,
+                    self.schema.get_field("text")?,
+                )
+            },
             self.schema.get_field("text")?,
             limit,
             offset,
@@ -11200,9 +14339,15 @@ impl SearchEngine {
         highlight: Option<HighlightConfig>,
         chunk_size: u32,
         sink: StreamSink<Vec<SearchResult>>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
-        let result = (|| {
-            let (query, _) = self.build_query(regex_terms, facets, slop, max_expansions)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let request = self.lexical_cancellations.begin(None);
+        let result = request.scope(|| {
+            let (query, _) =
+                self.build_query(regex_terms, facets, slop, max_expansions, &ranges)?;
             let hl = highlight.unwrap_or_else(HighlightConfig::default);
             self.run_search_stream(
                 query,
@@ -11214,11 +14359,11 @@ impl SearchEngine {
                 &hl,
                 chunk_size,
                 None,
-                &self.lexical_cancellations.begin(None),
+                &request,
                 &sink,
             )
-        })();
-        Self::surface_stream_error(&sink, result)
+        });
+        Self::surface_stream_error(&sink, request.finish(result))
     }
 
     // ── High-level mode-specific search API ──────────────────────────────────────
@@ -11246,18 +14391,23 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
             if limit == 0 {
                 return Ok(Vec::new());
             }
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let exact = matches!(lexical_mode, SemanticLexicalMode::Exact)
                 || self.whole_query_quoted(&query)?;
             let (search_query, _) = if exact {
-                self.build_smart_exact_query(&query, &facets, &voc, true)?
+                self.build_smart_exact_query(&query, &facets, &voc, true, &ranges)?
             } else {
                 self.build_smart_fuzzy_query(
                     &query,
@@ -11265,6 +14415,7 @@ impl SearchEngine {
                     fuzzy_max_distance,
                     &voc,
                     matches!(order, ResultsOrder::Relevance),
+                    &ranges,
                 )?
             };
             self.run_search(
@@ -11298,11 +14449,16 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
-            let (q, _) = self.build_exact_query(&query, &facets, &voc)?;
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
+            let (q, _) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
             self.run_search(
                 q,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -11328,11 +14484,16 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
-            let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
+            let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
             self.run_search_and_count(
                 q,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -11356,16 +14517,18 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
+        order: &ResultsOrder,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SearchPageResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, truncated) = self.build_smart_exact_query(query, facets, &voc, true)?;
+        let voc = SearchText::new(match_nikud, match_taamim);
+        let (q, truncated) = self.build_smart_exact_query(query, facets, &voc, true, ranges)?;
         self.run_search_and_count(
             q,
             |s| self.smart_exact_highlight_plan(s, query, &voc),
             self.search_text_field(&voc)?,
             limit,
             offset,
-            &ResultsOrder::Relevance,
+            order,
             &HighlightConfig::default(),
             truncated,
             grouping.as_ref(),
@@ -11378,11 +14541,13 @@ impl SearchEngine {
         facets: &[String],
         match_nikud: bool,
         match_taamim: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<CountResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (query, truncated) = self.build_smart_exact_query(query, facets, &voc, true)?;
+        let voc = SearchText::new(match_nikud, match_taamim);
+        let (query, truncated) = self.build_smart_exact_query(query, facets, &voc, true, ranges)?;
         Ok(CountResult {
-            count: self.run_count(query)?,
+            count: self
+                .run_count(crate::lexical_cancellation::LexicalFlag::current().wrap(query))?,
             truncated,
         })
     }
@@ -11401,9 +14566,12 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         with_highlight: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+        cache: &mut LexicalCandidateCache,
     ) -> Result<SemanticLexicalPhase> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (search_query, truncated) = self.build_smart_exact_query(query, facets, &voc, false)?;
+        let voc = SearchText::new(match_nikud, match_taamim);
+        let (search_query, truncated) =
+            self.build_smart_exact_query(query, facets, &voc, false, ranges)?;
         if !with_highlight {
             return self.semantic_candidates_from_query(
                 searcher,
@@ -11411,6 +14579,7 @@ impl SearchEngine {
                 limit,
                 truncated,
                 None,
+                cache,
             );
         }
 
@@ -11419,8 +14588,8 @@ impl SearchEngine {
         // indexes and hydration reads back, so a vocalized highlight query would
         // expose no terms for it and leave every line unpainted. Facets are
         // dropped here — they filter documents, never highlights.
-        let plain = VocalizedFlags::new(false, false);
-        let (display_query, _) = self.build_smart_exact_query(query, &[], &plain, false)?;
+        let plain = SearchText::new(false, false);
+        let (display_query, _) = self.build_smart_exact_query(query, &[], &plain, false, ranges)?;
         let HighlightPlan {
             query: plan_query,
             phrase,
@@ -11437,6 +14606,7 @@ impl SearchEngine {
             limit,
             truncated,
             Some(highlight),
+            cache,
         )
     }
 
@@ -11451,10 +14621,12 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         with_highlight: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+        cache: &mut LexicalCandidateCache,
     ) -> Result<SemanticLexicalPhase> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
-            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true)?;
+            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true, ranges)?;
 
         if !with_highlight {
             return self.semantic_candidates_from_query(
@@ -11463,6 +14635,7 @@ impl SearchEngine {
                 limit,
                 truncated,
                 None,
+                cache,
             );
         }
         // Mark-free for the same reason as the exact path. A fuzzy automaton
@@ -11473,15 +14646,17 @@ impl SearchEngine {
             query: plan_query,
             phrase,
         } = Self::resolve_highlight(searcher, |s| {
-            self.smart_fuzzy_highlight_plan(
-                s,
-                query,
-                max_distance,
-                &VocalizedFlags::new(false, false),
-            )
+            self.smart_fuzzy_highlight_plan(s, query, max_distance, &SearchText::new(false, false))
         });
         let highlight = plan_query.map(|query| SemanticHighlight { query, phrase });
-        self.semantic_candidates_from_query(searcher, search_query, limit, truncated, highlight)
+        self.semantic_candidates_from_query(
+            searcher,
+            search_query,
+            limit,
+            truncated,
+            highlight,
+            cache,
+        )
     }
 
     /// Build the painter for one page of sidecar results. Separate from
@@ -11517,11 +14692,66 @@ impl SearchEngine {
         limit: u32,
         truncated: bool,
         highlight: Option<SemanticHighlight>,
+        cache: &mut LexicalCandidateCache,
     ) -> Result<SemanticLexicalPhase> {
+        let cancellation = crate::lexical_cancellation::LexicalFlag::current();
+        let query = cancellation.wrap(query);
         let collector = TopDocs::with_limit(limit as usize).order_by_score();
         let (hits, total_count): (Vec<(Score, DocAddress)>, usize) =
             searcher.search(&*query, &(collector, Count))?;
+        cancellation.check()?;
+        self.hydrate_semantic_candidates(searcher, &hits, cache, &cancellation)?;
 
+        let mut candidates = Vec::with_capacity(hits.len());
+        let mut text_status = HashMap::new();
+        let mut notes = HashMap::new();
+        for &(score, address) in &hits {
+            let hydrated = &cache.hydrated[&address];
+            let candidate = &hydrated.candidate;
+            if hydrated.status != TextStatus::Ok {
+                text_status.insert(candidate.line_id, hydrated.status);
+            } else if !hydrated.notes.is_empty() {
+                notes.insert(
+                    (candidate.file_path.clone(), candidate.line_id),
+                    hydrated.notes.clone(),
+                );
+            }
+            candidates.push(SidecarLexicalCandidate {
+                bm25_score: score,
+                ..candidate.clone()
+            });
+        }
+        Ok(SemanticLexicalPhase {
+            candidates,
+            total_count: total_count as u32,
+            truncated,
+            highlight,
+            text_status,
+            notes,
+        })
+    }
+
+    /// Hydrate the `hits` that `cache` lacks: stored fields, columns and texts.
+    #[cfg(feature = "semantic-integration")]
+    fn hydrate_semantic_candidates(
+        &self,
+        searcher: &Searcher,
+        hits: &[(Score, DocAddress)],
+        cache: &mut LexicalCandidateCache,
+        cancellation: &crate::lexical_cancellation::LexicalFlag,
+    ) -> Result<()> {
+        let missing: Vec<DocAddress> = hits
+            .iter()
+            .map(|&(_, address)| address)
+            .filter(|address| !cache.hydrated.contains_key(address))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.semantic_sessions
+            .hydrated
+            .fetch_add(missing.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let title_f = self.schema.get_field("title")?;
         let reference_f = self.schema.get_field("reference")?;
         let id_f = self.schema.get_field("id")?;
@@ -11530,44 +14760,45 @@ impl SearchEngine {
         let file_path_f = self.schema.get_field("filePath")?;
 
         let mut loader = DocumentLoader::new(searcher);
-        let documents = hits
+        let documents = missing
             .iter()
-            .map(|&(_, address)| Ok((address, loader.load(address)?)))
+            .map(|&address| Ok((address, loader.load(address)?)))
             .collect::<Result<Vec<_>>>()?;
-        // The whole candidate window's library rows in one transaction.
+        cancellation.check()?;
+        // The new candidates' library rows in one transaction.
         let texts =
             Self::resolve_hit_texts(&self.schema, searcher, &documents, HitRendering::Plain)?;
+        cancellation.check()?;
 
-        let mut candidates = Vec::with_capacity(hits.len());
-        let mut text_status = HashMap::new();
-        let mut notes = HashMap::new();
-        // A book's facets are the book's, as the resolver reads them: once per book.
+        // Columns once per segment; a book's facets are the book's, as the resolver reads
+        // them: once per book.
+        let mut columns: HashMap<
+            SegmentOrdinal,
+            (SectionIdColumn, tantivy::columnar::Column<u64>),
+        > = HashMap::new();
         let mut facet_readers: HashMap<SegmentOrdinal, tantivy::fastfield::FacetReader> =
             HashMap::new();
-        let mut book_facets: HashMap<String, Vec<String>> = HashMap::new();
-        for (((score, _), (address, document)), text) in hits.iter().zip(&documents).zip(texts) {
+        for ((address, document), text) in documents.iter().zip(texts) {
             let reader = searcher.segment_reader(address.segment_ord);
-            let fast = reader.fast_fields();
-            let section_id = SectionIdColumn::open(reader)?
-                .first(address.doc_id)
-                .unwrap_or_default();
-            let line_hash = fast
-                .u64("lineHash")?
-                .first(address.doc_id)
-                .unwrap_or_default();
+            let (sections, line_hashes) = match columns.entry(address.segment_ord) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert((
+                    SectionIdColumn::open(reader)?,
+                    reader.fast_fields().u64("lineHash")?,
+                )),
+            };
+            let section_id = sections.first(address.doc_id).unwrap_or_default();
+            let line_hash = line_hashes.first(address.doc_id).unwrap_or_default();
             let line_id = document
                 .get_first(id_f)
                 .and_then(|value| value.as_u64())
                 .unwrap_or_default();
-            if text.status != TextStatus::Ok {
-                text_status.insert(line_id, text.status);
-            }
             let file_path = document
                 .get_first(file_path_f)
                 .and_then(|value| value.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let facets = match book_facets.get(&file_path) {
+            let facets = match cache.book_facets.get(&file_path) {
                 Some(facets) => facets.clone(),
                 None => {
                     let facet_reader = match facet_readers.entry(address.segment_ord) {
@@ -11584,14 +14815,11 @@ impl SearchEngine {
                     }
                     facets.sort();
                     facets.dedup();
-                    book_facets.insert(file_path.clone(), facets.clone());
+                    cache.book_facets.insert(file_path.clone(), facets.clone());
                     facets
                 }
             };
-            if text.status == TextStatus::Ok && !text.notes.is_empty() {
-                notes.insert((file_path.clone(), line_id), text.notes);
-            }
-            candidates.push(SidecarLexicalCandidate {
+            let candidate = SidecarLexicalCandidate {
                 title: document
                     .get_first(title_f)
                     .and_then(|value| value.as_str())
@@ -11615,18 +14843,19 @@ impl SearchEngine {
                     .and_then(|value| value.as_bool())
                     .unwrap_or_default(),
                 file_path,
-                bm25_score: *score,
+                bm25_score: 0.0,
                 facets,
-            });
+            };
+            cache.hydrated.insert(
+                *address,
+                HydratedCandidate {
+                    candidate,
+                    status: text.status,
+                    notes: text.notes,
+                },
+            );
         }
-        Ok(SemanticLexicalPhase {
-            candidates,
-            total_count: total_count as u32,
-            truncated,
-            highlight,
-            text_status,
-            notes,
-        })
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11644,12 +14873,17 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
-            let (q, _) = self.build_exact_query(&query, &facets, &voc)?;
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
+            let (q, _) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
             self.run_search_stream(
                 q,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -11686,15 +14920,20 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             // The mark-free exact path never degrades under a collection
             // budget; the vocalized single-word path can (its term set is
             // materialized like an advanced word).
-            let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+            let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
             self.run_search_stream_with_counts(
                 q,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -11727,8 +14966,9 @@ impl SearchEngine {
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(false, false);
-            let (query_built, truncated) = self.build_exact_query(&query, &[], &voc)?;
+            let voc = SearchText::new(false, false);
+            let (query_built, truncated) =
+                self.build_exact_query(&query, &[], &voc, &std::sync::Arc::default())?;
             self.run_search_stream_with_counts(
                 query_built,
                 |s| self.exact_highlight_plan(s, &query, &voc),
@@ -11757,9 +14997,19 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<u32> {
         Ok(self
-            .count_exact_with_status(query, facets, match_nikud, match_taamim, cancel_request_id)?
+            .count_exact_with_status(
+                query,
+                facets,
+                match_nikud,
+                match_taamim,
+                cancel_request_id,
+                bold_only,
+                line_ranges.clone(),
+            )?
             .count)
     }
 
@@ -11772,12 +15022,18 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
             truncated,
@@ -11793,6 +15049,8 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_exact_with_status(
@@ -11801,6 +15059,8 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 cancel_request_id,
+                bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -11814,12 +15074,18 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
             truncated,
@@ -11836,6 +15102,8 @@ impl SearchEngine {
         facet_prefix: String,
         match_nikud: bool,
         match_taamim: bool,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_exact_with_status(
@@ -11844,6 +15112,8 @@ impl SearchEngine {
                 facet_prefix,
                 match_nikud,
                 match_taamim,
+                bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -11857,9 +15127,15 @@ impl SearchEngine {
         facet_prefix: String,
         match_nikud: bool,
         match_taamim: bool,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, truncated) = self.build_exact_query(&query, &facets, &voc)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let (q, truncated) = self.build_exact_query(&query, &facets, &voc, &ranges)?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
             truncated,
@@ -11893,53 +15169,54 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             // מצב-שדה: הדגלים הגלובליים או אפשרות "ניקוד"/"טעמים" פר-מילה —
             // בחירת השדה וה-analyzer של ההדגשה, בעוד הדרישה פר-תו נגזרת פר-מילה
             // בתוך בניית השאילתה.
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
-            let (q, regex_terms, proximity, truncated, acronym_alts) = self
-                .build_advanced_query_ranked(
-                    &query,
-                    distance,
-                    &custom_spacing,
-                    any_order.unwrap_or(false),
-                    &alternative_words,
-                    &search_options,
-                    facets,
-                    &voc,
-                    &scope,
-                    &match_mode,
-                    true,
-                    matches!(order, ResultsOrder::Relevance),
-                )?;
-            let (q, _) = self.apply_advanced_negative_query(
-                q,
-                truncated,
-                &negative_query,
+            let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                query: &query,
+                negative_query: &negative_query,
+                facets: &facets,
+                distance,
                 negative_distance,
-                &negative_custom_spacing,
-                &negative_alternative_words,
-                &negative_search_options,
-                &voc,
-                &negative_scope,
-                any_order.unwrap_or(false),
-            )?;
+                custom_spacing: &custom_spacing,
+                negative_custom_spacing: &negative_custom_spacing,
+                alternative_words: &alternative_words,
+                negative_alternative_words: &negative_alternative_words,
+                search_options: &search_options,
+                negative_search_options: &negative_search_options,
+                voc,
+                scope: &scope,
+                negative_scope: &negative_scope,
+                match_mode: &match_mode,
+                any_order: any_order.unwrap_or(false),
+                rank: matches!(order, ResultsOrder::Relevance),
+                ranges: &ranges,
+            })?;
+            let (regex_terms, proximity, acronym_alts) =
+                (&plan.regex_terms, &plan.proximity, &plan.acronym_alts);
+            let q = plan.query();
             self.run_search(
                 q,
                 |s| {
                     self.advanced_highlight_plan_for_scope(
                         s,
-                        &regex_terms,
-                        &proximity,
+                        regex_terms,
+                        proximity,
                         &voc_mode,
                         &scope,
                         &match_mode,
-                        &acronym_alts,
+                        acronym_alts,
                     )
                 },
                 self.search_text_field(&voc_mode)?,
@@ -11977,50 +15254,51 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
-            let (q, regex_terms, proximity, truncated, acronym_alts) = self
-                .build_advanced_query_ranked(
-                    &query,
-                    distance,
-                    &custom_spacing,
-                    any_order.unwrap_or(false),
-                    &alternative_words,
-                    &search_options,
-                    facets,
-                    &voc,
-                    &scope,
-                    &match_mode,
-                    true,
-                    matches!(order, ResultsOrder::Relevance),
-                )?;
-            let (q, truncated) = self.apply_advanced_negative_query(
-                q,
-                truncated,
-                &negative_query,
+            let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                query: &query,
+                negative_query: &negative_query,
+                facets: &facets,
+                distance,
                 negative_distance,
-                &negative_custom_spacing,
-                &negative_alternative_words,
-                &negative_search_options,
-                &voc,
-                &negative_scope,
-                any_order.unwrap_or(false),
-            )?;
+                custom_spacing: &custom_spacing,
+                negative_custom_spacing: &negative_custom_spacing,
+                alternative_words: &alternative_words,
+                negative_alternative_words: &negative_alternative_words,
+                search_options: &search_options,
+                negative_search_options: &negative_search_options,
+                voc,
+                scope: &scope,
+                negative_scope: &negative_scope,
+                match_mode: &match_mode,
+                any_order: any_order.unwrap_or(false),
+                rank: matches!(order, ResultsOrder::Relevance),
+                ranges: &ranges,
+            })?;
+            let (regex_terms, proximity, acronym_alts) =
+                (&plan.regex_terms, &plan.proximity, &plan.acronym_alts);
+            let (q, truncated) = (plan.query(), plan.truncated);
             self.run_search_and_count(
                 q,
                 |s| {
                     self.advanced_highlight_plan_for_scope(
                         s,
-                        &regex_terms,
-                        &proximity,
+                        regex_terms,
+                        proximity,
                         &voc_mode,
                         &scope,
                         &match_mode,
-                        &acronym_alts,
+                        acronym_alts,
                     )
                 },
                 self.search_text_field(&voc_mode)?,
@@ -12066,51 +15344,52 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
-            let (q, regex_terms, proximity, truncated, acronym_alts) = self
-                .build_advanced_query_ranked(
-                    &query,
-                    distance,
-                    &custom_spacing,
-                    any_order.unwrap_or(false),
-                    &alternative_words,
-                    &search_options,
-                    facets,
-                    &voc,
-                    &scope,
-                    &match_mode,
-                    true,
-                    matches!(order, ResultsOrder::Relevance),
-                )?;
-            let (q, _) = self.apply_advanced_negative_query(
-                q,
-                truncated,
-                &negative_query,
+            let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                query: &query,
+                negative_query: &negative_query,
+                facets: &facets,
+                distance,
                 negative_distance,
-                &negative_custom_spacing,
-                &negative_alternative_words,
-                &negative_search_options,
-                &voc,
-                &negative_scope,
-                any_order.unwrap_or(false),
-            )?;
+                custom_spacing: &custom_spacing,
+                negative_custom_spacing: &negative_custom_spacing,
+                alternative_words: &alternative_words,
+                negative_alternative_words: &negative_alternative_words,
+                search_options: &search_options,
+                negative_search_options: &negative_search_options,
+                voc,
+                scope: &scope,
+                negative_scope: &negative_scope,
+                match_mode: &match_mode,
+                any_order: any_order.unwrap_or(false),
+                rank: matches!(order, ResultsOrder::Relevance),
+                ranges: &ranges,
+            })?;
+            let (regex_terms, proximity, acronym_alts) =
+                (&plan.regex_terms, &plan.proximity, &plan.acronym_alts);
+            let q = plan.query();
             self.run_search_stream(
                 q,
                 |s| {
                     self.advanced_highlight_plan_for_scope(
                         s,
-                        &regex_terms,
-                        &proximity,
+                        regex_terms,
+                        proximity,
                         &voc_mode,
                         &scope,
                         &match_mode,
-                        &acronym_alts,
+                        acronym_alts,
                     )
                 },
                 self.search_text_field(&voc_mode)?,
@@ -12160,51 +15439,52 @@ impl SearchEngine {
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             let match_mode = WordMatch::from_api(word_match_mode, word_match_count);
             let voc_mode = voc.or(hebrew_query::options_vocalized_flags(&search_options));
-            let (q, regex_terms, proximity, truncated, acronym_alts) = self
-                .build_advanced_query_ranked(
-                    &query,
-                    distance,
-                    &custom_spacing,
-                    any_order.unwrap_or(false),
-                    &alternative_words,
-                    &search_options,
-                    facets,
-                    &voc,
-                    &scope,
-                    &match_mode,
-                    true,
-                    matches!(order, ResultsOrder::Relevance),
-                )?;
-            let (q, truncated) = self.apply_advanced_negative_query(
-                q,
-                truncated,
-                &negative_query,
+            let plan = self.advanced_plan(query_plan::AdvancedRequest {
+                query: &query,
+                negative_query: &negative_query,
+                facets: &facets,
+                distance,
                 negative_distance,
-                &negative_custom_spacing,
-                &negative_alternative_words,
-                &negative_search_options,
-                &voc,
-                &negative_scope,
-                any_order.unwrap_or(false),
-            )?;
+                custom_spacing: &custom_spacing,
+                negative_custom_spacing: &negative_custom_spacing,
+                alternative_words: &alternative_words,
+                negative_alternative_words: &negative_alternative_words,
+                search_options: &search_options,
+                negative_search_options: &negative_search_options,
+                voc,
+                scope: &scope,
+                negative_scope: &negative_scope,
+                match_mode: &match_mode,
+                any_order: any_order.unwrap_or(false),
+                rank: matches!(order, ResultsOrder::Relevance),
+                ranges: &ranges,
+            })?;
+            let (regex_terms, proximity, acronym_alts) =
+                (&plan.regex_terms, &plan.proximity, &plan.acronym_alts);
+            let (q, truncated) = (plan.query(), plan.truncated);
             self.run_search_stream_with_counts(
                 q,
                 |s| {
                     self.advanced_highlight_plan_for_scope(
                         s,
-                        &regex_terms,
-                        &proximity,
+                        regex_terms,
+                        proximity,
                         &voc_mode,
                         &scope,
                         &match_mode,
-                        &acronym_alts,
+                        acronym_alts,
                     )
                 },
                 self.search_text_field(&voc_mode)?,
@@ -12246,6 +15526,8 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<u32> {
         Ok(self
             .count_advanced_with_status(
@@ -12268,6 +15550,8 @@ impl SearchEngine {
                 word_match_count,
                 any_order,
                 cancel_request_id,
+                bold_only,
+                line_ranges.clone(),
             )?
             .count)
     }
@@ -12295,36 +15579,38 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, _, _, truncated, _) = self.build_advanced_query(
-            &query,
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let plan = request.finish(self.advanced_plan(query_plan::AdvancedRequest {
+            query: &query,
+            negative_query: &negative_query,
+            facets: &facets,
             distance,
-            &custom_spacing,
-            any_order.unwrap_or(false),
-            &alternative_words,
-            &search_options,
-            facets,
-            &voc,
-            &scope,
-            &WordMatch::from_api(word_match_mode, word_match_count),
-            true,
-        )?;
-        let (q, truncated) = self.apply_advanced_negative_query(
-            q,
-            truncated,
-            &negative_query,
             negative_distance,
-            &negative_custom_spacing,
-            &negative_alternative_words,
-            &negative_search_options,
-            &voc,
-            &negative_scope,
-            any_order.unwrap_or(false),
-        )?;
+            custom_spacing: &custom_spacing,
+            negative_custom_spacing: &negative_custom_spacing,
+            alternative_words: &alternative_words,
+            negative_alternative_words: &negative_alternative_words,
+            search_options: &search_options,
+            negative_search_options: &negative_search_options,
+            voc,
+            scope: &scope,
+            negative_scope: &negative_scope,
+            match_mode: &WordMatch::from_api(word_match_mode, word_match_count),
+            any_order: any_order.unwrap_or(false),
+            rank: false,
+            ranges: &ranges,
+        }))?;
+        let (q, truncated) = (plan.query(), plan.truncated);
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
             truncated,
@@ -12355,6 +15641,8 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_advanced_with_status(
@@ -12377,6 +15665,8 @@ impl SearchEngine {
                 word_match_count,
                 any_order,
                 cancel_request_id,
+                bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -12404,36 +15694,38 @@ impl SearchEngine {
         word_match_count: Option<u32>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, _, _, truncated, _) = self.build_advanced_query(
-            &query,
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let plan = request.finish(self.advanced_plan(query_plan::AdvancedRequest {
+            query: &query,
+            negative_query: &negative_query,
+            facets: &facets,
             distance,
-            &custom_spacing,
-            any_order.unwrap_or(false),
-            &alternative_words,
-            &search_options,
-            facets,
-            &voc,
-            &scope,
-            &WordMatch::from_api(word_match_mode, word_match_count),
-            true,
-        )?;
-        let (q, truncated) = self.apply_advanced_negative_query(
-            q,
-            truncated,
-            &negative_query,
             negative_distance,
-            &negative_custom_spacing,
-            &negative_alternative_words,
-            &negative_search_options,
-            &voc,
-            &negative_scope,
-            any_order.unwrap_or(false),
-        )?;
+            custom_spacing: &custom_spacing,
+            negative_custom_spacing: &negative_custom_spacing,
+            alternative_words: &alternative_words,
+            negative_alternative_words: &negative_alternative_words,
+            search_options: &search_options,
+            negative_search_options: &negative_search_options,
+            voc,
+            scope: &scope,
+            negative_scope: &negative_scope,
+            match_mode: &WordMatch::from_api(word_match_mode, word_match_count),
+            any_order: any_order.unwrap_or(false),
+            rank: false,
+            ranges: &ranges,
+        }))?;
+        let (q, truncated) = (plan.query(), plan.truncated);
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
             truncated,
@@ -12465,6 +15757,8 @@ impl SearchEngine {
         word_match_mode: Option<WordMatchMode>,
         word_match_count: Option<u32>,
         any_order: Option<bool>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_advanced_with_status(
@@ -12487,6 +15781,8 @@ impl SearchEngine {
                 word_match_mode,
                 word_match_count,
                 any_order,
+                bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -12514,33 +15810,35 @@ impl SearchEngine {
         word_match_mode: Option<WordMatchMode>,
         word_match_count: Option<u32>,
         any_order: Option<bool>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, _, _, truncated, _) = self.build_advanced_query(
-            &query,
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let plan = self.advanced_plan(query_plan::AdvancedRequest {
+            query: &query,
+            negative_query: &negative_query,
+            facets: &facets,
             distance,
-            &custom_spacing,
-            any_order.unwrap_or(false),
-            &alternative_words,
-            &search_options,
-            facets,
-            &voc,
-            &scope,
-            &WordMatch::from_api(word_match_mode, word_match_count),
-            true,
-        )?;
-        let (q, truncated) = self.apply_advanced_negative_query(
-            q,
-            truncated,
-            &negative_query,
             negative_distance,
-            &negative_custom_spacing,
-            &negative_alternative_words,
-            &negative_search_options,
-            &voc,
-            &negative_scope,
-            any_order.unwrap_or(false),
-        )?;
+            custom_spacing: &custom_spacing,
+            negative_custom_spacing: &negative_custom_spacing,
+            alternative_words: &alternative_words,
+            negative_alternative_words: &negative_alternative_words,
+            search_options: &search_options,
+            negative_search_options: &negative_search_options,
+            voc,
+            scope: &scope,
+            negative_scope: &negative_scope,
+            match_mode: &WordMatch::from_api(word_match_mode, word_match_count),
+            any_order: any_order.unwrap_or(false),
+            rank: false,
+            ranges: &ranges,
+        })?;
+        let (q, truncated) = (plan.query(), plan.truncated);
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
             truncated,
@@ -12562,15 +15860,20 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<SearchResult>> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             if voc.any() {
                 // The vocalized query is a materialized TermSetQuery per token —
                 // it exposes its terms to the snippet generator by itself.
                 let (q, _) =
-                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
+                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc, &ranges)?;
                 return self.run_search(
                     q,
                     |_| Ok(HighlightPlan::none()),
@@ -12585,12 +15888,27 @@ impl SearchEngine {
             let token_texts = self.index_token_texts(&query)?;
             let phrases = self.quoted_phrase_token_groups(&query)?;
             let rank = matches!(order, ResultsOrder::Relevance);
-            let q =
-                self.build_fuzzy_search_query(&token_texts, &phrases, &facets, max_distance, rank)?;
+            let q = self.build_fuzzy_search_query(
+                &token_texts,
+                &phrases,
+                &facets,
+                max_distance,
+                rank,
+                self.search_text_field(&voc)?,
+                &ranges,
+            )?;
             self.run_search(
                 q,
-                |s| self.fuzzy_highlight_plan(s, &token_texts, &phrases, max_distance),
-                self.schema.get_field("text")?,
+                |s| {
+                    self.fuzzy_highlight_plan(
+                        s,
+                        &token_texts,
+                        &phrases,
+                        max_distance,
+                        self.search_text_field(&voc)?,
+                    )
+                },
+                self.search_text_field(&voc)?,
                 limit,
                 offset,
                 &order,
@@ -12613,13 +15931,18 @@ impl SearchEngine {
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<SearchPageResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, truncated) =
-                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
+                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc, &ranges)?;
                 return self.run_search_and_count(
                     q,
                     |_| Ok(HighlightPlan::none()),
@@ -12635,12 +15958,27 @@ impl SearchEngine {
             let token_texts = self.index_token_texts(&query)?;
             let phrases = self.quoted_phrase_token_groups(&query)?;
             let rank = matches!(order, ResultsOrder::Relevance);
-            let q =
-                self.build_fuzzy_search_query(&token_texts, &phrases, &facets, max_distance, rank)?;
+            let q = self.build_fuzzy_search_query(
+                &token_texts,
+                &phrases,
+                &facets,
+                max_distance,
+                rank,
+                self.search_text_field(&voc)?,
+                &ranges,
+            )?;
             self.run_search_and_count(
                 q,
-                |s| self.fuzzy_highlight_plan(s, &token_texts, &phrases, max_distance),
-                self.schema.get_field("text")?,
+                |s| {
+                    self.fuzzy_highlight_plan(
+                        s,
+                        &token_texts,
+                        &phrases,
+                        max_distance,
+                        self.search_text_field(&voc)?,
+                    )
+                },
+                self.search_text_field(&voc)?,
                 limit,
                 offset,
                 &order,
@@ -12667,14 +16005,19 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<Vec<SearchResult>>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, _) =
-                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
+                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc, &ranges)?;
                 return self.run_search_stream(
                     q,
                     |_| Ok(HighlightPlan::none()),
@@ -12692,12 +16035,27 @@ impl SearchEngine {
             let token_texts = self.index_token_texts(&query)?;
             let phrases = self.quoted_phrase_token_groups(&query)?;
             let rank = matches!(order, ResultsOrder::Relevance);
-            let q =
-                self.build_fuzzy_search_query(&token_texts, &phrases, &facets, max_distance, rank)?;
+            let q = self.build_fuzzy_search_query(
+                &token_texts,
+                &phrases,
+                &facets,
+                max_distance,
+                rank,
+                self.search_text_field(&voc)?,
+                &ranges,
+            )?;
             self.run_search_stream(
                 q,
-                |s| self.fuzzy_highlight_plan(s, &token_texts, &phrases, max_distance),
-                self.schema.get_field("text")?,
+                |s| {
+                    self.fuzzy_highlight_plan(
+                        s,
+                        &token_texts,
+                        &phrases,
+                        max_distance,
+                        self.search_text_field(&voc)?,
+                    )
+                },
+                self.search_text_field(&voc)?,
                 limit,
                 offset,
                 &order,
@@ -12731,14 +16089,19 @@ impl SearchEngine {
         grouping: Option<ResultGrouping>,
         cancel_request_id: Option<u32>,
         sink: StreamSink<SearchStreamUpdate>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let result = request.scope(|| {
+            let ranges =
+                crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
             request.check()?;
-            let voc = VocalizedFlags::new(match_nikud, match_taamim);
+            let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+            self.search_text_field(&voc)?;
             if voc.any() {
                 let (q, truncated) =
-                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc)?;
+                    self.build_fuzzy_query_vocalized(&query, &facets, max_distance, &voc, &ranges)?;
                 return self.run_search_stream_with_counts(
                     q,
                     |_| Ok(HighlightPlan::none()),
@@ -12757,12 +16120,27 @@ impl SearchEngine {
             let token_texts = self.index_token_texts(&query)?;
             let phrases = self.quoted_phrase_token_groups(&query)?;
             let rank = matches!(order, ResultsOrder::Relevance);
-            let q =
-                self.build_fuzzy_search_query(&token_texts, &phrases, &facets, max_distance, rank)?;
+            let q = self.build_fuzzy_search_query(
+                &token_texts,
+                &phrases,
+                &facets,
+                max_distance,
+                rank,
+                self.search_text_field(&voc)?,
+                &ranges,
+            )?;
             self.run_search_stream_with_counts(
                 q,
-                |s| self.fuzzy_highlight_plan(s, &token_texts, &phrases, max_distance),
-                self.schema.get_field("text")?,
+                |s| {
+                    self.fuzzy_highlight_plan(
+                        s,
+                        &token_texts,
+                        &phrases,
+                        max_distance,
+                        self.search_text_field(&voc)?,
+                    )
+                },
+                self.search_text_field(&voc)?,
                 limit,
                 offset,
                 &order,
@@ -12787,12 +16165,22 @@ impl SearchEngine {
         query: &str,
         facets: &[String],
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         if voc.any() {
-            self.build_fuzzy_query_vocalized(query, facets, max_distance, voc)
+            self.build_fuzzy_query_vocalized(query, facets, max_distance, voc, ranges)
         } else {
-            Ok((self.build_fuzzy_query(query, facets, max_distance)?, false))
+            Ok((
+                self.build_fuzzy_query(
+                    query,
+                    facets,
+                    max_distance,
+                    self.search_text_field(voc)?,
+                    ranges,
+                )?,
+                false,
+            ))
         }
     }
 
@@ -12808,6 +16196,8 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<u32> {
         Ok(self
             .count_fuzzy_with_status(
@@ -12817,6 +16207,8 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 cancel_request_id,
+                bold_only,
+                line_ranges.clone(),
             )?
             .count)
     }
@@ -12831,12 +16223,19 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let (q, truncated) =
+            self.build_fuzzy_count_query(&query, &facets, max_distance, &voc, &ranges)?;
         Ok(CountResult {
             count: request.finish(self.run_count(request.wrap(q)))?,
             truncated,
@@ -12853,6 +16252,8 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<HashMap<String, u32>> {
         Ok(self
             .count_by_book_fuzzy_with_status(
@@ -12862,6 +16263,8 @@ impl SearchEngine {
                 match_nikud,
                 match_taamim,
                 cancel_request_id,
+                bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -12876,12 +16279,19 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
         let request = self.lexical_cancellations.begin(cancel_request_id);
         let _scope = request.enter();
         request.check()?;
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let (q, truncated) =
+            self.build_fuzzy_count_query(&query, &facets, max_distance, &voc, &ranges)?;
         Ok(BookCountResult {
             counts: request.finish(self.run_count_by_book(request.wrap(q)))?,
             truncated,
@@ -12899,6 +16309,8 @@ impl SearchEngine {
         max_distance: u8,
         match_nikud: bool,
         match_taamim: bool,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<Vec<FacetCount>> {
         Ok(self
             .get_facet_counts_fuzzy_with_status(
@@ -12908,6 +16320,8 @@ impl SearchEngine {
                 max_distance,
                 match_nikud,
                 match_taamim,
+                bold_only,
+                line_ranges.clone(),
             )?
             .counts)
     }
@@ -12922,9 +16336,16 @@ impl SearchEngine {
         max_distance: u8,
         match_nikud: bool,
         match_taamim: bool,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
-        let (q, truncated) = self.build_fuzzy_count_query(&query, &facets, max_distance, &voc)?;
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
+        let voc = SearchText::new(match_nikud, match_taamim).in_bold(bold_only);
+        self.search_text_field(&voc)?;
+        let (q, truncated) =
+            self.build_fuzzy_count_query(&query, &facets, max_distance, &voc, &ranges)?;
         Ok(FacetCountsResult {
             counts: self.run_facet_counts(q, facet_prefix)?,
             truncated,
@@ -12967,7 +16388,13 @@ impl SearchEngine {
         distance: Option<u32>,
         cross_line: bool,
     ) -> Box<dyn Query> {
-        self.filtered_phrase_query_for_tests(query, distance, cross_line, &[])
+        self.filtered_phrase_query_for_tests(
+            query,
+            distance,
+            cross_line,
+            &[],
+            &std::sync::Arc::default(),
+        )
     }
 
     #[cfg(test)]
@@ -12977,11 +16404,12 @@ impl SearchEngine {
         distance: Option<u32>,
         cross_line: bool,
         facets: &[String],
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Box<dyn Query> {
-        let plain = VocalizedFlags::new(false, false);
+        let plain = SearchText::new(false, false);
         match distance {
             None => {
-                self.build_exact_query_with(query, facets, &plain, cross_line)
+                self.build_exact_query_with(query, facets, &plain, cross_line, ranges)
                     .unwrap()
                     .0
             }
@@ -12998,6 +16426,7 @@ impl SearchEngine {
                     &SearchScope::WordDistance,
                     &WordMatch::All,
                     cross_line,
+                    ranges,
                 )
                 .unwrap()
                 .0
@@ -13018,6 +16447,43 @@ impl SearchEngine {
         Ok((
             self.schema.get_field(TEXT_STORED_FIELD)?,
             self.schema.get_field(TEXT_VOCALIZED_STORED_FIELD)?,
+        ))
+    }
+
+    fn bold_indexer(&self) -> Result<Option<bold_text::Indexer>> {
+        if !self.supports_bold_text_search() {
+            return Ok(None);
+        }
+        let analyzer = |name| {
+            self.index
+                .tokenizers()
+                .get(name)
+                .with_context(|| format!("{name} tokenizer not registered"))
+        };
+        Ok(bold_text::Indexer::new(
+            &self.schema,
+            analyzer("hebrew")?,
+            analyzer("hebrew_vocalized")?,
+        ))
+    }
+
+    /// Whether a book's semantic text reads its footnotes; chunk keys depend on it.
+    fn semantic_notes(&self, text_storage: TextStorage, stores_lines: bool) -> bool {
+        self.schema.get_field(note_spans::FIELD).is_ok()
+            && (text_storage == TextStorage::InIndex || stores_lines)
+    }
+
+    fn note_indexer(&self) -> Result<note_positions::Indexer> {
+        let analyzer = |name| {
+            self.index
+                .tokenizers()
+                .get(name)
+                .with_context(|| format!("{name} tokenizer not registered"))
+        };
+        Ok(note_positions::Indexer::new(
+            analyzer("hebrew")?,
+            analyzer("hebrew_vocalized")?,
+            self.schema.get_field(cross_line::LINE_LAST_FIELD)?,
         ))
     }
 
@@ -13045,7 +16511,8 @@ impl SearchEngine {
     fn ensure_writer(&mut self) -> Result<()> {
         if self.index_writer.is_none() {
             debug!("writer: reopening lazily");
-            self.index_writer = Some(self.open_writer()?);
+            let writer = self.open_writer()?;
+            self.index_writer.set(writer);
             self.numbers_stale.store(true, Ordering::Release);
         }
         Ok(())
@@ -13054,7 +16521,7 @@ impl SearchEngine {
     fn writer_mut(&mut self) -> Result<&mut IndexWriter> {
         self.ensure_writer()?;
         self.index_writer
-            .as_mut()
+            .get_mut()
             .context("index writer is not available")
     }
 
@@ -13073,18 +16540,44 @@ impl SearchEngine {
             std::thread::available_parallelism().map_or(1, |n| n.get()),
             cfg!(any(target_os = "android", target_os = "ios")),
         );
-        let writer = self
-            .index
-            .writer_with_num_threads(threads, self.writer_heap_size)?;
+        // The heap is a ceiling: on a machine short of committable memory the writer
+        // shrinks it, its threads and its concurrent merges instead of aborting the host.
+        let budget = crate::memory_budget::writer_budget(
+            self.writer_heap_size,
+            threads,
+            self.economy_indexing,
+            crate::memory_budget::system_memory(),
+        )
+        .context("not enough available memory to open the index writer")?;
+        info!("writer: {budget:?}");
+        let writer = self.index.writer_with_options(
+            tantivy::indexer::IndexWriterOptions::builder()
+                .num_worker_threads(budget.threads)
+                .memory_budget_per_thread(budget.heap_bytes / budget.threads)
+                .num_merge_threads(budget.merge_threads)
+                .build(),
+        )?;
         crate::indexing_buffers::cleanup_abandoned(&self.index_path);
-        if self.bulk_indexing {
-            writer.set_merge_policy(Box::new(NoMergePolicy));
-        } else {
-            writer.set_merge_policy(Box::new(SizeAwareMergePolicy {
-                index_path: self.index_path.clone(),
-            }));
-        }
+        #[cfg(windows)]
+        crate::index_directory::retry_retired_segments(&self.index_path);
+        writer.set_merge_policy(self.writer_merge_policy());
         Ok(writer)
+    }
+
+    fn writer_merge_policy(&self) -> Box<dyn MergePolicy> {
+        if self.bulk_indexing {
+            Box::new(NoMergePolicy)
+        } else {
+            Box::new(self.size_aware_merge_policy())
+        }
+    }
+
+    fn size_aware_merge_policy(&self) -> SizeAwareMergePolicy {
+        SizeAwareMergePolicy {
+            index_path: self.index_path.clone(),
+            index: self.index.clone(),
+            reclaim: Arc::clone(&self.background_reclaim),
+        }
     }
 
     fn open_writer_no_merge(&self) -> Result<IndexWriter> {
@@ -13098,9 +16591,33 @@ impl SearchEngine {
         loop {
             let metas = self.index.searchable_segment_metas()?;
             let sized_metas = sized_segment_metas(&self.index_path, metas)?;
-            let Some(merge_ids) = select_segments_to_compact(&sized_metas) else {
+            let max_docs =
+                crate::memory_budget::merge_doc_limit(crate::memory_budget::merge_memory());
+            let selection_limit = if self.bulk_indexing {
+                u64::MAX
+            } else {
+                max_docs
+            };
+            let choice = select_segments_to_compact(&sized_metas, selection_limit);
+            let exceeded_budget = max_docs != u64::MAX
+                && if self.bulk_indexing {
+                    choice.is_some() && choice != select_segments_to_compact(&sized_metas, max_docs)
+                } else {
+                    choice.is_none() && select_segments_to_compact(&sized_metas, u64::MAX).is_some()
+                };
+            if exceeded_budget {
+                warn!(
+                    "optimize: the next merge exceeds the memory limit of {max_docs} docs; {}",
+                    if self.bulk_indexing {
+                        "bulk indexing merges it anyway"
+                    } else {
+                        "stopping with more segments"
+                    }
+                );
+            }
+            let Some(merge_ids) = choice else {
                 debug!(
-                    "optimize: {} segments, nothing to compact",
+                    "optimize: {} segments, nothing to compact within {max_docs} docs",
                     sized_metas.len()
                 );
                 break;
@@ -13118,7 +16635,8 @@ impl SearchEngine {
     }
 
     fn restore_writer(&mut self) -> Result<()> {
-        self.index_writer = Some(self.open_writer()?);
+        let writer = self.open_writer()?;
+        self.index_writer.set(writer);
         self.numbers_stale.store(true, Ordering::Release);
         Ok(())
     }
@@ -13135,7 +16653,10 @@ impl SearchEngine {
         facets: Vec<String>,
         slop: u32,
         max_expansions: u32,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
+        crate::request_limits::check_query_terms(&regex_terms)?;
+        let max_expansions = crate::request_limits::clamp_max_expansions(max_expansions);
         let patterns: Vec<hebrew_query::WordPattern> = regex_terms
             .iter()
             .map(|t| hebrew_query::WordPattern::parse(t))
@@ -13154,6 +16675,7 @@ impl SearchEngine {
             &WordMatch::All,
             true,
             None,
+            ranges,
         )
     }
 
@@ -13167,9 +16689,10 @@ impl SearchEngine {
         negative_custom_spacing: &HashMap<String, String>,
         negative_alternative_words: &HashMap<u32, Vec<String>>,
         negative_search_options: &HashMap<String, HashMap<String, bool>>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         negative_scope: &SearchScope,
         any_order: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         if hebrew_query::split_query_words(negative_query).is_empty() {
             return Ok((positive_query, positive_truncated));
@@ -13189,6 +16712,7 @@ impl SearchEngine {
             negative_scope,
             &WordMatch::All,
             false,
+            ranges,
         )?;
 
         // שלילה בטווח "תחת אותה כותרת" פוסלת *סעיפים שלמים*: השאילתה שנבנתה
@@ -13196,13 +16720,18 @@ impl SearchEngine {
         // מותירה את שאר שורות הסעיף. במקומה נאספים ה-sectionId שהיא חותכת
         // וכל שורה בסעיף כזה נחסמת.
         let negative: Box<dyn Query> = if matches!(negative_scope, SearchScope::SameSection) {
-            let sections = self
-                .index_reader
-                .searcher()
-                .search(negative.as_ref(), &SectionIdsCollector)?;
+            let cancellation = crate::lexical_cancellation::LexicalFlag::current();
+            let sections = self.index_reader.searcher().search(
+                cancellation.wrap(negative).as_ref(),
+                &SectionIdsCollector::default(),
+            );
+            // A cancelled scan may have stopped early or failed: report the cancellation.
+            cancellation.check()?;
+            let sections = sections?;
             if sections.is_empty() {
                 return Ok((positive_query, positive_truncated || negative_truncated));
             }
+            query_plan::PlanMeter::current().add(sections.heap_bytes());
             Box::new(SectionFilteredQuery::new(
                 Box::new(AllQuery),
                 Arc::new(sections),
@@ -13251,16 +16780,23 @@ impl SearchEngine {
         match_mode: &WordMatch,
         cross_line: bool,
         ranking_roots: Option<&[Vec<String>]>,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         // Resolved up front: the same facet filter both narrows the section
         // pre-pass (fewer candidate sections to intersect) and gates the
         // final result set. סמנטיקת הממדים (OR בתוך ממד, AND ביניהם)
         // נבנית ב-facet_filter_query.
-        let facets_query: Option<Box<dyn Query>> = if facets.is_empty() {
+        let facets_query: Option<Box<dyn Query>> = if facets.is_empty() && ranges.is_empty() {
             None
         } else {
-            Some(self.facet_filter_query(&facets)?)
+            Some(self.facet_filter_query(&facets, ranges)?)
         };
+        let expansion_scope = TermExpansionScope::new(
+            self.index_reader.searcher(),
+            &facets,
+            facets_query.as_deref(),
+        )
+        .with_ranges(ranges);
 
         // Every word-materialization path (single word / paragraph / section
         // scopes / the phrase degrade path) degrades under its collection
@@ -13275,12 +16811,14 @@ impl SearchEngine {
                     text_field,
                     max_expansions,
                     roots,
+                    &expansion_scope,
                 )?,
                 None => self.single_regex_term_query(
                     regex_terms[0].branches(),
                     typo_tokens,
                     text_field,
                     max_expansions,
+                    &expansion_scope,
                 )?,
             },
             _ => match (scope, match_mode) {
@@ -13297,6 +16835,7 @@ impl SearchEngine {
                     scope,
                     facets_query.as_deref(),
                     match_mode,
+                    &expansion_scope,
                 )?,
                 (SearchScope::WordDistance, WordMatch::All) => {
                     let (phrase, truncated) = self.phrase_query_with_degrade(
@@ -13306,6 +16845,8 @@ impl SearchEngine {
                         max_expansions,
                         cross_line,
                         facets_query.as_deref(),
+                        &expansion_scope,
+                        ranges,
                     )?;
                     let ranked = match ranking_roots {
                         Some(roots) => self.with_exact_phrase_boost(
@@ -13317,6 +16858,8 @@ impl SearchEngine {
                             max_expansions,
                             cross_line,
                             facets_query.as_deref(),
+                            &expansion_scope,
+                            ranges,
                         )?,
                         None => phrase,
                     };
@@ -13340,8 +16883,10 @@ impl SearchEngine {
 
     /// Ranks the occurrences of the typed words themselves (or their
     /// alternatives) above those the expansion options added, under the same
-    /// order and gap rules — see [`ADVANCED_EXACT_PHRASE_BOOST`]. A phrase with
-    /// no expansions is returned as is.
+    /// order and gap rules — see [`ADVANCED_EXACT_PHRASE_BOOST`] — and, when a
+    /// gap or any order is allowed, the typed words adjacent and in order above
+    /// those (Otzaria/otzaria#6977). A strictly adjacent phrase with no
+    /// expansions is returned as is.
     #[allow(clippy::too_many_arguments)]
     fn with_exact_phrase_boost(
         &self,
@@ -13353,6 +16898,8 @@ impl SearchEngine {
         max_expansions: u32,
         cross_line: bool,
         facets_query: Option<&dyn Query>,
+        expansion_scope: &TermExpansionScope,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         let exact: Vec<hebrew_query::WordPattern> = roots
             .iter()
@@ -13370,33 +16917,64 @@ impl SearchEngine {
                 }
             })
             .collect();
-        if exact.len() != regex_terms.len()
-            || exact.iter().any(|p| p.branches().is_empty())
-            || exact
-                .iter()
-                .zip(regex_terms)
-                .all(|(e, r)| e.joined() == r.joined())
-        {
+        if exact.len() != regex_terms.len() || exact.iter().any(|p| p.branches().is_empty()) {
             return Ok(phrase);
         }
-        let (exact_phrase, _) = self.phrase_query_with_degrade(
-            &exact,
-            proximity,
-            text_field,
-            max_expansions,
-            cross_line,
-            facets_query,
-        )?;
-        Ok(Box::new(BooleanQuery::new(vec![
-            (Occur::Must, phrase),
-            (
+        let expanded = exact
+            .iter()
+            .zip(regex_terms)
+            .any(|(e, r)| e.joined() != r.joined());
+        let adjacent = Proximity::adjacent(exact.len());
+        let mut tiers: Vec<&Proximity> = Vec::new();
+        if expanded {
+            tiers.push(proximity);
+        }
+        if *proximity != adjacent {
+            tiers.push(&adjacent);
+        }
+        if tiers.is_empty() {
+            return Ok(phrase);
+        }
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = vec![(Occur::Must, phrase)];
+        for tier in tiers {
+            let (exact_phrase, _) = if proximity.is_any_order() {
+                // The main query never joins documents or skips PDF markers.
+                // Keep its ordered bonus in that same positional domain; using
+                // the ordinary ordered path would award a bonus for an adjacent
+                // match found only on the next line or across a layout marker.
+                // Retain the efficient exact phrase scorer when its expansion
+                // budget permits it, without the unrelated positional extensions.
+                self.phrase_query_with_extension(
+                    &exact,
+                    tier,
+                    text_field,
+                    max_expansions,
+                    PhraseExtension::None,
+                    facets_query,
+                    expansion_scope,
+                    ranges,
+                )?
+            } else {
+                self.phrase_query_with_degrade(
+                    &exact,
+                    tier,
+                    text_field,
+                    max_expansions,
+                    cross_line,
+                    facets_query,
+                    expansion_scope,
+                    ranges,
+                )?
+            };
+            clauses.push((
                 Occur::Should,
                 Box::new(ConstScoreQuery::new(
                     exact_phrase,
                     ADVANCED_EXACT_PHRASE_BOOST,
                 )),
-            ),
-        ])))
+            ));
+        }
+        Ok(Box::new(BooleanQuery::new(clauses)))
     }
 
     /// The ordered-phrase path (`WordDistance` + all words), with graceful
@@ -13423,6 +17001,7 @@ impl SearchEngine {
     ///
     /// An any-order proximity always takes the degrade path: tantivy's slop is
     /// no superset of every word order.
+    #[allow(clippy::too_many_arguments)]
     fn phrase_query_with_degrade(
         &self,
         regex_terms: &[hebrew_query::WordPattern],
@@ -13431,10 +17010,49 @@ impl SearchEngine {
         max_expansions: u32,
         cross_line: bool,
         facets_query: Option<&dyn Query>,
+        expansion_scope: &TermExpansionScope,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+    ) -> Result<(Box<dyn Query>, bool)> {
+        self.phrase_query_with_extension(
+            regex_terms,
+            proximity,
+            text_field,
+            max_expansions,
+            if cross_line {
+                PhraseExtension::NextLine
+            } else {
+                PhraseExtension::PdfLayout
+            },
+            facets_query,
+            expansion_scope,
+            ranges,
+        )
+    }
+
+    /// Uses the same exact/degrade decision with the caller's positional scope.
+    #[allow(clippy::too_many_arguments)]
+    fn phrase_query_with_extension(
+        &self,
+        regex_terms: &[hebrew_query::WordPattern],
+        proximity: &Proximity,
+        text_field: Field,
+        max_expansions: u32,
+        extension: PhraseExtension,
+        facets_query: Option<&dyn Query>,
+        expansion_scope: &TermExpansionScope,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         let Proximity::Ordered(gaps) = proximity else {
             // Cross-line matching assumes an order; any-order stays within a line.
-            return self.term_list_phrase_query(regex_terms, proximity, text_field, false, None);
+            return self.term_list_phrase_query(
+                regex_terms,
+                proximity,
+                text_field,
+                PhraseExtension::None,
+                facets_query,
+                expansion_scope,
+                ranges,
+            );
         };
         debug_assert_eq!(gaps.len() + 1, regex_terms.len());
         let joined: Vec<String> = regex_terms
@@ -13459,6 +17077,19 @@ impl SearchEngine {
             None => false,
         };
         if let (Some(automata), false) = (automata, exceeds) {
+            let meter = query_plan::PlanMeter::current();
+            if meter.is_active() {
+                for automaton in &automata {
+                    meter.retain_dfa(automaton.inner());
+                }
+                meter.add(
+                    automata.capacity()
+                        * (std::mem::size_of::<Arc<QuoteTransparent<TermDfa>>>()
+                            + std::mem::size_of::<QuoteTransparent<TermDfa>>())
+                        + joined.capacity() * std::mem::size_of::<(usize, String)>()
+                        + joined.iter().map(String::capacity).sum::<usize>(),
+                );
+            }
             let terms = joined
                 .into_iter()
                 .zip(automata)
@@ -13476,18 +17107,21 @@ impl SearchEngine {
                     gaps.to_vec(),
                 ))
             };
+            if extension == PhraseExtension::None {
+                return Ok((inline, false));
+            }
             let words: Vec<cross_line::CrossLineWord> = regex_terms
                 .iter()
                 .map(|p| cross_line::CrossLineWord::Pattern(p.joined()))
                 .collect();
-            if !cross_line {
+            if extension == PhraseExtension::PdfLayout {
                 return Ok((
-                    self.with_pdf_layout(inline, text_field, &words, gaps, facets_query)?,
+                    self.with_pdf_layout(inline, text_field, &words, gaps, facets_query, ranges)?,
                     false,
                 ));
             }
             return Ok((
-                self.with_cross_line(inline, text_field, &words, gaps, facets_query)?,
+                self.with_cross_line(inline, text_field, &words, gaps, facets_query, ranges)?,
                 false,
             ));
         }
@@ -13503,7 +17137,15 @@ impl SearchEngine {
             );
         }
 
-        self.term_list_phrase_query(regex_terms, proximity, text_field, cross_line, facets_query)
+        self.term_list_phrase_query(
+            regex_terms,
+            proximity,
+            text_field,
+            extension,
+            facets_query,
+            expansion_scope,
+            ranges,
+        )
     }
 
     /// The degrade path of [`Self::phrase_query_with_degrade`]: a
@@ -13513,14 +17155,16 @@ impl SearchEngine {
         regex_terms: &[hebrew_query::WordPattern],
         proximity: &Proximity,
         text_field: Field,
-        cross_line: bool,
+        extension: PhraseExtension,
         facets_query: Option<&dyn Query>,
+        expansion_scope: &TermExpansionScope,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
-        // Materialize every *distinct* branch set once, in parallel, only
-        // after the exact engine is known to be unusable. This is the costly
-        // work the fallback actually needs; doing it for all phrases both
-        // duplicated Tantivy's normal FST scan and changed valid phrases'
-        // ranking on multi-segment indexes.
+        // Materialize every *distinct* branch set once, in parallel, for the
+        // fallback and the any-order path (including its constant-score tiers).
+        // Scored ordered phrases keep the exact engine when available: eager
+        // materialization would duplicate its FST scan and change their ranking
+        // on multi-segment indexes.
         use rayon::prelude::*;
         let mut unique_branches: Vec<&[String]> = Vec::new();
         let mut set_index: Vec<usize> = Vec::with_capacity(regex_terms.len());
@@ -13534,57 +17178,75 @@ impl SearchEngine {
                 }
             }
         }
+        let cross_line_scope =
+            (extension == PhraseExtension::NextLine).then(|| expansion_scope.including_next_line());
+        let expansion_scope = cross_line_scope.as_ref().unwrap_or(expansion_scope);
         let unique_sets: Vec<CachedTermSet> = unique_branches
             .par_iter()
             .copied()
             .map(|branches| {
-                self.materialize_term_set(
+                self.materialize_term_set_in_scope(
                     branches,
                     &[],
                     text_field,
                     PHRASE_POSITION_MAX_EXPANSIONS,
                     PHRASE_POSITION_POSTINGS_BUDGET,
+                    Some(expansion_scope),
                 )
             })
             .collect::<Result<_>>()?;
 
-        let mut truncated = false;
+        let truncated = unique_sets.iter().any(|entry| entry.truncated);
         let mut position_terms: Vec<Vec<Term>> = Vec::with_capacity(regex_terms.len());
         for &set_i in &set_index {
             let entry = &unique_sets[set_i];
             if entry.terms.is_empty() {
-                return Ok((Box::new(EmptyQuery), false));
+                // A scan budget can leave no candidate in scope. Its empty
+                // result is still partial; it is not proof of no match.
+                return Ok((Box::new(EmptyQuery), truncated));
             }
-            truncated |= entry.truncated;
             position_terms.push(entry.terms.as_ref().clone());
         }
-        let words: Vec<cross_line::CrossLineWord> = position_terms
-            .iter()
-            .map(|terms| {
-                cross_line::CrossLineWord::Terms(
-                    terms
-                        .iter()
-                        .filter_map(|t| t.value().as_str().map(str::to_string))
-                        .collect(),
-                )
-            })
-            .collect();
+        let words: Vec<cross_line::CrossLineWord> = if extension == PhraseExtension::None {
+            Vec::new()
+        } else {
+            position_terms
+                .iter()
+                .map(|terms| {
+                    cross_line::CrossLineWord::Terms(
+                        terms
+                            .iter()
+                            .filter_map(|t| t.value().as_str().map(str::to_string))
+                            .collect(),
+                    )
+                })
+                .collect()
+        };
+        // The inline phrase holds a copy per position (each set was metered once).
+        // with_cross_line/with_pdf_layout charge the compiled edge terms, not these
+        // temporary word strings.
+        let per_position: usize = set_index.iter().map(|&i| unique_sets[i].term_bytes()).sum();
+        let once: usize = unique_sets.iter().map(CachedTermSet::term_bytes).sum();
+        expansion_scope.meter.add(per_position.saturating_sub(once));
         let inline: Box<dyn Query> = Box::new(TermListPhraseQuery::new(
             text_field,
             position_terms,
             proximity.clone(),
         ));
+        if extension == PhraseExtension::None {
+            return Ok((inline, truncated));
+        }
         let Proximity::Ordered(gaps) = proximity else {
             return Ok((inline, truncated));
         };
-        if !cross_line {
+        if extension == PhraseExtension::PdfLayout {
             return Ok((
-                self.with_pdf_layout(inline, text_field, &words, gaps, facets_query)?,
+                self.with_pdf_layout(inline, text_field, &words, gaps, facets_query, ranges)?,
                 truncated,
             ));
         }
         Ok((
-            self.with_cross_line(inline, text_field, &words, gaps, facets_query)?,
+            self.with_cross_line(inline, text_field, &words, gaps, facets_query, ranges)?,
             truncated,
         ))
     }
@@ -13605,6 +17267,8 @@ impl SearchEngine {
         A: Automaton,
         A::State: Clone,
     {
+        #[cfg(test)]
+        query_plan::stats::census();
         let cancellation = crate::lexical_cancellation::LexicalFlag::current();
         let searcher = self.index_reader.searcher();
         for reader in searcher.segment_readers() {
@@ -13657,6 +17321,7 @@ impl SearchEngine {
         scope: &SearchScope,
         facets_query: Option<&dyn Query>,
         match_mode: &WordMatch,
+        expansion_scope: &TermExpansionScope,
     ) -> Result<(Box<dyn Query>, bool)> {
         let mut by_word: HashMap<String, usize> = HashMap::with_capacity(regex_terms.len());
         let mut merged_branches: Vec<Vec<String>> = Vec::with_capacity(regex_terms.len());
@@ -13683,15 +17348,24 @@ impl SearchEngine {
         // Every distinct word materializes independently (same scans, same
         // cache) — fan them out over the pool like the phrase path does.
         use rayon::prelude::*;
-        let materialized: Vec<(Box<dyn Query>, bool)> = merged_branches
+        let materialized: Vec<CachedTermSet> = merged_branches
             .par_iter()
-            .map(|branches| self.single_regex_term_query(branches, &[], text_field, max_expansions))
+            .map(|branches| {
+                self.materialize_term_set_in_scope(
+                    branches,
+                    &[],
+                    text_field,
+                    max_expansions,
+                    SINGLE_WORD_POSTINGS_BUDGET,
+                    Some(expansion_scope),
+                )
+            })
             .collect::<Result<_>>()?;
         let mut truncated = false;
         let mut word_queries: Vec<Box<dyn Query>> = Vec::with_capacity(materialized.len());
-        for (word_query, word_truncated) in materialized {
-            truncated |= word_truncated;
-            word_queries.push(word_query);
+        for entry in &materialized {
+            truncated |= entry.truncated;
+            word_queries.push(Box::new(TermSetQuery::new(entry.terms.iter().cloned())));
         }
         let min_required = match_mode.min_words(word_queries.len());
         let all_required = min_required >= word_queries.len();
@@ -13716,50 +17390,46 @@ impl SearchEngine {
             return Ok((query, truncated));
         }
 
-        // Section scope — pass 1: the sections carrying enough of the words.
-        let searcher = self.index_reader.searcher();
-        let mut allowed: Option<HashSet<u64>> = None;
-        let mut section_word_counts: HashMap<u64, usize> = HashMap::new();
-        for word_query in &word_queries {
-            let sections = match facets_query {
-                Some(fq) => searcher.search(
-                    &BooleanQuery::new(vec![
-                        (Occur::Must, word_query.box_clone()),
+        // Section scope — pass 1: the sections carrying enough of the words,
+        // rarest word first, on the snapshot the words were expanded on.
+        #[cfg(test)]
+        lexical_checkpoint_tests::before_section_prepass();
+        let searcher = &expansion_scope.searcher;
+        let cancellation = &expansion_scope.cancellation;
+        let mut order: Vec<usize> = (0..word_queries.len()).collect();
+        order.sort_by_key(|&word| (materialized[word].postings, word));
+        let budget = if all_required {
+            usize::MAX
+        } else {
+            SECTION_COUNT_BUDGET
+        };
+        let (allowed, dropped) = crate::section_scope::sections_reaching(
+            &order,
+            min_required,
+            budget,
+            |word, allowed| {
+                cancellation.check()?;
+                let word_query = match facets_query {
+                    Some(fq) => Box::new(BooleanQuery::new(vec![
+                        (Occur::Must, word_queries[word].box_clone()),
                         (Occur::Must, fq.box_clone()),
-                    ]),
-                    &SectionIdsCollector,
-                )?,
-                None => searcher.search(word_query.as_ref(), &SectionIdsCollector)?,
-            };
-            if !all_required {
-                truncated |= accumulate_section_counts(
-                    &mut section_word_counts,
-                    sections,
-                    SECTION_COUNT_BUDGET,
-                );
-                continue;
-            }
-            allowed = Some(match allowed {
-                None => sections,
-                Some(prev) => prev.intersection(&sections).copied().collect(),
-            });
-            if allowed.as_ref().is_some_and(HashSet::is_empty) {
-                // A word with no section in common — no section can ever
-                // contain all the words.
-                return Ok((Box::new(EmptyQuery), truncated));
-            }
+                    ])),
+                    None => word_queries[word].box_clone(),
+                };
+                let collector = allowed.map_or_else(SectionIdsCollector::default, |allowed| {
+                    SectionIdsCollector::within(allowed)
+                });
+                let sections = searcher.search(cancellation.wrap(word_query).as_ref(), &collector);
+                // A cancelled scan may have stopped early or failed: report the cancellation.
+                cancellation.check()?;
+                Ok(sections?)
+            },
+        )?;
+        truncated |= dropped;
+        if allowed.is_empty() {
+            return Ok((Box::new(EmptyQuery), truncated));
         }
-        if !all_required {
-            let reaching: HashSet<u64> = section_word_counts
-                .into_iter()
-                .filter(|(_, count)| *count >= min_required)
-                .map(|(section, _)| section)
-                .collect();
-            if reaching.is_empty() {
-                return Ok((Box::new(EmptyQuery), truncated));
-            }
-            allowed = Some(reaching);
-        }
+        expansion_scope.meter.add(allowed.heap_bytes());
 
         // Pass 2: the lines that carry any query word, gated to the
         // intersected sections.
@@ -13772,7 +17442,7 @@ impl SearchEngine {
         Ok((
             Box::new(SectionFilteredQuery::new(
                 Box::new(union),
-                Arc::new(allowed.unwrap_or_default()),
+                Arc::new(allowed),
             )),
             truncated,
         ))
@@ -13803,13 +17473,15 @@ impl SearchEngine {
         typo_tokens: &[String],
         text_field: Field,
         max_expansions: u32,
+        expansion_scope: &TermExpansionScope,
     ) -> Result<(Box<dyn Query>, bool)> {
-        let entry = self.materialize_term_set(
+        let entry = self.materialize_term_set_in_scope(
             branches,
             typo_tokens,
             text_field,
             max_expansions,
             SINGLE_WORD_POSTINGS_BUDGET,
+            Some(expansion_scope),
         )?;
         Ok((
             Box::new(TermSetQuery::new(entry.terms.iter().cloned())),
@@ -13828,13 +17500,15 @@ impl SearchEngine {
         text_field: Field,
         max_expansions: u32,
         roots: &[String],
+        expansion_scope: &TermExpansionScope,
     ) -> Result<(Box<dyn Query>, bool)> {
-        let entry = self.materialize_term_set(
+        let entry = self.materialize_term_set_in_scope(
             branches,
             typo_tokens,
             text_field,
             max_expansions,
             SINGLE_WORD_POSTINGS_BUDGET,
+            Some(expansion_scope),
         )?;
         let mut tiers: [Vec<Term>; 4] = Default::default();
         for term in entry.terms.iter() {
@@ -13880,8 +17554,35 @@ impl SearchEngine {
         max_expansions: u32,
         postings_budget: u64,
     ) -> Result<CachedTermSet> {
+        self.materialize_term_set_in_scope(
+            branches,
+            typo_tokens,
+            text_field,
+            max_expansions,
+            postings_budget,
+            None,
+        )
+    }
+
+    fn materialize_term_set_in_scope(
+        &self,
+        branches: &[String],
+        typo_tokens: &[String],
+        text_field: Field,
+        max_expansions: u32,
+        postings_budget: u64,
+        scope: Option<&TermExpansionScope>,
+    ) -> Result<CachedTermSet> {
         let memory_epoch = self.memory_epoch.load(Ordering::Acquire);
-        let searcher = self.index_reader.searcher();
+        let searcher = scope.map_or_else(
+            || self.index_reader.searcher(),
+            |scope| scope.searcher.clone(),
+        );
+        let cancellation = scope
+            .map_or_else(crate::lexical_cancellation::LexicalFlag::current, |scope| {
+                scope.cancellation.clone()
+            });
+        cancellation.check()?;
         // The materialization below (per-branch DFA compile + one FST scan
         // per branch per segment) is the expensive part of a search, and one
         // user search repeats it verbatim across stream/count/count-by-book/
@@ -13892,20 +17593,34 @@ impl SearchEngine {
             field: text_field,
             branches: branches.to_vec(),
             typo_tokens: typo_tokens.to_vec(),
+            facets: scope.map_or_else(Vec::new, |scope| scope.facets.clone()),
+            ranges: scope.map_or_else(Arc::default, |scope| Arc::clone(&scope.ranges)),
+            include_next_line: scope
+                .is_some_and(|scope| scope.include_next_line && scope.filter.is_some()),
             max_expansions,
             postings_budget,
         };
+        // A plan being built keeps its own copy of the terms.
+        let metered = |entry: CachedTermSet| {
+            if let Some(scope) = scope {
+                scope.meter.add(entry.term_bytes());
+            }
+            entry
+        };
         if let Some(entry) = self.term_cache.lock().unwrap().get(&cache_key) {
-            return Ok(entry.clone());
+            cancellation.note_cache(crate::request_trace::Cache::Terms, true);
+            return Ok(metered(entry.clone()));
         }
 
         let work = self.term_work.enter(cache_key.clone())?;
         if let Some(entry) = self.term_cache.lock().unwrap().get(&cache_key) {
-            return Ok(entry.clone());
+            cancellation.note_cache(crate::request_trace::Cache::Terms, true);
+            return Ok(metered(entry.clone()));
         }
+        cancellation.note_cache(crate::request_trace::Cache::Terms, false);
         #[cfg(test)]
         search_concurrency_tests::after_materialize_gate(&cache_key);
-        crate::lexical_cancellation::check_current()?;
+        cancellation.check()?;
         let automata = term_automaton::compile_branches(branches).map_err(|e| {
             // Surface the failure loudly: the historical failure mode here
             // was a compile error silently becoming "0 results" in the UI.
@@ -13934,20 +17649,53 @@ impl SearchEngine {
         // Everything is gathered and ranked before a budget applies, so a
         // budget drops the lowest-ranked forms — not whatever the dictionary
         // order happened to reach last.
-        let (ranked, capped) = term_automaton::collect_ranked(
-            &inverted_indexes,
-            &automata,
-            &typo_automata,
-            term_automaton::COLLECT_CAP.max(max_expansions as usize),
-            // Rayon workers never wait for another owner. Keep their duplicate
-            // scan inline so it cannot recursively yield to more contenders;
-            // owners still fan out over segments even within outer word tasks.
-            if work.is_some() {
-                term_automaton::ScanMode::Parallel
-            } else {
-                term_automaton::ScanMode::Inline
-            },
-        )?;
+        let cap = term_automaton::COLLECT_CAP.max(max_expansions as usize);
+        // Rayon workers never wait for another owner. Keep their duplicate
+        // scan inline so it cannot recursively yield to more contenders;
+        // owners still fan out over segments even within outer word tasks.
+        let scan_mode = if work.is_some() {
+            term_automaton::ScanMode::Parallel
+        } else {
+            term_automaton::ScanMode::Inline
+        };
+        let scoped_documents = scope
+            .map(TermExpansionScope::documents)
+            .transpose()?
+            .flatten();
+        let (mut ranked, capped) = if scope.is_some() {
+            term_automaton::collect_ranked_in_scope(
+                &inverted_indexes,
+                &automata,
+                &typo_automata,
+                cap,
+                scan_mode,
+                scoped_documents,
+                &cancellation,
+            )?
+        } else {
+            term_automaton::collect_ranked(
+                &inverted_indexes,
+                &automata,
+                &typo_automata,
+                cap,
+                scan_mode,
+            )?
+        };
+        if scoped_documents.is_some_and(|segments| {
+            segments
+                .iter()
+                .any(|segment| matches!(segment, term_automaton::SegmentTermScope::Documents(_)))
+        }) {
+            // TermSetQuery still unions each retained term's GLOBAL postings.
+            // Filtering candidates must not undercount that execution cost,
+            // including occurrences in wholly out-of-scope segments.
+            for term in &mut ranked {
+                cancellation.check()?;
+                term.doc_freq =
+                    searcher.doc_freq(&Term::from_field_text(text_field, &term.term))?;
+            }
+            ranked = term_automaton::sort_ranked(ranked);
+        }
         let (kept, truncated) = term_automaton::within_budgets(
             ranked,
             capped,
@@ -13965,23 +17713,21 @@ impl SearchEngine {
                 .map(|t| Term::from_field_text(text_field, &t.term))
                 .collect(),
         );
-        let entry = CachedTermSet { terms, truncated };
-        crate::lexical_cancellation::check_current()?;
+        let entry = CachedTermSet {
+            terms,
+            truncated,
+            postings: kept.iter().map(|t| t.doc_freq).sum(),
+        };
+        cancellation.check()?;
         let bytes = |key: &TermCacheKey, entry: &CachedTermSet| {
-            [&key.branches, &key.typo_tokens]
+            [&key.branches, &key.typo_tokens, &key.facets]
                 .into_iter()
                 .map(|terms| {
                     terms.capacity() * std::mem::size_of::<String>()
                         + terms.iter().map(String::capacity).sum::<usize>()
                 })
                 .sum::<usize>()
-                + entry
-                    .terms
-                    .iter()
-                    .map(|term| {
-                        std::mem::size_of::<Term>() + term.value().as_str().map_or(0, str::len)
-                    })
-                    .sum::<usize>()
+                + entry.term_bytes()
         };
         let mut cache = self.term_cache.lock().unwrap();
         if self.memory_epoch.load(Ordering::Acquire) == memory_epoch
@@ -13997,7 +17743,7 @@ impl SearchEngine {
                 cache.pop_lru();
             }
         }
-        Ok(entry)
+        Ok(metered(entry))
     }
 
     /// Tokenizes `text` with the same `"hebrew"` analyzer the `text` field is
@@ -14027,13 +17773,22 @@ impl SearchEngine {
         Ok(out)
     }
 
-    /// The stored/indexed text field a search reads: `textVocalized` when a
-    /// vocalized flag is on, the plain `text` field otherwise.
-    fn search_text_field(&self, voc: &VocalizedFlags) -> Result<Field> {
-        if voc.any() {
-            Ok(self.schema.get_field("textVocalized")?)
+    /// Select the request's text field. Source emphasis and vocalization are
+    /// independent; an older index never silently broadens an emphasized request.
+    fn search_text_field(&self, voc: &SearchText) -> Result<Field> {
+        let name = match (voc.bold_only, voc.any()) {
+            (false, false) => "text",
+            (false, true) => "textVocalized",
+            (true, false) => bold_text::TEXT_FIELD,
+            (true, true) => bold_text::VOCALIZED_FIELD,
+        };
+        let field = self.schema.get_field(name);
+        if voc.bold_only {
+            field.context(
+                "bold_text_search_requires_rebuild: this index has no source-emphasis data; rebuild the index to search bold text",
+            )
         } else {
-            Ok(self.schema.get_field("text")?)
+            Ok(field?)
         }
     }
 
@@ -14045,7 +17800,11 @@ impl SearchEngine {
     /// `TermSetQuery` (OR, בהתאמת-קידומת של facet); בין קבוצות — AND.
     /// כך "תקופת ראשונים AND המדף הנבחר" מתנהג נכון, בעוד קריאה עם
     /// נתיבי קטגוריות בלבד שקולה בדיוק להתנהגות הקודמת (קבוצה אחת).
-    fn facet_filter_query(&self, facets: &[String]) -> Result<Box<dyn Query>> {
+    fn facet_filter_query(
+        &self,
+        facets: &[String],
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+    ) -> Result<Box<dyn Query>> {
         let topics_f = self.schema.get_field("topics")?;
         // הסדר דטרמיניסטי: קטגוריות תחילה ואז הממדים לפי סדר ההגדרה —
         // אינדקס 0 = קטגוריות, i+1 = הממד ה-i.
@@ -14069,12 +17828,31 @@ impl SearchEngine {
                 )
             })
             .collect();
-        Ok(match clauses.len() {
+        if clauses.is_empty() && !ranges.is_empty() {
+            return Ok(ranges.apply_to_all(self.schema.get_field("filePath")?));
+        }
+        Ok(ranges.apply(match clauses.len() {
             // אין facets — פילטר ריק לא אמור להיקרא, אבל אם כן: הכל עובר.
             0 => Box::new(AllQuery),
             1 => clauses.pop().expect("one clause").1,
             _ => Box::new(BooleanQuery::new(clauses)),
-        })
+        }))
+    }
+
+    fn term_expansion_scope(
+        &self,
+        facets: &[String],
+        ranges: &Arc<crate::line_ranges::LineRanges>,
+    ) -> Result<TermExpansionScope> {
+        let filter = if facets.is_empty() && ranges.is_empty() {
+            None
+        } else {
+            Some(self.facet_filter_query(facets, ranges)?)
+        };
+        Ok(
+            TermExpansionScope::new(self.index_reader.searcher(), facets, filter.as_deref())
+                .with_ranges(ranges),
+        )
     }
 
     /// Exact mode: a `TermQuery` (one token) or `PhraseQuery` (several), filtered
@@ -14088,9 +17866,10 @@ impl SearchEngine {
         &self,
         query_str: &str,
         facets: &[String],
-        voc: &VocalizedFlags,
+        voc: &SearchText,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
-        self.build_exact_query_with(query_str, facets, voc, true)
+        self.build_exact_query_with(query_str, facets, voc, true, ranges)
     }
 
     /// [`Self::build_exact_query`]; `cross_line: false` keeps a phrase inside one line.
@@ -14098,16 +17877,17 @@ impl SearchEngine {
         &self,
         query_str: &str,
         facets: &[String],
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         cross_line: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         if voc.any() {
-            return self.build_exact_query_vocalized(query_str, facets, voc);
+            return self.build_exact_query_vocalized(query_str, facets, voc, ranges);
         }
-        let facets_query = (!facets.is_empty())
-            .then(|| self.facet_filter_query(facets))
+        let facets_query = (!facets.is_empty() || !ranges.is_empty())
+            .then(|| self.facet_filter_query(facets, ranges))
             .transpose()?;
-        let text_f = self.schema.get_field("text")?;
+        let text_f = self.search_text_field(voc)?;
         let token_texts = self.index_token_texts(query_str)?;
         let searcher = self.index_reader.searcher();
         let main_query: Box<dyn Query> = match token_texts.len() {
@@ -14129,9 +17909,23 @@ impl SearchEngine {
                 let gaps = vec![0; words.len() - 1];
                 let inline = quote_expansion::phrase_query(&searcher, text_f, &token_texts, 0)?;
                 if cross_line {
-                    self.with_cross_line(inline, text_f, &words, &gaps, facets_query.as_deref())?
+                    self.with_cross_line(
+                        inline,
+                        text_f,
+                        &words,
+                        &gaps,
+                        facets_query.as_deref(),
+                        ranges,
+                    )?
                 } else {
-                    self.with_pdf_layout(inline, text_f, &words, &gaps, facets_query.as_deref())?
+                    self.with_pdf_layout(
+                        inline,
+                        text_f,
+                        &words,
+                        &gaps,
+                        facets_query.as_deref(),
+                        ranges,
+                    )?
                 }
             }
             _ => quote_expansion::phrase_query(&searcher, text_f, &token_texts, 0)?,
@@ -14154,11 +17948,12 @@ impl SearchEngine {
         &self,
         query: &str,
         facets: &[String],
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         cross_line: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         if !smart_query::has_alternatives(query) {
-            return self.build_exact_query_with(query, facets, voc, cross_line);
+            return self.build_exact_query_with(query, facets, voc, cross_line, ranges);
         }
         if voc.any() {
             let patterns = self
@@ -14166,7 +17961,12 @@ impl SearchEngine {
                 .iter()
                 .map(|token| smart_query::vocalized_pattern(token, voc))
                 .collect::<Vec<_>>();
-            return self.build_vocalized_exact_patterns(&patterns, facets);
+            return self.build_vocalized_exact_patterns(
+                &patterns,
+                facets,
+                self.search_text_field(voc)?,
+                ranges,
+            );
         }
         let alternatives = self
             .index_token_texts(query)?
@@ -14174,9 +17974,9 @@ impl SearchEngine {
             .map(|token| smart_query::alternatives(token))
             .collect::<Vec<_>>();
         let searcher = self.index_reader.searcher();
-        let field = self.schema.get_field("text")?;
-        let filter = (!facets.is_empty())
-            .then(|| self.facet_filter_query(facets))
+        let field = self.search_text_field(voc)?;
+        let filter = (!facets.is_empty() || !ranges.is_empty())
+            .then(|| self.facet_filter_query(facets, ranges))
             .transpose()?;
         let query = match alternatives.as_slice() {
             [] => Box::new(EmptyQuery) as Box<dyn Query>,
@@ -14207,6 +18007,7 @@ impl SearchEngine {
                         &words,
                         &vec![0; words.len() - 1],
                         filter.as_deref(),
+                        ranges,
                     )?
                 } else {
                     phrase
@@ -14234,19 +18035,32 @@ impl SearchEngine {
         words: &[cross_line::CrossLineWord],
         gaps: &[u32],
         facets_query: Option<&dyn Query>,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
-        if text_field != self.schema.get_field("text")? {
+        if text_field != self.schema.get_field("text")?
+            && self.schema.get_field(bold_text::TEXT_FIELD).ok() != Some(text_field)
+        {
             return Ok(inline);
         }
         Ok(
             match cross_line::CrossLineQuery::new(&self.schema, text_field, words, gaps)? {
-                Some(cross) => Box::new(BooleanQuery::new(vec![
-                    (Occur::Should, inline),
-                    (
-                        Occur::Should,
-                        Box::new(cross.with_filter(facets_query.map(|query| query.box_clone()))),
-                    ),
-                ])),
+                Some(cross) => {
+                    let meter = query_plan::PlanMeter::current();
+                    if meter.is_active() {
+                        meter.add(cross.memory_usage(|dfa| meter.retain_dfa(dfa)));
+                    }
+                    Box::new(BooleanQuery::new(vec![
+                        (Occur::Should, inline),
+                        (
+                            Occur::Should,
+                            Box::new(
+                                cross
+                                    .with_line_ranges(ranges)
+                                    .with_filter(facets_query.map(|query| query.box_clone())),
+                            ),
+                        ),
+                    ]))
+                }
                 None => inline,
             },
         )
@@ -14269,23 +18083,31 @@ impl SearchEngine {
         words: &[cross_line::CrossLineWord],
         gaps: &[u32],
         facets_query: Option<&dyn Query>,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         if text_field != self.schema.get_field("text")? || !self.has_pdf_layout_markers()? {
             return Ok(inline);
         }
         Ok(
             match cross_line::CrossLineQuery::new(&self.schema, text_field, words, gaps)? {
-                Some(query) => Box::new(BooleanQuery::new(vec![
-                    (Occur::Should, inline),
-                    (
-                        Occur::Should,
-                        Box::new(
-                            query
-                                .only_pdf_layouts()
-                                .with_filter(facets_query.map(|query| query.box_clone())),
+                Some(query) => {
+                    let meter = query_plan::PlanMeter::current();
+                    if meter.is_active() {
+                        meter.add(query.memory_usage(|dfa| meter.retain_dfa(dfa)));
+                    }
+                    Box::new(BooleanQuery::new(vec![
+                        (Occur::Should, inline),
+                        (
+                            Occur::Should,
+                            Box::new(
+                                query
+                                    .with_line_ranges(ranges)
+                                    .only_pdf_layouts()
+                                    .with_filter(facets_query.map(|query| query.box_clone())),
+                            ),
                         ),
-                    ),
-                ])),
+                    ]))
+                }
                 None => inline,
             },
         )
@@ -14296,22 +18118,25 @@ impl SearchEngine {
         &self,
         query_str: &str,
         facets: &[String],
-        voc: &VocalizedFlags,
+        voc: &SearchText,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         let tokens = self.index_token_texts_with("hebrew_vocalized_query", query_str)?;
         let patterns: Vec<String> = tokens
             .iter()
             .map(|t| hebrew_query::vocalized_token_pattern(t, voc))
             .collect();
-        self.build_vocalized_exact_patterns(&patterns, facets)
+        self.build_vocalized_exact_patterns(&patterns, facets, self.search_text_field(voc)?, ranges)
     }
 
     fn build_vocalized_exact_patterns(
         &self,
         patterns: &[String],
         facets: &[String],
+        text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
-        let voc_field = self.schema.get_field("textVocalized")?;
+        let voc_field = text_f;
         let (main_query, truncated): (Box<dyn Query>, bool) = match patterns.len() {
             0 => (Box::new(EmptyQuery), false),
             1 => self.single_regex_term_query(
@@ -14319,6 +18144,7 @@ impl SearchEngine {
                 &[],
                 voc_field,
                 VOC_EXACT_SINGLE_MAX_EXPANSIONS,
+                &self.term_expansion_scope(facets, ranges)?,
             )?,
             _ => {
                 // Free-mark runs make every vocalized token an expansion, so
@@ -14338,16 +18164,18 @@ impl SearchEngine {
                     VOC_PHRASE_MAX_EXPANSIONS,
                     false,
                     None,
+                    &self.term_expansion_scope(facets, ranges)?,
+                    ranges,
                 )?
             }
         };
-        if facets.is_empty() {
+        if facets.is_empty() && ranges.is_empty() {
             Ok((main_query, truncated))
         } else {
             Ok((
                 Box::new(BooleanQuery::new(vec![
                     (Occur::Must, main_query),
-                    (Occur::Must, self.facet_filter_query(facets)?),
+                    (Occur::Must, self.facet_filter_query(facets, ranges)?),
                 ])),
                 truncated,
             ))
@@ -14367,11 +18195,12 @@ impl SearchEngine {
         bases: &[String],
         distance: u8,
         seen: &mut HashSet<String>,
+        text_f: Field,
     ) -> Result<Vec<String>> {
         if bases.is_empty() || distance == 0 {
             return Ok(Vec::new());
         }
-        let plain_field = self.schema.get_field("text")?;
+        let plain_field = text_f;
         let mut branches = Vec::new();
         for base in bases {
             let automaton = self.fuzzy_automaton(base, distance)?;
@@ -14410,7 +18239,8 @@ impl SearchEngine {
         query_str: &str,
         facets: &[String],
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -14420,8 +18250,16 @@ impl SearchEngine {
         if tokens.is_empty() {
             return Ok((Box::new(EmptyQuery), false));
         }
-        let voc_field = self.schema.get_field("textVocalized")?;
+        let voc_field = self.search_text_field(voc)?;
         let searcher = self.index_reader.searcher();
+        let facets_query = if facets.is_empty() && ranges.is_empty() {
+            None
+        } else {
+            Some(self.facet_filter_query(facets, ranges)?)
+        };
+        let expansion_scope =
+            TermExpansionScope::new(searcher.clone(), facets, facets_query.as_deref())
+                .with_ranges(ranges);
         let mut truncated = false;
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(tokens.len() + 1);
         for token in &tokens {
@@ -14446,15 +18284,21 @@ impl SearchEngine {
                     std::slice::from_ref(&base),
                     max_distance,
                     &mut seen,
+                    self.search_text_field(&voc.plain())?,
                 )?);
             }
-            let (token_query, token_truncated) =
-                self.single_regex_term_query(&branches, &[], voc_field, VOC_FUZZY_MAX_EXPANSIONS)?;
+            let (token_query, token_truncated) = self.single_regex_term_query(
+                &branches,
+                &[],
+                voc_field,
+                VOC_FUZZY_MAX_EXPANSIONS,
+                &expansion_scope,
+            )?;
             truncated |= token_truncated;
             clauses.push((Occur::Must, token_query));
         }
-        if !facets.is_empty() {
-            clauses.push((Occur::Must, self.facet_filter_query(facets)?));
+        if let Some(facets_query) = facets_query {
+            clauses.push((Occur::Must, facets_query));
         }
         let query: Box<dyn Query> = if clauses.len() == 1 {
             clauses.pop().expect("one clause").1
@@ -14515,6 +18359,8 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         rank: bool,
+        text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         // Tantivy only rejects distances above 2 when the query executes
         // (InvalidArgument from FuzzyTermQuery's weight); validate upfront so
@@ -14529,7 +18375,7 @@ impl SearchEngine {
         if term_texts.is_empty() {
             return Ok(Box::new(EmptyQuery));
         }
-        let text_f = self.schema.get_field("text")?;
+
         let searcher = self.index_reader.searcher();
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = term_texts
             .iter()
@@ -14580,8 +18426,8 @@ impl SearchEngine {
         if rank {
             clauses.extend(Self::exact_phrase_boost(&searcher, text_f, term_texts)?);
         }
-        if !facets.is_empty() {
-            clauses.push((Occur::Must, self.facet_filter_query(facets)?));
+        if !facets.is_empty() || !ranges.is_empty() {
+            clauses.push((Occur::Must, self.facet_filter_query(facets, ranges)?));
         }
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
@@ -14638,17 +18484,26 @@ impl SearchEngine {
         query: &str,
         facets: &[String],
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         rank: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         let (fuzzy, mut truncated) = if smart_query::has_alternatives(query) {
-            self.build_smart_fuzzy_alternatives(query, facets, max_distance, voc, rank)?
+            self.build_smart_fuzzy_alternatives(query, facets, max_distance, voc, rank, ranges)?
         } else if voc.any() {
-            self.build_fuzzy_query_vocalized(query, facets, max_distance, voc)?
+            self.build_fuzzy_query_vocalized(query, facets, max_distance, voc, ranges)?
         } else {
             let words = self.index_token_texts(query)?;
             (
-                self.build_fuzzy_search_query(&words, &[], facets, max_distance, rank)?,
+                self.build_fuzzy_search_query(
+                    &words,
+                    &[],
+                    facets,
+                    max_distance,
+                    rank,
+                    self.search_text_field(voc)?,
+                    ranges,
+                )?,
                 false,
             )
         };
@@ -14661,7 +18516,7 @@ impl SearchEngine {
             // A quote's own words must occur literally and consecutively. This includes
             // single-word quotes and works without lexical.db. Preserve typed vocalization.
             let (literal, literal_truncated) =
-                self.build_smart_exact_query(&phrase, &[], voc, false)?;
+                self.build_smart_exact_query(&phrase, &[], voc, false, ranges)?;
             truncated |= literal_truncated;
             clauses.push((Occur::Must, literal));
         }
@@ -14673,8 +18528,9 @@ impl SearchEngine {
         query: &str,
         facets: &[String],
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         rank: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<(Box<dyn Query>, bool)> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -14699,7 +18555,7 @@ impl SearchEngine {
             let mut choices = Vec::new();
             for word in alternatives {
                 let (query, capped) = if voc.any() {
-                    self.build_fuzzy_query_vocalized(word, &[], max_distance, voc)?
+                    self.build_fuzzy_query_vocalized(word, &[], max_distance, voc, ranges)?
                 } else {
                     (
                         self.build_fuzzy_search_query(
@@ -14708,6 +18564,8 @@ impl SearchEngine {
                             &[],
                             max_distance,
                             rank,
+                            self.search_text_field(voc)?,
+                            ranges,
                         )?,
                         false,
                     )
@@ -14722,7 +18580,7 @@ impl SearchEngine {
         }
         if rank && !voc.any() && words.len() >= 2 {
             let searcher = self.index_reader.searcher();
-            let field = self.schema.get_field("text")?;
+            let field = self.search_text_field(voc)?;
             let exact = quote_expansion::alternatives_phrase_query(
                 &searcher,
                 field,
@@ -14739,7 +18597,12 @@ impl SearchEngine {
                         .iter()
                         .map(|alternatives| {
                             let forms = self
-                                .lexical_fuzzy_phrase_terms(dict, alternatives, max_distance)?
+                                .lexical_fuzzy_phrase_terms(
+                                    dict,
+                                    alternatives,
+                                    max_distance,
+                                    self.search_text_field(voc)?,
+                                )?
                                 .into_iter()
                                 .flatten()
                                 .collect::<Vec<_>>();
@@ -14761,8 +18624,8 @@ impl SearchEngine {
                 }
             }
         }
-        if !facets.is_empty() {
-            clauses.push((Occur::Must, self.facet_filter_query(facets)?));
+        if !facets.is_empty() || !ranges.is_empty() {
+            clauses.push((Occur::Must, self.facet_filter_query(facets, ranges)?));
         }
         Ok((Box::new(BooleanQuery::new(clauses)), truncated))
     }
@@ -14774,12 +18637,14 @@ impl SearchEngine {
         max_distance: u8,
         match_nikud: bool,
         match_taamim: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<CountResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (query, truncated) =
-            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, false)?;
+            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, false, ranges)?;
         Ok(CountResult {
-            count: self.run_count(query)?,
+            count: self
+                .run_count(crate::lexical_cancellation::LexicalFlag::current().wrap(query))?,
             truncated,
         })
     }
@@ -14794,17 +18659,19 @@ impl SearchEngine {
         match_nikud: bool,
         match_taamim: bool,
         grouping: Option<ResultGrouping>,
+        order: &ResultsOrder,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<SearchPageResult> {
-        let voc = VocalizedFlags::new(match_nikud, match_taamim);
+        let voc = SearchText::new(match_nikud, match_taamim);
         let (search_query, truncated) =
-            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true)?;
+            self.build_smart_fuzzy_query(query, facets, max_distance, &voc, true, ranges)?;
         self.run_search_and_count(
             search_query,
             |searcher| self.smart_fuzzy_highlight_plan(searcher, query, max_distance, &voc),
             self.search_text_field(&voc)?,
             limit,
             offset,
-            &ResultsOrder::Relevance,
+            order,
             &HighlightConfig::default(),
             truncated,
             grouping.as_ref(),
@@ -14853,10 +18720,20 @@ impl SearchEngine {
         query: &str,
         facets: &[String],
         max_distance: u8,
+        text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         let token_texts = self.index_token_texts(query)?;
         let phrases = self.quoted_phrase_token_groups(query)?;
-        self.build_fuzzy_search_query(&token_texts, &phrases, facets, max_distance, false)
+        self.build_fuzzy_search_query(
+            &token_texts,
+            &phrases,
+            facets,
+            max_distance,
+            false,
+            text_f,
+            ranges,
+        )
     }
 
     /// Approximate (`fuzzy`) recall query. Routes through the lexical builder
@@ -14876,11 +18753,28 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         rank: bool,
+        text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         if self.magic_dict.is_some() {
-            self.build_lexical_fuzzy_query(term_texts, phrases, facets, max_distance, rank)
+            self.build_lexical_fuzzy_query(
+                term_texts,
+                phrases,
+                facets,
+                max_distance,
+                rank,
+                text_f,
+                ranges,
+            )
         } else {
-            self.build_fuzzy_query_from_terms(term_texts, facets, max_distance, rank)
+            self.build_fuzzy_query_from_terms(
+                term_texts,
+                facets,
+                max_distance,
+                rank,
+                text_f,
+                ranges,
+            )
         }
     }
 
@@ -14898,6 +18792,8 @@ impl SearchEngine {
         facets: &[String],
         max_distance: u8,
         rank: bool,
+        text_f: Field,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Box<dyn Query>> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -14910,14 +18806,14 @@ impl SearchEngine {
             .magic_dict
             .as_ref()
             .context("lexical fuzzy query requires a loaded magic dictionary")?;
-        let text_f = self.schema.get_field("text")?;
+
         let searcher = self.index_reader.searcher();
 
         let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::with_capacity(term_texts.len() + 3);
         for phrase in phrases.iter().filter(|p| p.len() >= 2) {
             clauses.push((
                 Occur::Must,
-                self.lexical_fuzzy_phrase_query(dict, phrase, max_distance)?,
+                self.lexical_fuzzy_phrase_query(dict, phrase, max_distance, text_f)?,
             ));
             if rank {
                 clauses.extend(
@@ -15018,15 +18914,16 @@ impl SearchEngine {
         if rank {
             clauses.extend(Self::exact_phrase_boost(&searcher, text_f, term_texts)?);
             if LEXICAL_FUZZY_EXPANDED_PHRASE_BOOST && term_texts.len() >= 2 {
-                let expanded = self.lexical_fuzzy_phrase_query(dict, term_texts, max_distance)?;
+                let expanded =
+                    self.lexical_fuzzy_phrase_query(dict, term_texts, max_distance, text_f)?;
                 clauses.push((
                     Occur::Should,
                     Box::new(ConstScoreQuery::new(expanded, FUZZY_BOOST_LEXICAL)),
                 ));
             }
         }
-        if !facets.is_empty() {
-            clauses.push((Occur::Must, self.facet_filter_query(facets)?));
+        if !facets.is_empty() || !ranges.is_empty() {
+            clauses.push((Occur::Must, self.facet_filter_query(facets, ranges)?));
         }
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
@@ -15039,11 +18936,11 @@ impl SearchEngine {
         dict: &MagicDictionary,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
-        let text_f = self.schema.get_field("text")?;
         let searcher = self.index_reader.searcher();
         let position_terms = self
-            .lexical_fuzzy_phrase_terms(dict, term_texts, max_distance)?
+            .lexical_fuzzy_phrase_terms(dict, term_texts, max_distance, text_f)?
             .into_iter()
             .map(|terms| quote_expansion::spelling_terms(&searcher, text_f, &terms))
             .collect::<tantivy::Result<_>>()?;
@@ -15060,6 +18957,7 @@ impl SearchEngine {
         dict: &MagicDictionary,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Vec<Vec<String>>> {
         // Query-time enumeration (not highlight) — no search-scoped searcher
         // exists yet, so take a fresh one like the other query builders do.
@@ -15098,7 +18996,9 @@ impl SearchEngine {
                 let remaining = MAX_LEXICAL_PHRASE_TERMS_PER_TOKEN.saturating_sub(terms.len());
                 if remaining > 0 && max_distance > 0 {
                     let automaton = self.fuzzy_automaton(token, max_distance)?;
-                    for fuzzy_term in self.automaton_terms(&searcher, &automaton, remaining)? {
+                    for fuzzy_term in
+                        self.automaton_terms(&searcher, &automaton, remaining, text_f)?
+                    {
                         Self::push_limited_unique(
                             &mut terms,
                             &mut seen,
@@ -15139,10 +19039,11 @@ impl SearchEngine {
         alternative_words: &HashMap<u32, Vec<String>>,
         search_options: &HashMap<String, HashMap<String, bool>>,
         facets: Vec<String>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         scope: &SearchScope,
         match_mode: &WordMatch,
         cross_line: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<AdvancedQueryBuild> {
         self.build_advanced_query_ranked(
             query,
@@ -15157,6 +19058,7 @@ impl SearchEngine {
             match_mode,
             cross_line,
             false,
+            ranges,
         )
     }
 
@@ -15173,11 +19075,12 @@ impl SearchEngine {
         alternative_words: &HashMap<u32, Vec<String>>,
         search_options: &HashMap<String, HashMap<String, bool>>,
         facets: Vec<String>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         scope: &SearchScope,
         match_mode: &WordMatch,
         cross_line: bool,
         rank: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<AdvancedQueryBuild> {
         // The vocalized mode is requested either by the global API flags or
         // by a per-word "ניקוד"/"טעמים" option; the per-word requirement
@@ -15217,8 +19120,13 @@ impl SearchEngine {
         if voc_mode.any() && !prepared.typo_tokens.is_empty() {
             let searcher = self.index_reader.searcher();
             let mut seen: HashSet<String> = prepared.typo_tokens.iter().cloned().collect();
-            let extra =
-                self.vocalized_variant_branches(&searcher, &prepared.typo_tokens, 1, &mut seen)?;
+            let extra = self.vocalized_variant_branches(
+                &searcher,
+                &prepared.typo_tokens,
+                1,
+                &mut seen,
+                self.search_text_field(&voc.plain())?,
+            )?;
             prepared.typo_tokens = Vec::new();
             if let Some(first) = prepared.regex_terms.pop() {
                 prepared.regex_terms.push(first.with_extra_branches(extra));
@@ -15243,9 +19151,8 @@ impl SearchEngine {
             .iter()
             .map(hebrew_query::WordPattern::joined)
             .collect();
-        // "ראשי תיבות": תת-שאילתות פענוח ר"ת שיש ל-OR עם השאילתה הראשית.
-        // נבנות עכשיו — לפני ש-`query` (מחרוזת) מוצללת ע"י תוצאת בניית
-        // השאילתה — ובאותם facets/scope כדי שה-OR יישאר מפולטר נכון.
+        // חלופות הפענוח שומרות על המסננים ועל הביטוי הצמוד,
+        // גם כשהשאילתה הראשית מחפשת בכל הפסקה או הכותרת.
         let acronym_alts = self.acronym_alternatives(
             query,
             search_options,
@@ -15255,6 +19162,7 @@ impl SearchEngine {
             text_field,
             scope,
             cross_line,
+            ranges,
         )?;
         // Tiers compare mark-free text, so the vocalized field stays unranked.
         // One root list per query word: the typed form and its alternatives.
@@ -15296,6 +19204,7 @@ impl SearchEngine {
             match_mode,
             cross_line,
             ranking_roots.as_deref(),
+            ranges,
         )?;
         let (query, truncated, acronym_patterns) = if acronym_alts.is_empty() {
             (main_query, main_truncated, Vec::new())
@@ -15337,12 +19246,13 @@ impl SearchEngine {
         &self,
         query: &str,
         search_options: &HashMap<String, HashMap<String, bool>>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         facets: Vec<String>,
         max_expansions: u32,
         text_field: Field,
         scope: &SearchScope,
         cross_line: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Vec<AcronymAlternative>> {
         let Some(dict) = self.acronym_dict.as_ref() else {
             return Ok(Vec::new());
@@ -15405,10 +19315,11 @@ impl SearchEngine {
                 &proximity,
                 max_expansions,
                 text_field,
-                scope,
+                &SearchScope::WordDistance,
                 &WordMatch::All,
-                cross_line,
+                cross_line && matches!(scope, SearchScope::WordDistance),
                 None,
+                ranges,
             )?;
             out.push((alt_query, truncated, literal_patterns));
         }
@@ -15424,7 +19335,7 @@ impl SearchEngine {
         query: &str,
         alternative_words: &HashMap<u32, Vec<String>>,
         search_options: &HashMap<String, HashMap<String, bool>>,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Option<HashMap<u32, Vec<String>>> {
         let dict = self.translation_dict.as_ref()?;
         if search_options.is_empty() {
@@ -15603,6 +19514,7 @@ impl SearchEngine {
     }
 
     fn run_count_by_book(&self, query: Box<dyn Query>) -> Result<HashMap<String, u32>> {
+        let _count = crate::request_trace::stage(crate::request_trace::Stage::Count);
         let searcher = self.index_reader.searcher();
         let key = PageKey::new(
             page_cache::snapshot_of(&searcher),
@@ -15626,6 +19538,7 @@ impl SearchEngine {
 
     /// The hit count of `query`, from the page cache when a search counted it.
     fn count_on(&self, searcher: &Searcher, query: &dyn Query) -> Result<u32> {
+        let _count = crate::request_trace::stage(crate::request_trace::Stage::Count);
         let key = PageKey::new(page_cache::snapshot_of(searcher), self.order_epoch(), query)
             .map(|key| key.with_epoch(self.page_cache.epoch()));
         if let Some(total) = key.as_ref().and_then(|key| self.page_cache.total(key)) {
@@ -15676,6 +19589,11 @@ impl SearchEngine {
     /// this compatibility entry point waits for the engine lock and worker queue.
     pub fn cancel_lexical_search(&self, request_id: u32) {
         self.lexical_cancellations.cancel(request_id);
+    }
+
+    /// See [`crate::api::diagnostics::engine_highlight_pattern_stats`].
+    pub(crate) fn highlight_pattern_stats(&self) -> serde_json::Value {
+        self.highlight_cache.pattern_stats()
     }
 
     /// Routes a stream-search failure into the stream itself, where the Dart
@@ -15753,6 +19671,7 @@ impl SearchEngine {
                     plan.phrase.as_ref(),
                 )?;
                 request.check()?;
+                let _emit = crate::request_trace::stage(crate::request_trace::Stage::Emit);
                 if sink.add(results).is_err() {
                     break;
                 }
@@ -15784,6 +19703,7 @@ impl SearchEngine {
             )?;
             // If the Dart side cancelled the stream, stop early.
             request.check()?;
+            let _emit = crate::request_trace::stage(crate::request_trace::Stage::Emit);
             if sink.add(results).is_err() {
                 break;
             }
@@ -15814,7 +19734,7 @@ impl SearchEngine {
         emit: &mut dyn FnMut(SearchStreamUpdate) -> bool,
     ) -> Result<()>
     where
-        F: FnOnce(&Searcher) -> Result<HighlightPlan>,
+        F: FnOnce(&Searcher) -> Result<HighlightPlan> + Send,
     {
         let mut sink = CallbackSink(emit);
         let searcher = self.index_reader.searcher();
@@ -15822,16 +19742,35 @@ impl SearchEngine {
         let chunk_size = (chunk_size.max(1)) as usize;
 
         if let Some(grouping) = grouping {
+            crate::request_limits::Page::new(limit, offset)?;
             let key = self.group_cache_key(&searcher, &*query, grouping, order);
-            let cached = key.as_ref().and_then(|key| {
-                Some((
-                    self.grouped_cache.get(key)?,
-                    self.page_cache.book_counts(&key.0)?,
-                ))
-            });
+            let cached = key.as_ref().and_then(|key| self.grouped_cache.get(key));
             let (page, book_counts) = match cached {
-                Some((page, counts)) => (page.slice(limit, offset), (*counts).clone()),
+                Some((page, counts)) => {
+                    let counts = counts.or_else(|| self.page_cache.book_counts(&key.as_ref()?.0));
+                    let counts = match counts {
+                        Some(counts) => counts,
+                        // Groups paged without counts: count alone, not the whole grouped pass.
+                        None => {
+                            let counts = Arc::new(searcher.search(&*query, &BookCountCollector)?);
+                            request.check()?;
+                            if let Some(key) = key {
+                                self.page_cache
+                                    .store_book_counts(key.0, Arc::clone(&counts));
+                                self.grouped_cache.put(
+                                    key,
+                                    Arc::clone(&page),
+                                    Some(Arc::clone(&counts)),
+                                );
+                            }
+                            counts
+                        }
+                    };
+                    (page.slice(limit, offset), counts)
+                }
                 None => {
+                    let _collect =
+                        crate::request_trace::stage(crate::request_trace::Stage::Collect);
                     let sort = self.group_sort(order)?;
                     let collectors = (GroupCollector::new(grouping, sort), BookCountCollector);
                     let ((), book_counts) = searcher.search(&*query, &collectors)?;
@@ -15841,10 +19780,15 @@ impl SearchEngine {
                         u32::MAX,
                         0,
                     ));
+                    let book_counts = Arc::new(book_counts);
                     if let Some(key) = key {
                         self.page_cache
-                            .store_book_counts(key.0, Arc::new(book_counts.clone()));
-                        self.grouped_cache.put(key, Arc::clone(&full));
+                            .store_book_counts(key.0, Arc::clone(&book_counts));
+                        self.grouped_cache.put(
+                            key,
+                            Arc::clone(&full),
+                            Some(Arc::clone(&book_counts)),
+                        );
                     }
                     (full.slice(limit, offset), book_counts)
                 }
@@ -15853,7 +19797,7 @@ impl SearchEngine {
             if sink
                 .add(SearchStreamUpdate {
                     total_count: Some(page.raw_total),
-                    book_counts: Some(book_counts),
+                    book_counts: Some(Arc::unwrap_or_clone(book_counts)),
                     results: Vec::new(),
                     truncated: truncated || page.truncated,
                     group_count: Some(page.group_count),
@@ -15903,71 +19847,123 @@ impl SearchEngine {
             return Ok(());
         }
 
-        let RankedPage {
-            addresses,
-            total: total_count,
-            book_counts,
-        } = self.ranked_page(
-            &searcher,
-            &*query,
+        enum Highlights<F, T> {
+            Later(F),
+            Preparing(T),
+        }
+        let (searcher, query) = (&searcher, &*query);
+        let lookup = self.cached_page(
+            searcher,
+            query,
             limit,
             offset,
             order,
             PageCounts::TotalAndBooks,
         )?;
-
-        // Counts first — the page addresses may be empty (offset past the
-        // end) while the totals are still meaningful.
-        request.check()?;
-        if sink
-            .add(SearchStreamUpdate {
-                total_count: Some(total_count),
+        std::thread::scope(|scope| {
+            let (page, highlights) = match lookup {
+                Ok(page) => (page, Highlights::Later(make_highlight)),
+                // A first page has hits once the pass has one: its highlights are prepared from
+                // then on, beside the rest of the pass; the counts still go first.
+                Err(miss) if offset == 0 => {
+                    let gate = Arc::new(crate::first_hit::HitGate::default());
+                    let preparing = crate::first_hit::Speculative::spawn(scope, &gate, move || {
+                        let _scope = request.enter();
+                        Self::prepare_highlights(searcher, query, make_highlight, text_field, hl)
+                    });
+                    let page = self.collect_page(searcher, query, miss, Some(&gate))?;
+                    (page, Highlights::Preparing(preparing))
+                }
+                Err(miss) => (
+                    self.collect_page(searcher, query, miss, None)?,
+                    Highlights::Later(make_highlight),
+                ),
+            };
+            let RankedPage {
+                addresses,
+                total: total_count,
                 book_counts,
-                results: Vec::new(),
-                truncated,
-                group_count: None,
-            })
-            .is_err()
-        {
-            return Ok(());
-        }
-        if addresses.is_empty() {
-            return Ok(());
-        }
+            } = page;
 
-        crate::lexical_cancellation::check_current()?;
-        let plan = Self::resolve_highlight(&searcher, make_highlight);
-        let hl_q: &dyn Query = plan.query.as_deref().unwrap_or(query.as_ref());
-        let phrase = plan.phrase.as_ref();
-        // One generator for the whole stream: creating it resolves term
-        // doc-frequencies, which is too expensive to repeat per chunk.
-        let snippet_generator = Self::make_snippet_generator(&searcher, hl_q, text_field, hl)?;
-        for chunk in result_chunks(&addresses, chunk_size) {
-            let results = Self::build_results_with_generator(
-                &self.schema,
-                &searcher,
-                &snippet_generator,
-                text_field,
-                chunk.to_vec(),
-                hl,
-                phrase,
-            )?;
-            // If the Dart side cancelled the stream, stop early.
+            // Counts first — the page addresses may be empty (offset past the
+            // end) while the totals are still meaningful.
             request.check()?;
             if sink
                 .add(SearchStreamUpdate {
-                    total_count: None,
-                    book_counts: None,
-                    results,
-                    truncated: false,
+                    total_count: Some(total_count),
+                    book_counts,
+                    results: Vec::new(),
+                    truncated,
                     group_count: None,
                 })
                 .is_err()
             {
-                break;
+                return Ok(());
             }
-        }
-        Ok(())
+            if addresses.is_empty() {
+                return Ok(());
+            }
+
+            // One generator for the whole stream: creating it resolves term
+            // doc-frequencies, which is too expensive to repeat per chunk.
+            let (plan, snippet_generator) = match highlights {
+                Highlights::Later(make_highlight) => {
+                    Self::prepare_highlights(searcher, query, make_highlight, text_field, hl)?
+                }
+                Highlights::Preparing(preparing) => {
+                    request.check()?;
+                    preparing
+                        .join()
+                        .context("a page with hits prepares its highlights")??
+                }
+            };
+            let phrase = plan.phrase.as_ref();
+            for chunk in result_chunks(&addresses, chunk_size) {
+                let results = Self::build_results_with_generator(
+                    &self.schema,
+                    searcher,
+                    &snippet_generator,
+                    text_field,
+                    chunk.to_vec(),
+                    hl,
+                    phrase,
+                )?;
+                // If the Dart side cancelled the stream, stop early.
+                request.check()?;
+                if sink
+                    .add(SearchStreamUpdate {
+                        total_count: None,
+                        book_counts: None,
+                        results,
+                        truncated: false,
+                        group_count: None,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The highlight plan of a stream and its snippet generator.
+    #[cfg(any(feature = "flutter-bridge", test))]
+    fn prepare_highlights<F>(
+        searcher: &Searcher,
+        query: &dyn Query,
+        make_highlight: F,
+        text_field: Field,
+        hl: &HighlightConfig,
+    ) -> Result<(HighlightPlan, SnippetGenerator)>
+    where
+        F: FnOnce(&Searcher) -> Result<HighlightPlan>,
+    {
+        crate::lexical_cancellation::check_current()?;
+        let plan = Self::resolve_highlight(searcher, make_highlight);
+        let hl_q: &dyn Query = plan.query.as_deref().unwrap_or(query);
+        let generator = Self::make_snippet_generator(searcher, hl_q, text_field, hl)?;
+        Ok((plan, generator))
     }
 
     /// Invokes a highlight-query builder against the search's `searcher`,
@@ -15979,6 +19975,7 @@ impl SearchEngine {
     where
         F: FnOnce(&Searcher) -> Result<HighlightPlan>,
     {
+        let _prep = crate::request_trace::stage(crate::request_trace::Stage::HighlightPrep);
         make_highlight(searcher).unwrap_or_else(|_| HighlightPlan::none())
     }
 
@@ -15994,6 +19991,25 @@ impl SearchEngine {
         order: &ResultsOrder,
         counts: PageCounts,
     ) -> Result<RankedPage> {
+        match self.cached_page(searcher, query, limit, offset, order, counts)? {
+            Ok(page) => Ok(page),
+            Err(miss) => self.collect_page(searcher, query, miss, None),
+        }
+    }
+
+    /// The page from the page cache (or, with `limit == 0`, its counts alone);
+    /// otherwise what [`Self::collect_page`] needs to rank it.
+    fn cached_page(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        limit: u32,
+        offset: u32,
+        order: &ResultsOrder,
+        counts: PageCounts,
+    ) -> Result<Result<RankedPage, PageMiss>> {
+        let _collect = crate::request_trace::stage(crate::request_trace::Stage::Collect);
+        let bounds = crate::request_limits::Page::new(limit, offset)?;
         let slot = match order {
             ResultsOrder::Catalogue => 0,
             ResultsOrder::Generation => 1,
@@ -16002,6 +20018,10 @@ impl SearchEngine {
         let (epoch, sort) = self.order_sort(order)?;
         let key = PageKey::new(page_cache::snapshot_of(searcher), epoch, query)
             .map(|key| key.with_epoch(self.page_cache.epoch()));
+        // Tantivy cannot rank zero hits.
+        if bounds.is_empty() {
+            return self.page_counts(searcher, query, key, counts).map(Ok);
+        }
         if let Some(page) = key
             .as_ref()
             .and_then(|key| self.page_cache.page(key, slot, offset, limit))
@@ -16009,24 +20029,59 @@ impl SearchEngine {
             if (counts == PageCounts::None || page.total.is_some())
                 && (counts != PageCounts::TotalAndBooks || page.book_counts.is_some())
             {
-                return Ok(RankedPage {
+                crate::request_trace::cache(crate::request_trace::Cache::Page, true);
+                return Ok(Ok(RankedPage {
                     addresses: page.addresses,
                     total: page.total.unwrap_or(0),
                     book_counts: page.book_counts.map(|counts| (*counts).clone()),
-                });
+                }));
             }
         }
-        let window = key.and(page_cache::ranked_window(offset, limit));
+        crate::request_trace::cache(crate::request_trace::Cache::Page, false);
+        Ok(Err(PageMiss {
+            bounds,
+            slot,
+            sort,
+            key,
+            counts,
+        }))
+    }
+
+    /// Ranks the page `cached_page` missed, a few pages ahead into the page cache;
+    /// `first_hit` opens at the pass's first hit.
+    fn collect_page(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        miss: PageMiss,
+        first_hit: Option<&Arc<crate::first_hit::HitGate>>,
+    ) -> Result<RankedPage> {
+        let _collect = crate::request_trace::stage(crate::request_trace::Stage::Collect);
+        let PageMiss {
+            bounds,
+            slot,
+            sort,
+            key,
+            counts,
+        } = miss;
+        let window = key.and_then(|key| {
+            self.page_cache
+                .window(&key, slot, bounds.offset as u32, bounds.limit as u32)
+        });
         let (from, take) = match window {
             Some(window) => (0, window),
-            None => (offset as usize, limit as usize),
+            None => (bounds.offset, bounds.limit),
         };
         let top = TopDocs::with_limit(take).and_offset(from);
         let (mut addresses, total, book_counts) = match sort {
-            Some(sort) => {
-                collect_ranked(searcher, query, top.order_by((sort, Order::Asc)), counts)?
-            }
-            None => collect_ranked(searcher, query, top.order_by_score(), counts)?,
+            Some(sort) => collect_ranked(
+                searcher,
+                query,
+                top.order_by((sort, Order::Asc)),
+                counts,
+                first_hit,
+            )?,
+            None => collect_ranked(searcher, query, top.order_by_score(), counts, first_hit)?,
         };
         if let (Some(key), Some(window)) = (key, window) {
             if let Some(total) = total {
@@ -16036,8 +20091,8 @@ impl SearchEngine {
                 self.page_cache
                     .store_book_counts(key, Arc::new(counts.clone()));
             }
-            let start = (offset as usize).min(addresses.len());
-            let end = (offset as usize + limit as usize).min(addresses.len());
+            let start = bounds.offset.min(addresses.len());
+            let end = bounds.end.min(addresses.len());
             let page = addresses[start..end].to_vec();
             self.page_cache.store_ranked(key, slot, addresses, window);
             addresses = page;
@@ -16045,6 +20100,54 @@ impl SearchEngine {
         Ok(RankedPage {
             addresses,
             total: total.unwrap_or(0),
+            book_counts,
+        })
+    }
+
+    /// An empty page: no hits, only the counts `counts` asks for, cached under `key`.
+    fn page_counts(
+        &self,
+        searcher: &Searcher,
+        query: &dyn Query,
+        key: Option<PageKey>,
+        counts: PageCounts,
+    ) -> Result<RankedPage> {
+        let cached_total = || key.as_ref().and_then(|key| self.page_cache.total(key));
+        let (total, book_counts) = match counts {
+            PageCounts::None => (0, None),
+            PageCounts::Total => match cached_total() {
+                Some(total) => (total, None),
+                None => {
+                    let total = searcher.search(query, &Count)? as u32;
+                    if let Some(key) = key {
+                        self.page_cache.store_total(key, total);
+                    }
+                    (total, None)
+                }
+            },
+            PageCounts::TotalAndBooks => {
+                let cached_books = key
+                    .as_ref()
+                    .and_then(|key| self.page_cache.book_counts(key));
+                match (cached_total(), cached_books) {
+                    (Some(total), Some(books)) => (total, Some((*books).clone())),
+                    _ => {
+                        let (total, books) =
+                            searcher.search(query, &(Count, BookCountCollector))?;
+                        let total = total as u32;
+                        if let Some(key) = key {
+                            self.page_cache.store_total(key, total);
+                            self.page_cache
+                                .store_book_counts(key, Arc::new(books.clone()));
+                        }
+                        (total, Some(books))
+                    }
+                }
+            }
+        };
+        Ok(RankedPage {
+            addresses: Vec::new(),
+            total,
             book_counts,
         })
     }
@@ -16082,8 +20185,10 @@ impl SearchEngine {
         offset: u32,
         order: &ResultsOrder,
     ) -> Result<GroupedPage> {
+        let _collect = crate::request_trace::stage(crate::request_trace::Stage::Collect);
+        crate::request_limits::Page::new(limit, offset)?;
         let key = self.group_cache_key(searcher, query, grouping, order);
-        if let Some(page) = key.as_ref().and_then(|key| self.grouped_cache.get(key)) {
+        if let Some((page, _)) = key.as_ref().and_then(|key| self.grouped_cache.get(key)) {
             return Ok(page.slice(limit, offset));
         }
         let collector = GroupCollector::new(grouping, self.group_sort(order)?);
@@ -16091,7 +20196,7 @@ impl SearchEngine {
         crate::lexical_cancellation::check_current()?;
         let page = Arc::new(Self::finalize_grouped(collector.take_hits(), u32::MAX, 0));
         if let Some(key) = key {
-            self.grouped_cache.put(key, Arc::clone(&page));
+            self.grouped_cache.put(key, Arc::clone(&page), None);
         }
         Ok(page.slice(limit, offset))
     }
@@ -16127,7 +20232,7 @@ impl SearchEngine {
     fn finalize_grouped(hits: GroupedHits, limit: u32, offset: u32) -> GroupedPage {
         let group_count = hits.groups.len() as u32;
         let mut groups: Vec<GroupAcc> = hits.groups.into_values().collect();
-        groups.sort_by_key(|g| (g.best.0, g.best.1));
+        groups.sort_by_key(|g| (g.best.0, g.best.1, g.best.2));
         let reps: Vec<GroupedRep> = groups
             .into_iter()
             .skip(offset as usize)
@@ -16191,6 +20296,7 @@ impl SearchEngine {
         page: &GroupedPage,
         phrase: Option<&PhraseHighlight>,
     ) -> Result<Vec<SearchResult>> {
+        let _hydrate = crate::request_trace::stage(crate::request_trace::Stage::Hydrate);
         let addresses = page.reps.iter().map(|r| r.address).collect();
         let mut results = Self::build_results_with_generator(
             schema, searcher, generator, text_field, addresses, hl, phrase,
@@ -16287,12 +20393,15 @@ impl SearchEngine {
         search_options: HashMap<String, HashMap<String, bool>>,
         any_order: Option<bool>,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Option<HighlightPattern>> {
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(bold_only))?;
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let searcher = self.index_reader.searcher();
             let key = format!(
-                "advanced {query:?} {distance} {:?} {:?} {:?} {any_order:?}",
+                "advanced {query:?} {distance} {:?} {:?} {:?} {any_order:?} {text_field:?}",
                 custom_spacing.iter().collect::<BTreeMap<_, _>>(),
                 alternative_words.iter().collect::<BTreeMap<_, _>>(),
                 search_options
@@ -16311,6 +20420,7 @@ impl SearchEngine {
                             &alternative_words,
                             &search_options,
                             any_order,
+                            text_field,
                         )
                     })?;
             Ok(pattern.map(|pattern| pattern.to_api()))
@@ -16327,6 +20437,7 @@ impl SearchEngine {
         alternative_words: &HashMap<u32, Vec<String>>,
         search_options: &HashMap<String, HashMap<String, bool>>,
         any_order: Option<bool>,
+        text_field: Field,
     ) -> Result<Option<DisplayPattern>> {
         let advanced = hebrew_query::prepare_advanced_query(
             query,
@@ -16341,7 +20452,7 @@ impl SearchEngine {
         // query, which keep a superset of the scoped paths' ranked prefix) —
         // so every form a result was found by is painted. A word whose
         // branches fail to compile paints the query shape instead.
-        let text_field = self.schema.get_field("text")?;
+
         let single = advanced.regex_terms.len() == 1;
         let (max_terms, postings_budget) = if single {
             (advanced.max_expansions, SINGLE_WORD_POSTINGS_BUDGET)
@@ -16367,6 +20478,8 @@ impl SearchEngine {
                     .filter_map(|t| t.value().as_str().map(str::to_string))
                     .collect(),
                 Err(e) => {
+                    // A cancelled request stops here rather than painting the query shape.
+                    crate::lexical_cancellation::check_current()?;
                     log::error!("highlight terms unavailable: {e}");
                     Vec::new()
                 }
@@ -16396,7 +20509,10 @@ impl SearchEngine {
         query: String,
         max_distance: u8,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Option<HighlightPattern>> {
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(bold_only))?;
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             anyhow::ensure!(
@@ -16406,8 +20522,15 @@ impl SearchEngine {
             let searcher = self.index_reader.searcher();
             let pattern = self.highlight_cache.pattern(
                 searcher.generation().generation_id(),
-                format!("fuzzy {query:?} {max_distance}"),
-                || self.compute_index_fuzzy_highlight_pattern(&searcher, &query, max_distance),
+                format!("fuzzy {query:?} {max_distance} {text_field:?}"),
+                || {
+                    self.compute_index_fuzzy_highlight_pattern(
+                        &searcher,
+                        &query,
+                        max_distance,
+                        text_field,
+                    )
+                },
             )?;
             Ok(pattern.map(|pattern| pattern.to_api()))
         })
@@ -16421,7 +20544,10 @@ impl SearchEngine {
         lexical_mode: SemanticLexicalMode,
         max_distance: u8,
         cancel_request_id: Option<u32>,
+        bold_only: Option<bool>,
     ) -> Result<Option<HighlightPattern>> {
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(bold_only))?;
         let request = self.lexical_cancellations.begin(cancel_request_id);
         request.scope(|| {
             let searcher = self.index_reader.searcher();
@@ -16435,13 +20561,14 @@ impl SearchEngine {
             }
             let pattern = self.highlight_cache.pattern(
                 searcher.generation().generation_id(),
-                format!("smart {query:?} {exact} {max_distance}"),
+                format!("smart {query:?} {exact} {max_distance} {text_field:?}"),
                 || {
                     self.compute_index_smart_highlight_pattern(
                         &searcher,
                         &query,
                         exact,
                         max_distance,
+                        text_field,
                     )
                 },
             )?;
@@ -16455,10 +20582,11 @@ impl SearchEngine {
         query: &str,
         exact: bool,
         max_distance: u8,
+        text_field: Field,
     ) -> Result<Option<DisplayPattern>> {
         smart_query::display_pattern(query, exact, |alternatives| {
             Ok(self
-                .lexical_phrase_per_word_terms(searcher, alternatives, max_distance)?
+                .lexical_phrase_per_word_terms(searcher, alternatives, max_distance, text_field)?
                 .into_iter()
                 .flatten()
                 .collect::<HashSet<_>>()
@@ -16472,6 +20600,7 @@ impl SearchEngine {
         searcher: &Searcher,
         query: &str,
         max_distance: u8,
+        text_field: Field,
     ) -> Result<Option<DisplayPattern>> {
         let tokens = self.index_token_texts(query)?;
         // `build_display_highlight_from_terms` walks `split_query_words`;
@@ -16490,6 +20619,7 @@ impl SearchEngine {
                     self.automaton_highlight_terms(
                         searcher,
                         &[self.fuzzy_automaton(token, max_distance)?],
+                        text_field,
                     )?
                 };
                 matched.insert(token.clone());
@@ -16601,7 +20731,7 @@ impl SearchEngine {
         searcher: &Searcher,
         regex_terms: &[String],
         proximity: &Proximity,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         scope: &SearchScope,
         match_mode: &WordMatch,
         acronym_alts: &[Vec<String>],
@@ -16636,7 +20766,7 @@ impl SearchEngine {
         searcher: &Searcher,
         regex_terms: &[String],
         proximity: &Proximity,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
         acronym_alts: &[Vec<String>],
     ) -> Result<HighlightPlan> {
         if regex_terms.len() < 2 && acronym_alts.is_empty() {
@@ -16692,7 +20822,7 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         query_str: &str,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<HighlightPlan> {
         if voc.any() {
             let tokens = self.index_token_texts_with("hebrew_vocalized_query", query_str)?;
@@ -16703,7 +20833,7 @@ impl SearchEngine {
                 .iter()
                 .map(|t| hebrew_query::vocalized_token_pattern(t, voc))
                 .collect();
-            let field = self.schema.get_field("textVocalized")?;
+            let field = self.search_text_field(voc)?;
             let per_word_terms = self.phrase_per_word_terms(searcher, &patterns, field)?;
             let query = self.terms_query_from_word_sets(&per_word_terms, field)?;
             return Ok(HighlightPlan {
@@ -16741,7 +20871,7 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         query: &str,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<HighlightPlan> {
         if !smart_query::has_alternatives(query) {
             return self.exact_highlight_plan(searcher, query, voc);
@@ -16788,7 +20918,7 @@ impl SearchEngine {
         searcher: &Searcher,
         query: &str,
         max_distance: u8,
-        voc: &VocalizedFlags,
+        voc: &SearchText,
     ) -> Result<HighlightPlan> {
         let expand_aliases = smart_query::has_alternatives(query);
         let alternatives = |token: &str, expand: bool| {
@@ -16812,6 +20942,7 @@ impl SearchEngine {
                         .collect::<Vec<_>>(),
                     &[],
                     max_distance,
+                    self.search_text_field(voc)?,
                 )
             };
         }
@@ -16897,6 +21028,7 @@ impl SearchEngine {
                         std::slice::from_ref(&base),
                         max_distance,
                         &mut seen,
+                        self.search_text_field(&voc.plain())?,
                     )?);
                 }
                 patterns.push(
@@ -16909,7 +21041,12 @@ impl SearchEngine {
             }
             self.phrase_per_word_terms(searcher, &patterns, field)?
         } else {
-            self.lexical_phrase_per_word_terms(searcher, &outside, max_distance)?
+            self.lexical_phrase_per_word_terms(
+                searcher,
+                &outside,
+                max_distance,
+                self.search_text_field(voc)?,
+            )?
         };
         for terms in outside_sets {
             all_word_sets.push(terms.clone());
@@ -16944,14 +21081,15 @@ impl SearchEngine {
         term_texts: &[String],
         phrases: &[Vec<String>],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<HighlightPlan> {
         let query = self
-            .build_fuzzy_highlight(searcher, term_texts, max_distance)
+            .build_fuzzy_highlight(searcher, term_texts, max_distance, text_f)
             .ok();
         let whole_query_quoted = term_texts.len() >= 2 && phrases.iter().any(|p| p == term_texts);
         let phrase = if whole_query_quoted && self.magic_dict.is_some() {
             let per_word_terms =
-                self.lexical_phrase_per_word_terms(searcher, term_texts, max_distance)?;
+                self.lexical_phrase_per_word_terms(searcher, term_texts, max_distance, text_f)?;
             let gaps = vec![LEXICAL_FUZZY_PHRASE_SLOP; per_word_terms.len().saturating_sub(1)];
             Some(PhraseHighlight {
                 per_word_terms,
@@ -16977,6 +21115,7 @@ impl SearchEngine {
         searcher: &Searcher,
         tokens: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Vec<HashSet<String>>> {
         tokens
             .iter()
@@ -16987,6 +21126,7 @@ impl SearchEngine {
                     self.automaton_highlight_terms(
                         searcher,
                         &[self.fuzzy_automaton(token, max_distance)?],
+                        text_f,
                     )?
                 };
                 matched.insert(token.clone());
@@ -17013,6 +21153,7 @@ impl SearchEngine {
         searcher: &Searcher,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         // FuzzyTermQuery itself rejects distances above 2.
         anyhow::ensure!(
@@ -17023,7 +21164,7 @@ impl SearchEngine {
             .iter()
             .map(|t| self.fuzzy_automaton(t, max_distance))
             .collect::<Result<Vec<_>>>()?;
-        self.build_automaton_highlight_query(searcher, &automatons)
+        self.build_automaton_highlight_query(searcher, &automatons, text_f)
     }
 
     /// Highlight query for the approximate (`fuzzy`) path, branching on whether
@@ -17035,11 +21176,12 @@ impl SearchEngine {
         searcher: &Searcher,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         if self.magic_dict.is_some() {
-            self.build_lexical_fuzzy_highlight_query(searcher, term_texts, max_distance)
+            self.build_lexical_fuzzy_highlight_query(searcher, term_texts, max_distance, text_f)
         } else {
-            self.build_fuzzy_highlight_query(searcher, term_texts, max_distance)
+            self.build_fuzzy_highlight_query(searcher, term_texts, max_distance, text_f)
         }
     }
 
@@ -17052,6 +21194,7 @@ impl SearchEngine {
         searcher: &Searcher,
         term_texts: &[String],
         max_distance: u8,
+        text_f: Field,
     ) -> Result<Box<dyn Query>> {
         anyhow::ensure!(
             max_distance <= 2,
@@ -17061,7 +21204,6 @@ impl SearchEngine {
             .magic_dict
             .as_ref()
             .context("lexical fuzzy highlight requires a loaded magic dictionary")?;
-        let text_f = self.schema.get_field("text")?;
 
         // Start from the edit-distance terms (same automatons as search)...
         let (fuzzy_terms, complete) = if max_distance == 0 {
@@ -17071,7 +21213,7 @@ impl SearchEngine {
                 .iter()
                 .map(|t| self.fuzzy_automaton(t, max_distance))
                 .collect::<Result<Vec<_>>>()?;
-            self.automaton_highlight_terms_complete(searcher, &automatons)?
+            self.automaton_highlight_terms_complete(searcher, &automatons, text_f)?
         };
 
         // ...then add the literal tokens and the (blacklist-filtered) lexical
@@ -17103,13 +21245,13 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         automatons: &[A],
+        text_f: Field,
     ) -> Result<Box<dyn Query>>
     where
         A: Automaton,
         A::State: Clone,
     {
-        let text_f = self.schema.get_field("text")?;
-        let matched = self.automaton_highlight_terms(searcher, automatons)?;
+        let matched = self.automaton_highlight_terms(searcher, automatons, text_f)?;
         let terms: Vec<Term> = matched
             .into_iter()
             .map(|t| Term::from_field_text(text_f, &t))
@@ -17131,13 +21273,14 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         automatons: &[A],
+        text_f: Field,
     ) -> Result<HashSet<String>>
     where
         A: Automaton,
         A::State: Clone,
     {
         Ok(self
-            .automaton_highlight_terms_complete(searcher, automatons)?
+            .automaton_highlight_terms_complete(searcher, automatons, text_f)?
             .0)
     }
 
@@ -17147,6 +21290,7 @@ impl SearchEngine {
         &self,
         searcher: &Searcher,
         automatons: &[A],
+        text_f: Field,
     ) -> Result<(HashSet<String>, bool)>
     where
         A: Automaton,
@@ -17159,7 +21303,7 @@ impl SearchEngine {
         // words with no highlighting at all.
         let per_automaton_cap = (MAX_HIGHLIGHT_TERMS / automatons.len().max(1)).max(1);
         for automaton in automatons {
-            let terms = self.automaton_terms(searcher, automaton, per_automaton_cap)?;
+            let terms = self.automaton_terms(searcher, automaton, per_automaton_cap, text_f)?;
             complete &= terms.len() < per_automaton_cap;
             matched.extend(terms);
         }
@@ -17171,12 +21315,12 @@ impl SearchEngine {
         searcher: &Searcher,
         automaton: &A,
         cap: usize,
+        text_f: Field,
     ) -> Result<Vec<String>>
     where
         A: Automaton,
         A::State: Clone,
     {
-        let text_f = self.schema.get_field("text")?;
         self.automaton_terms_in_field(searcher, text_f, automaton, cap)
     }
 
@@ -17229,6 +21373,7 @@ impl SearchEngine {
         text_field: Field,
         hl: &HighlightConfig,
     ) -> Result<SnippetGenerator> {
+        let _prep = crate::request_trace::stage(crate::request_trace::Stage::HighlightPrep);
         let cancellation = crate::lexical_cancellation::LexicalFlag::current();
         // `SnippetGenerator::create` with the display analyzer instead of the field's:
         // a term reached through its quote-free spelling paints the quoted word.
@@ -17249,23 +21394,29 @@ impl SearchEngine {
                 terms_text.insert(text, 1.0 / (1.0 + doc_freq as Score));
             }
         }
-        let vocalized = text_field == searcher.schema().get_field("textVocalized")?;
+        let vocalized = bold_text::is_vocalized_field(searcher.schema(), text_field);
         let analyzer = if vocalized {
             VOCALIZED_DISPLAY_ANALYZER
         } else {
             DISPLAY_ANALYZER
         };
-        let tokenizer = searcher
-            .index()
-            .tokenizers()
-            .get(analyzer)
+        let tokenizer = crate::hydration::analyzer(searcher, analyzer)
             .with_context(|| format!("{analyzer} is not registered"))?;
-        Ok(SnippetGenerator::new(
-            terms_text,
-            tokenizer,
-            text_field,
-            hl.max_chars as usize,
-        ))
+        let bold_terms = if bold_text::is_bold_field(searcher.schema(), text_field) {
+            terms_text.keys().cloned().collect()
+        } else {
+            HashSet::new()
+        };
+        Ok(SnippetGenerator {
+            inner: TantivySnippetGenerator::new(
+                terms_text,
+                tokenizer,
+                text_field,
+                hl.max_chars as usize,
+            ),
+            bold_terms,
+            analyzer,
+        })
     }
 
     /// Re-derives a snippet's highlight markup so only complete phrase
@@ -17296,7 +21447,8 @@ impl SearchEngine {
         hl: &HighlightConfig,
         window: Option<usize>,
     ) -> Option<String> {
-        Self::phrase_filtered_snippet(searcher, fragment, phrase, hl, window).map(|(_, html)| html)
+        Self::phrase_filtered_snippet(searcher, fragment, phrase, hl, window, &[])
+            .map(|(_, html)| html)
     }
 
     /// [`Self::phrase_filtered_snippet_html`] with the byte offset in `fragment` where
@@ -17307,6 +21459,7 @@ impl SearchEngine {
         phrase: &PhraseHighlight,
         hl: &HighlightConfig,
         window: Option<usize>,
+        notes: &[Range<usize>],
     ) -> Option<(usize, String)> {
         let whole = fragment;
         phrase
@@ -17314,25 +21467,26 @@ impl SearchEngine {
             .enumerate()
             .find_map(|(selected, variant)| {
                 let word_count = variant.per_word_terms.len();
-                let ranges = Self::phrase_occurrences(searcher, fragment, variant)?;
+                let ranges = Self::phrase_occurrences(searcher, fragment, variant, notes)?;
                 let (fragment, mut ranges) = match window {
                     Some(budget) => {
                         crop_around_first_occurrence(fragment, &ranges, word_count, budget)?
                     }
                     None => (fragment, ranges),
                 };
+                let offset = fragment.as_ptr() as usize - whole.as_ptr() as usize;
+                let cropped = note_positions::within(notes, offset..offset + fragment.len());
                 // A snippet can contain both the acronym and its expansion, or
                 // multiple expansions. Paint every complete variant in that window.
                 for (i, other) in phrase.variants().enumerate() {
                     if i != selected {
                         ranges.extend(
-                            Self::phrase_occurrences(searcher, fragment, other)
+                            Self::phrase_occurrences(searcher, fragment, other, &cropped)
                                 .into_iter()
                                 .flatten(),
                         );
                     }
                 }
-                let offset = fragment.as_ptr() as usize - whole.as_ptr() as usize;
                 Some((offset, Self::paint_ranges(fragment, ranges, hl)))
             })
     }
@@ -17343,12 +21497,15 @@ impl SearchEngine {
         searcher: &Searcher,
         fragment: &str,
         phrase: &PhraseHighlight,
+        notes: &[Range<usize>],
     ) -> Option<Vec<(usize, usize)>> {
-        Self::phrase_occurrences_in_layout(
+        Self::phrase_occurrences_in_scope(
             searcher,
             fragment,
             phrase,
             &crate::pdf_layout::LayoutMap::default(),
+            None,
+            notes,
         )
     }
 
@@ -17358,11 +21515,34 @@ impl SearchEngine {
         phrase: &PhraseHighlight,
         layout: &crate::pdf_layout::LayoutMap,
     ) -> Option<Vec<(usize, usize)>> {
+        Self::phrase_occurrences_in_scope(searcher, fragment, phrase, layout, None, &[])
+    }
+
+    // Runs under `hydration::scan_scope`: nothing here may call into rayon or wait on other work.
+    fn phrase_occurrences_in_scope(
+        searcher: &Searcher,
+        fragment: &str,
+        phrase: &PhraseHighlight,
+        layout: &crate::pdf_layout::LayoutMap,
+        allowed: Option<&[Range<usize>]>,
+        notes: &[Range<usize>],
+    ) -> Option<Vec<(usize, usize)>> {
         let word_count = phrase.per_word_terms.len();
         if word_count == 0 {
             return None;
         }
-        let mut analyzer = searcher.index().tokenizers().get(phrase.analyzer)?;
+        let mut analyzer = crate::hydration::analyzer(searcher, phrase.analyzer)?;
+        // Only notes need owned/reordered tokens. Ordinary lines retain the
+        // streaming path, including very long lines with few query candidates.
+        let positioned = note_positions::note_tokens_where(&mut analyzer, fragment, notes, |t| {
+            phrase
+                .per_word_terms
+                .iter()
+                .any(|set| set.contains(t.text.as_str()))
+        });
+        let boundaries = positioned
+            .as_ref()
+            .map_or(&[][..], |tokens| tokens.boundaries.as_slice());
 
         // Index positions count words, not emitted tokens: quote-free twins
         // and paired readings share their position and cannot fill successive
@@ -17374,8 +21554,12 @@ impl SearchEngine {
         }
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut by_word = vec![Vec::new(); word_count];
-        let mut stream = analyzer.token_stream(fragment);
-        while let Some(token) = stream.next() {
+        let mut candidate = |token: &tantivy::tokenizer::Token| {
+            if allowed.is_some_and(|ranges| {
+                !bold_text::contains(ranges, token.offset_from, token.offset_to)
+            }) {
+                return;
+            }
             let ci = candidates.len();
             let mut matched = false;
             for (set, word_candidates) in phrase.per_word_terms.iter().zip(&mut by_word) {
@@ -17390,6 +21574,16 @@ impl SearchEngine {
                     from: token.offset_from,
                     to: token.offset_to,
                 });
+            }
+        };
+        if let Some(positioned) = &positioned {
+            for token in &positioned.tokens {
+                candidate(token);
+            }
+        } else {
+            let mut stream = analyzer.token_stream(fragment);
+            while let Some(token) = stream.next() {
+                candidate(token);
             }
         }
 
@@ -17464,6 +21658,11 @@ impl SearchEngine {
                     cursor += 1;
                 }
                 let within_gap = cursor < next.len()
+                    && note_positions::same_domain(
+                        boundaries,
+                        order,
+                        candidates[next[cursor].0].order,
+                    )
                     && match &layout_positions {
                         Some(positions) => {
                             positions[next[cursor].0].content as usize
@@ -17506,7 +21705,7 @@ impl SearchEngine {
         if matches!(phrase.proximity, Proximity::Ordered(_)) {
             Self::phrase_occurrences_in_layout(searcher, text, phrase, layout)
         } else {
-            Self::phrase_occurrences(searcher, text, phrase)
+            Self::phrase_occurrences(searcher, text, phrase, &[])
         }
     }
 
@@ -17516,7 +21715,7 @@ impl SearchEngine {
         text: &str,
         phrase: &PhraseHighlight,
     ) -> Option<Vec<(usize, usize)>> {
-        let mut analyzer = searcher.index().tokenizers().get(phrase.analyzer)?;
+        let mut analyzer = crate::hydration::analyzer(searcher, phrase.analyzer)?;
         let mut ranges = Vec::new();
         let mut stream = analyzer.token_stream(text);
         while let Some(token) = stream.next() {
@@ -17684,6 +21883,7 @@ impl SearchEngine {
     /// The snippet of a hit whose phrase continues onto the next line: the end of
     /// `line` and the start of `next`, joined at [`cross_line::SNIPPET_LINE_BREAK`] and
     /// painted. `None` when no phrase occurrence crosses the break.
+    #[allow(clippy::too_many_arguments)]
     fn cross_line_snippet_html(
         searcher: &Searcher,
         line: &DisplayText,
@@ -17691,6 +21891,7 @@ impl SearchEngine {
         phrase: &PhraseHighlight,
         hl: &HighlightConfig,
         is_pdf: bool,
+        bold: Option<(&bold_text::BoldSpans, &bold_text::BoldSpans)>,
     ) -> Option<String> {
         if !phrase.variants().any(|variant| variant.cross_line) {
             return None;
@@ -17706,6 +21907,15 @@ impl SearchEngine {
         let mut joined = DisplayText::join(&[&left, &right], cross_line::SNIPPET_LINE_BREAK);
         let line_break = left.len()..left.len() + cross_line::SNIPPET_LINE_BREAK.len();
         debug_assert_eq!(joined.text, cross_line::joined_lines(line, next).0);
+        let allowed = bold.map(|(line_bold, next_bold)| {
+            let mut ranges = bold_text::sliced(line_bold.ranges(line, false), 0..left_end, 0);
+            ranges.extend(bold_text::sliced(
+                next_bold.ranges(next, false),
+                right_start..next.len(),
+                line_break.end,
+            ));
+            ranges
+        });
         let layout = if is_pdf {
             crate::pdf_layout::LayoutMap::from_markers(&crate::pdf_layout::LayoutMarkers::of(
                 &joined,
@@ -17719,6 +21929,7 @@ impl SearchEngine {
                 .text
                 .replace_range(line_break.clone(), cross_line::SNIPPET_LINE_BREAK);
         }
+        let notes = joined.note_ranges();
         phrase
             .variants()
             .filter(|variant| variant.cross_line)
@@ -17727,8 +21938,20 @@ impl SearchEngine {
                 if word_count < 2 {
                     return None;
                 }
-                let ranges =
-                    Self::phrase_occurrences_with_layout(searcher, &joined, &layout, variant)?;
+                let ranges = if let Some(allowed) = &allowed {
+                    Self::phrase_occurrences_in_scope(
+                        searcher,
+                        &joined,
+                        variant,
+                        &layout,
+                        Some(allowed),
+                        &notes,
+                    )?
+                } else if is_pdf {
+                    Self::phrase_occurrences_with_layout(searcher, &joined, &layout, variant)?
+                } else {
+                    Self::phrase_occurrences(searcher, &joined, variant, &notes)?
+                };
                 let crossing = ranges.chunks_exact(word_count).position(|occurrence| {
                     occurrence[0].0 < line_break.start
                         && occurrence[word_count - 1].1 > line_break.end
@@ -17789,23 +22012,100 @@ impl SearchEngine {
         hl: &HighlightConfig,
         phrase: Option<&PhraseHighlight>,
     ) -> Result<Vec<SearchResult>> {
+        let _hydrate = crate::request_trace::stage(crate::request_trace::Stage::Hydrate);
         let cancellation = crate::lexical_cancellation::LexicalFlag::current();
         cancellation.check()?;
+        // המסלול המנוקד מציג את העותק המנוקד; לשורה בלי עותק כזה — הטקסט הרגיל.
+        let rendering = if bold_text::is_vocalized_field(schema, text_field) {
+            HitRendering::Vocalized
+        } else if crate::vocalized_snippet::enabled() {
+            HitRendering::PlainAndVocalized
+        } else {
+            HitRendering::Plain
+        };
+        // One line can hold a whole book: load and render in batches of bounded text, in order.
+        let text = schema.get_field("text")?;
+        let copies = if rendering == HitRendering::Plain {
+            1
+        } else {
+            2
+        };
+        let next_lines =
+            phrase.is_some_and(|pf| pf.cross_line) && rendering != HitRendering::Vocalized;
+        let budget = crate::hydration::batch_bytes();
+        let mut loader = DocumentLoader::new(searcher);
+        if !addresses.is_empty()
+            && crate::hydration::fits_one_batch(
+                searcher, text, &addresses, copies, next_lines, budget,
+            )
+        {
+            return Self::build_results_batch(
+                schema,
+                searcher,
+                snippet_generator,
+                text_field,
+                &addresses,
+                hl,
+                phrase,
+                rendering,
+                &mut loader,
+                &cancellation,
+            );
+        }
+        let estimates =
+            crate::hydration::estimated_bytes(searcher, text, &addresses, copies, next_lines);
+        let mut results = Vec::with_capacity(addresses.len());
+        for batch in crate::hydration::batches(&estimates, budget) {
+            results.extend(Self::build_results_batch(
+                schema,
+                searcher,
+                snippet_generator,
+                text_field,
+                &addresses[batch],
+                hl,
+                phrase,
+                rendering,
+                &mut loader,
+                &cancellation,
+            )?);
+        }
+        Ok(results)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_results_batch(
+        schema: &Schema,
+        searcher: &Searcher,
+        snippet_generator: &SnippetGenerator,
+        text_field: Field,
+        addresses: &[DocAddress],
+        hl: &HighlightConfig,
+        phrase: Option<&PhraseHighlight>,
+        rendering: HitRendering,
+        loader: &mut DocumentLoader,
+        cancellation: &crate::lexical_cancellation::LexicalFlag,
+    ) -> Result<Vec<SearchResult>> {
         let title_field = schema.get_field("title")?;
         let reference_field = schema.get_field("reference")?;
-        // המסלול המנוקד מציג את העותק המנוקד; לשורה בלי עותק כזה — הטקסט הרגיל.
-        let vocalized_field = text_field == schema.get_field("textVocalized")?;
+        let vocalized_field = bold_text::is_vocalized_field(schema, text_field);
+        let bold_only = bold_text::is_bold_field(schema, text_field);
         let id_field = schema.get_field("id")?;
         let segment_field = schema.get_field("segment")?;
         let is_pdf_field = schema.get_field("isPdf")?;
         let file_path_field = schema.get_field("filePath")?;
 
+        let stored_fields = StoredTextFields::of(schema)?;
         let mut documents = Vec::with_capacity(addresses.len());
-        let mut loader = DocumentLoader::new(searcher);
-        for doc_address in addresses {
+        let mut stored = Vec::new();
+        for &doc_address in addresses {
             cancellation.check()?;
             match loader.load(doc_address) {
-                Ok(d) => documents.push((doc_address, d)),
+                Ok(d) => {
+                    // A long stored line moves into its hit text instead of staying copied twice.
+                    let (d, text) = stored_fields.take(d);
+                    known_text(&mut stored, documents.len(), text);
+                    documents.push((doc_address, d));
+                }
                 Err(e) => {
                     // A hit the collectors counted but the doc store cannot
                     // materialize (e.g. a corrupt store block). Skipping it
@@ -17820,21 +22120,21 @@ impl SearchEngine {
                 }
             }
         }
-        let rendering = if vocalized_field {
-            HitRendering::Vocalized
-        } else if crate::vocalized_snippet::enabled() {
-            HitRendering::PlainAndVocalized
-        } else {
-            HitRendering::Plain
-        };
-        let texts = Self::resolve_hit_texts(schema, searcher, &documents, rendering)?;
+        let texts = Self::resolve_hit_texts_into(schema, searcher, &documents, rendering, stored)?;
         cancellation.check()?;
         let next_lines = match phrase {
-            Some(pf) if pf.cross_line && !vocalized_field => {
-                Self::cross_line_next_lines(schema, searcher, &documents, &texts, pf)?
-            }
+            Some(pf) if pf.cross_line && !vocalized_field => Self::cross_line_next_lines(
+                schema,
+                searcher,
+                &documents,
+                &texts,
+                pf,
+                bold_only,
+                cancellation,
+            )?,
             _ => Vec::new(),
         };
+        cancellation.check()?;
 
         // A snippet costs as much as its line is long, and one line can hold a whole book.
         // This byte-budget heuristic coarsens only small pages while process-local
@@ -17868,6 +22168,8 @@ impl SearchEngine {
             .map(
                 |(slot, ((_, retrieved_doc), hit_text))| -> Result<SearchResult> {
                     cancellation.check()?;
+                    // Long-line scans stop on cancel; the check below then drops the result.
+                    let _scan = crate::hydration::scan_scope(cancellation);
                     let title = retrieved_doc
                         .get_first(title_field)
                         .and_then(|v| v.as_str())
@@ -17897,6 +22199,11 @@ impl SearchEngine {
                         .to_string();
 
                     let text_status = hit_text.status;
+                    let bold = if bold_only {
+                        bold_text::BoldSpans::from_document(schema, retrieved_doc)
+                    } else {
+                        bold_text::BoldSpans::default()
+                    };
                     let (text, shown_vocalized) = match rendering {
                         HitRendering::PlainAndVocalized => {
                             let vocalized = hit_text
@@ -17907,9 +22214,15 @@ impl SearchEngine {
                         _ => (hit_text.display_notes(vocalized_field), None),
                     };
                     let cross_line_html = match (next_lines.get(slot), phrase) {
-                        (Some(Some(next)), Some(pf)) => {
-                            Self::cross_line_snippet_html(searcher, &text, next, pf, hl, is_pdf)
-                        }
+                        (Some(Some(next)), Some(pf)) => Self::cross_line_snippet_html(
+                            searcher,
+                            &text,
+                            &next.text,
+                            pf,
+                            hl,
+                            is_pdf,
+                            bold_only.then_some((&bold, &next.bold)),
+                        ),
                         _ => None,
                     };
                     // Derive matching metadata before flattening layout breaks for display.
@@ -17951,13 +22264,27 @@ impl SearchEngine {
                             if let Some(html) = page_html {
                                 html
                             } else {
-                                match Self::snippet_html(
-                                    searcher,
-                                    snippet_generator,
-                                    &text,
-                                    hl,
-                                    phrase,
-                                ) {
+                                let snippet = if bold_only {
+                                    Self::bold_snippet_html(
+                                        searcher,
+                                        snippet_generator,
+                                        &text,
+                                        hl,
+                                        phrase,
+                                        bold.ranges(&text, vocalized_field),
+                                        &text.note_ranges(),
+                                    )
+                                } else {
+                                    Self::snippet_html(
+                                        searcher,
+                                        snippet_generator,
+                                        &text,
+                                        hl,
+                                        phrase,
+                                        &text.note_ranges(),
+                                    )
+                                };
+                                match snippet {
                                     Some((offset, html)) => {
                                         let html = text.annotate(
                                             html,
@@ -18013,58 +22340,88 @@ impl SearchEngine {
         Ok(results)
     }
 
+    /// Line bytes from which `cross_line_next_lines` reads `lineLast` before scanning the line.
+    const CROSS_LINE_COLUMN_FIRST_BYTES: usize = 64 << 10;
+
     /// The next line's text for each hit whose phrase may continue onto it: a hit
     /// without an in-line occurrence, on a line whose phrases may continue onto the
     /// next one, when that line reads back as indexed. `None` for every other hit.
+    #[allow(clippy::too_many_arguments)]
     fn cross_line_next_lines(
         schema: &Schema,
         searcher: &Searcher,
         documents: &[(DocAddress, TantivyDocument)],
         texts: &[HitText],
         phrase: &PhraseHighlight,
-    ) -> Result<Vec<Option<DisplayText>>> {
+        bold_only: bool,
+        cancellation: &crate::lexical_cancellation::LexicalFlag,
+    ) -> Result<Vec<Option<NextLine>>> {
         let id_field = schema.get_field("id")?;
         let file_path_field = schema.get_field("filePath")?;
         let mut out = vec![None; documents.len()];
         let mut next_documents = Vec::new();
         let mut loader = DocumentLoader::new(searcher);
         let mut slots = Vec::new();
+        let mut columns = HashMap::new();
+        let stored_fields = StoredTextFields::of(schema)?;
+        let mut next_stored = Vec::new();
         for (slot, ((address, document), text)) in documents.iter().zip(texts).enumerate() {
-            if text.status != TextStatus::Ok
-                || phrase.variants().any(|variant| {
-                    Self::phrase_occurrences(searcher, &text.plain, variant).is_some()
-                })
-            {
+            if text.status != TextStatus::Ok {
                 continue;
             }
-            let ends_open = searcher
-                .segment_reader(address.segment_ord)
-                .fast_fields()
-                .u64(cross_line::LINE_LAST_FIELD)?
-                .first(address.doc_id)
-                .is_some_and(|v| v > 0);
             let Some(id) = document.get_first(id_field).and_then(|v| v.as_u64()) else {
                 continue;
             };
-            if !ends_open {
+            let in_line = || -> Result<bool> {
+                let bold = bold_only.then(|| bold_text::BoldSpans::from_document(schema, document));
+                let found = {
+                    let _scan = crate::hydration::scan_scope(cancellation);
+                    phrase.variants().any(|variant| {
+                        Self::phrase_occurrences_in_scope(
+                            searcher,
+                            &text.plain,
+                            variant,
+                            &crate::pdf_layout::LayoutMap::default(),
+                            bold.as_ref().map(|spans| spans.ranges(&text.plain, false)),
+                            &text.notes.ranges(&text.plain, false),
+                        )
+                        .is_some()
+                    })
+                };
+                cancellation.check()?;
+                Ok(found)
+            };
+            // Columns open per segment only when needed; a long line reads `lineLast` before
+            // its in-line scan, an ordinary one after it (the scan usually settles it).
+            let long = text.plain.len() >= Self::CROSS_LINE_COLUMN_FIRST_BYTES;
+            if !long && in_line()? {
                 continue;
             }
+            let reader = searcher.segment_reader(address.segment_ord);
+            let (last, book) = columns.entry(address.segment_ord).or_insert((None, None));
+            let last = match last {
+                Some(last) => last,
+                None => last.insert(reader.fast_fields().u64(cross_line::LINE_LAST_FIELD)?),
+            };
+            if !last.first(address.doc_id).is_some_and(|v| v > 0) || long && in_line()? {
+                continue;
+            }
+            let (paths, ids) = match book {
+                Some(book) => book,
+                None => {
+                    let fast = reader.fast_fields();
+                    book.insert((fast.str("filePath")?, fast.u64("id")?))
+                }
+            };
             // By the book too: two books' lines can share an id (see `address_in_book`).
             let file_path = document
                 .get_first(file_path_field)
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
-            let reader = searcher.segment_reader(address.segment_ord);
-            let paths = reader.fast_fields().str("filePath")?;
             let book_of = |doc| paths.as_ref().and_then(|p| p.term_ords(doc).next());
-            let beside = crate::id_lookup::neighbour(
-                reader,
-                &reader.fast_fields().u64("id")?,
-                address.doc_id,
-                id + 1,
-            )
-            .filter(|&doc| book_of(doc) == book_of(address.doc_id))
-            .map(|doc| DocAddress::new(address.segment_ord, doc));
+            let beside = crate::id_lookup::neighbour(reader, ids, address.doc_id, id + 1)
+                .filter(|&doc| book_of(doc) == book_of(address.doc_id))
+                .map(|doc| DocAddress::new(address.segment_ord, doc));
             let next = match beside {
                 Some(next) => next,
                 None => {
@@ -18095,18 +22452,33 @@ impl SearchEngine {
                 .first(next.doc_id)
                 .is_some_and(|v| v > 0);
             if starts_open {
-                next_documents.push((next, loader.load(next)?));
+                // Held once, like the hit lines: a long stored text moves into its hit text.
+                let (document, text) = stored_fields.take(loader.load(next)?);
+                known_text(&mut next_stored, next_documents.len(), text);
+                next_documents.push((next, document));
                 slots.push(slot);
             }
         }
         if next_documents.is_empty() {
             return Ok(out);
         }
-        let next_texts =
-            Self::resolve_hit_texts(schema, searcher, &next_documents, HitRendering::Plain)?;
-        for (slot, text) in slots.into_iter().zip(next_texts) {
+        let next_texts = Self::resolve_hit_texts_into(
+            schema,
+            searcher,
+            &next_documents,
+            HitRendering::Plain,
+            next_stored,
+        )?;
+        for ((slot, text), (_, document)) in slots.into_iter().zip(next_texts).zip(next_documents) {
             if text.status == TextStatus::Ok {
-                out[slot] = Some(text.display_notes(false));
+                out[slot] = Some(NextLine {
+                    text: text.display_notes(false),
+                    bold: if bold_only {
+                        bold_text::BoldSpans::from_document(schema, &document)
+                    } else {
+                        bold_text::BoldSpans::default()
+                    },
+                });
             }
         }
         Ok(out)
@@ -18114,12 +22486,14 @@ impl SearchEngine {
 
     /// The highlighted snippet of `text` and the byte offset in `text` where it starts,
     /// or `None` when the generator found nothing to show (the caller then shows the line as is).
+    /// Like every renderer here it runs under `hydration::scan_scope`: no rayon beneath it.
     fn snippet_html(
         searcher: &Searcher,
         snippet_generator: &SnippetGenerator,
         text: &str,
         hl: &HighlightConfig,
         phrase: Option<&PhraseHighlight>,
+        notes: &[Range<usize>],
     ) -> Option<(usize, String)> {
         let mut snippet = snippet_generator.snippet(text);
         snippet.set_snippet_prefix_postfix(&hl.highlight_prefix, &hl.highlight_postfix);
@@ -18132,6 +22506,8 @@ impl SearchEngine {
         let (lead, tail) = glued_punctuation(text, snippet.fragment_range());
         let fragment = [lead, snippet.fragment(), tail].concat();
         let fragment_start = snippet.fragment_range().start - lead.len();
+        let fragment_notes =
+            note_positions::within(notes, fragment_start..fragment_start + fragment.len());
         let term_html = || {
             let html = htmlescape::encode_minimal(lead)
                 + &snippet.to_html()
@@ -18139,23 +22515,105 @@ impl SearchEngine {
             (fragment_start, html)
         };
         let (offset, snippet_html) = match phrase {
-            Some(pf) => Self::phrase_filtered_snippet(searcher, &fragment, pf, hl, None)
-                .map(|(offset, html)| (fragment_start + offset, html))
-                .or_else(|| {
-                    Self::phrase_filtered_snippet(
-                        searcher,
-                        text,
-                        pf,
-                        hl,
-                        Some(hl.max_chars as usize),
-                    )
-                })
-                // The caller's display fallback wraps the source before adding
-                // its synthetic ellipsis, and can use the vocalized rendering.
-                .or_else(|| pf.allow_term_fallback.then(term_html))?,
+            Some(pf) => {
+                Self::phrase_filtered_snippet(searcher, &fragment, pf, hl, None, &fragment_notes)
+                    .map(|(offset, html)| (fragment_start + offset, html))
+                    .or_else(|| {
+                        Self::phrase_filtered_snippet(
+                            searcher,
+                            text,
+                            pf,
+                            hl,
+                            Some(hl.max_chars as usize),
+                            notes,
+                        )
+                    })
+                    // The caller's display fallback wraps the source before adding
+                    // its synthetic ellipsis, and can use the vocalized rendering.
+                    .or_else(|| pf.allow_term_fallback.then(term_html))?
+            }
             None => term_html(),
         };
         (!snippet_html.is_empty()).then_some((offset, snippet_html))
+    }
+
+    /// גם בחירת המקטע וגם הצביעה נגזרות מהמופע המודגש. מופע זהה רגיל
+    /// בתחילת השורה אינו רשאי להסתיר או להחליף את ההתאמה שבאינדקס.
+    fn bold_snippet_html(
+        searcher: &Searcher,
+        generator: &SnippetGenerator,
+        text: &str,
+        hl: &HighlightConfig,
+        phrase: Option<&PhraseHighlight>,
+        allowed: &[Range<usize>],
+        notes: &[Range<usize>],
+    ) -> Option<(usize, String)> {
+        if allowed.is_empty() {
+            return None;
+        }
+        let layout = crate::pdf_layout::LayoutMap::default();
+        if let Some(phrase) = phrase {
+            for variant in phrase.variants() {
+                let Some(ranges) = Self::phrase_occurrences_in_scope(
+                    searcher,
+                    text,
+                    variant,
+                    &layout,
+                    Some(allowed),
+                    notes,
+                ) else {
+                    continue;
+                };
+                let Some((fragment, mut painted)) = crop_around_first_occurrence(
+                    text,
+                    &ranges,
+                    variant.per_word_terms.len(),
+                    hl.max_chars as usize,
+                ) else {
+                    continue;
+                };
+                let offset = fragment.as_ptr() as usize - text.as_ptr() as usize;
+                for alternative in phrase.variants() {
+                    if let Some(ranges) = Self::phrase_occurrences_in_scope(
+                        searcher,
+                        text,
+                        alternative,
+                        &layout,
+                        Some(allowed),
+                        notes,
+                    ) {
+                        painted.extend(
+                            ranges
+                                .into_iter()
+                                .filter(|(start, end)| {
+                                    *start >= offset && *end <= offset + fragment.len()
+                                })
+                                .map(|(start, end)| (start - offset, end - offset)),
+                        );
+                    }
+                }
+                return Some((offset, Self::paint_ranges(fragment, painted, hl)));
+            }
+            if !phrase.allow_term_fallback {
+                return None;
+            }
+        }
+        let mut analyzer = crate::hydration::analyzer(searcher, generator.analyzer)?;
+        let mut stream = analyzer.token_stream(text);
+        let mut ranges = Vec::new();
+        while let Some(token) = stream.next() {
+            if generator.bold_terms.contains(&token.text)
+                && bold_text::contains(allowed, token.offset_from, token.offset_to)
+            {
+                ranges.push((token.offset_from, token.offset_to));
+            }
+        }
+        ranges.sort_unstable();
+        ranges.dedup();
+        let (fragment, painted) =
+            crop_around_first_occurrence(text, &ranges, 1, hl.max_chars as usize)?;
+        let offset = fragment.as_ptr() as usize - text.as_ptr() as usize;
+        Some((offset, Self::paint_ranges(fragment, painted, hl)))
     }
 
     /// The display text of each document, in order: the stored copy for
@@ -18168,6 +22626,17 @@ impl SearchEngine {
         searcher: &Searcher,
         documents: &[(DocAddress, TantivyDocument)],
         rendering: HitRendering,
+    ) -> Result<Vec<HitText>> {
+        Self::resolve_hit_texts_into(schema, searcher, documents, rendering, Vec::new())
+    }
+
+    /// [`Self::resolve_hit_texts`], with `known[slot]` already taken from the document.
+    fn resolve_hit_texts_into(
+        schema: &Schema,
+        searcher: &Searcher,
+        documents: &[(DocAddress, TantivyDocument)],
+        rendering: HitRendering,
+        mut known: Vec<Option<HitText>>,
     ) -> Result<Vec<HitText>> {
         let text_stored_f = schema.get_field(TEXT_STORED_FIELD)?;
         let vocalized_stored_f = schema.get_field(TEXT_VOCALIZED_STORED_FIELD)?;
@@ -18186,6 +22655,10 @@ impl SearchEngine {
         let mut pending: Vec<Pending> = Vec::new();
         let mut check_columns = HashMap::new();
         for (slot, (address, document)) in documents.iter().enumerate() {
+            if let Some(hit) = known.get_mut(slot).and_then(Option::take) {
+                out.push(hit);
+                continue;
+            }
             if let Some(stored) = document.get_first(text_stored_f).and_then(|v| v.as_str()) {
                 out.push(HitText {
                     plain: stored.to_string(),
@@ -18285,6 +22758,70 @@ enum HitRendering {
     Vocalized,
     /// Both: the snippet is built on the plain one and shown on the vocalized one.
     PlainAndVocalized,
+}
+
+/// Records `text` as `known[slot]` for `resolve_hit_texts_into`; no allocation until one is.
+fn known_text(known: &mut Vec<Option<HitText>>, slot: usize, text: Option<HitText>) {
+    if let Some(text) = text {
+        known.resize_with(slot, || None);
+        known.push(Some(text));
+    }
+}
+
+/// The stored-text fields of a [`TextStorage::InIndex`] document.
+struct StoredTextFields {
+    text: Field,
+    vocalized: Field,
+    notes: Option<Field>,
+}
+
+impl StoredTextFields {
+    fn of(schema: &Schema) -> Result<Self> {
+        Ok(Self {
+            text: schema.get_field(TEXT_STORED_FIELD)?,
+            vocalized: schema.get_field(TEXT_VOCALIZED_STORED_FIELD)?,
+            // Looked up without `get_field`'s error string where the schema has none.
+            notes: schema
+                .fields()
+                .find(|(_, entry)| entry.name() == note_spans::FIELD)
+                .map(|(field, _)| field),
+        })
+    }
+
+    /// `document` without its stored texts, and the hit text
+    /// [`SearchEngine::resolve_hit_texts`] reads from them; `None` for a library or short line.
+    fn take(&self, document: TantivyDocument) -> (TantivyDocument, Option<HitText>) {
+        // A short line stays in its document and is copied as before: a split costs more.
+        let stored = document.get_first(self.text).and_then(|v| v.as_str());
+        if stored.is_none_or(|text| text.len() < crate::hydration::MOVE_TEXT_FROM) {
+            return (document, None);
+        }
+        let vocalized = document
+            .get_first(self.vocalized)
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let notes = NoteSpans::decode(
+            self.notes
+                .and_then(|field| document.get_first(field))
+                .and_then(|value| value.as_str()),
+        );
+        let drop: Vec<Field> = [self.text, self.vocalized]
+            .into_iter()
+            .chain(self.notes)
+            .collect();
+        match crate::hydration::split_stored_text(document, self.text, &drop) {
+            (document, Some(plain)) => (
+                document,
+                Some(HitText {
+                    plain,
+                    vocalized,
+                    notes,
+                    status: TextStatus::Ok,
+                }),
+            ),
+            (document, None) => (document, None),
+        }
+    }
 }
 
 /// One hit's display text before snippeting — see [`SearchEngine::resolve_hit_texts`].
@@ -18454,6 +22991,15 @@ enum PageCounts {
     TotalAndBooks,
 }
 
+/// A page the page cache could not serve.
+struct PageMiss {
+    bounds: crate::request_limits::Page,
+    slot: usize,
+    sort: Option<BookOrderSort>,
+    key: Option<PageKey>,
+    counts: PageCounts,
+}
+
 struct RankedPage {
     addresses: Vec<DocAddress>,
     /// 0 unless counted.
@@ -18463,13 +23009,15 @@ struct RankedPage {
     book_counts: Option<HashMap<String, u32>>,
 }
 
-/// `top` with the counts `counts` asks for, in one pass.
+/// `top` with the counts `counts` asks for, in one pass; `first_hit` (with full counts
+/// only) opens at the first hit.
 #[allow(clippy::type_complexity)]
 fn collect_ranked<C, K>(
     searcher: &Searcher,
     query: &dyn Query,
     top: C,
     counts: PageCounts,
+    first_hit: Option<&Arc<crate::first_hit::HitGate>>,
 ) -> Result<(Vec<DocAddress>, Option<u32>, Option<HashMap<String, u32>>)>
 where
     C: Collector<Fruit = Vec<(K, DocAddress)>>,
@@ -18482,7 +23030,15 @@ where
             (addresses(hits), Some(total as u32), None)
         }
         PageCounts::TotalAndBooks => {
-            let (hits, total, books) = searcher.search(query, &(top, Count, BookCountCollector))?;
+            let (hits, total, books) = match first_hit {
+                None => searcher.search(query, &(top, Count, BookCountCollector))?,
+                Some(gate) => {
+                    let signal = crate::first_hit::HitSignal(Arc::clone(gate));
+                    let (hits, total, books, ()) =
+                        searcher.search(query, &(top, Count, BookCountCollector, signal))?;
+                    (hits, total, books)
+                }
+            };
             (addresses(hits), Some(total as u32), Some(books))
         }
     })
@@ -18585,6 +23141,23 @@ impl UserRegexMatcher {
     pub fn find_matches(&self, data: String) -> Vec<HighlightMatch> {
         convert_highlight_matches(self.inner.find(&data))
     }
+
+    /// Restricts this call to source emphasis while retaining full-line anchors
+    /// and original HTML UTF-16 offsets.
+    #[frb(sync)]
+    pub fn find_matches_in_bold(
+        &self,
+        data: String,
+        source_ranges: Option<Vec<HighlightRange>>,
+    ) -> Vec<HighlightMatch> {
+        let matches = match source_ranges {
+            None => self.inner.find_in_bold(&data),
+            Some(ranges) => self
+                .inner
+                .find_in_ranges(&data, &checked_source_bold_ranges(&data, ranges)),
+        };
+        convert_highlight_matches(matches)
+    }
 }
 
 /// The book-view matcher of a `/…/` query, compiled once; `None` when it is `Invalid`.
@@ -18685,7 +23258,28 @@ impl SearchEngine {
         chunk_size: u32,
         cancellation: &UserRegexCancellationToken,
         sink: StreamSink<UserRegexStreamUpdate>,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<()> {
+        if cancellation.is_cancelled() {
+            let mut emit = |update: UserRegexStreamUpdate| sink.add(update).is_ok();
+            let result = self.user_regex_stream_into(
+                &raw,
+                &facets,
+                limit,
+                offset,
+                &order,
+                chunk_size,
+                &cancellation.flag,
+                &mut emit,
+                bold_only.unwrap_or(false),
+                &Arc::default(),
+            );
+            return Self::surface_stream_error(&sink, result);
+        }
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let mut emit = |update: UserRegexStreamUpdate| sink.add(update).is_ok();
         let result = self.user_regex_stream_into(
             &raw,
@@ -18696,6 +23290,8 @@ impl SearchEngine {
             chunk_size,
             &cancellation.flag,
             &mut emit,
+            bold_only.unwrap_or(false),
+            &ranges,
         );
         Self::surface_stream_error(&sink, result)
     }
@@ -18714,11 +23310,14 @@ impl SearchEngine {
         chunk_size: u32,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         emit: &mut dyn FnMut(UserRegexStreamUpdate) -> bool,
+        bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<()> {
         let regex = Self::user_regex(raw)?;
+        crate::request_limits::Page::new(limit, offset)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
-            let ctx = self.user_regex_line_search(&searcher, facets, cancel)?;
+            let ctx = self.user_regex_line_search(&searcher, facets, cancel, bold_only, ranges)?;
             let hl = HighlightConfig::default();
             let page = crate::user_regex::Page {
                 offset,
@@ -18732,7 +23331,8 @@ impl SearchEngine {
             return Ok(());
         }
         self.user_regex_term_stream(
-            &searcher, &regex, facets, limit, offset, order, chunk_size, cancel, emit,
+            &searcher, &regex, facets, limit, offset, order, chunk_size, cancel, emit, bold_only,
+            ranges,
         )
     }
 
@@ -18742,18 +23342,40 @@ impl SearchEngine {
         raw: String,
         facets: Vec<String>,
         cancellation: &UserRegexCancellationToken,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<CountResult> {
+        if cancellation.is_cancelled() {
+            Self::user_regex(&raw)?;
+            anyhow::bail!(crate::user_regex::CANCELLED);
+        }
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
-            let outcome = self.user_regex_line_outcome(&searcher, &regex, &facets, cancellation)?;
+            let outcome = self.user_regex_line_outcome(
+                &searcher,
+                &regex,
+                &facets,
+                cancellation,
+                bold_only.unwrap_or(false),
+                &ranges,
+            )?;
             return Ok(CountResult {
                 count: outcome.count(),
                 truncated: outcome.truncated,
             });
         }
-        let (query, truncated, _) =
-            self.user_regex_term_query(&searcher, &regex, &facets, &cancellation.flag)?;
+        let (query, truncated, _) = self.user_regex_term_query(
+            &searcher,
+            &regex,
+            &facets,
+            &cancellation.flag,
+            bold_only.unwrap_or(false),
+            &ranges,
+        )?;
         let count = Self::user_regex_checked(&cancellation.flag, searcher.search(&*query, &Count))?;
         Ok(CountResult {
             count: count as u32,
@@ -18767,18 +23389,40 @@ impl SearchEngine {
         raw: String,
         facets: Vec<String>,
         cancellation: &UserRegexCancellationToken,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<BookCountResult> {
+        if cancellation.is_cancelled() {
+            Self::user_regex(&raw)?;
+            anyhow::bail!(crate::user_regex::CANCELLED);
+        }
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
         if regex.kind == crate::user_regex::RegexKind::Line {
-            let outcome = self.user_regex_line_outcome(&searcher, &regex, &facets, cancellation)?;
+            let outcome = self.user_regex_line_outcome(
+                &searcher,
+                &regex,
+                &facets,
+                cancellation,
+                bold_only.unwrap_or(false),
+                &ranges,
+            )?;
             return Ok(BookCountResult {
                 counts: outcome.book_counts.clone(),
                 truncated: outcome.truncated,
             });
         }
-        let (query, truncated, _) =
-            self.user_regex_term_query(&searcher, &regex, &facets, &cancellation.flag)?;
+        let (query, truncated, _) = self.user_regex_term_query(
+            &searcher,
+            &regex,
+            &facets,
+            &cancellation.flag,
+            bold_only.unwrap_or(false),
+            &ranges,
+        )?;
         let counts = Self::user_regex_checked(
             &cancellation.flag,
             searcher.search(&*query, &BookCountCollector),
@@ -18795,22 +23439,43 @@ impl SearchEngine {
         facets: Vec<String>,
         facet_prefix: String,
         cancellation: &UserRegexCancellationToken,
+        bold_only: Option<bool>,
+        line_ranges: Option<Vec<BookLineRange>>,
     ) -> Result<FacetCountsResult> {
+        if cancellation.is_cancelled() {
+            Self::user_regex(&raw)?;
+            anyhow::bail!(crate::user_regex::CANCELLED);
+        }
+        let ranges =
+            crate::line_ranges::LineRanges::new(line_ranges.as_deref().unwrap_or_default())?;
+
         let regex = Self::user_regex(&raw)?;
         let searcher = self.index_reader.searcher();
-        let (query, truncated): (Box<dyn Query>, bool) = if regex.kind
-            == crate::user_regex::RegexKind::Line
-        {
-            let outcome = self.user_regex_line_outcome(&searcher, &regex, &facets, cancellation)?;
-            (
-                Box::new(crate::user_regex::HitSetQuery::new(&searcher, &outcome)),
-                outcome.truncated,
-            )
-        } else {
-            let (query, truncated, _) =
-                self.user_regex_term_query(&searcher, &regex, &facets, &cancellation.flag)?;
-            (query, truncated)
-        };
+        let (query, truncated): (Box<dyn Query>, bool) =
+            if regex.kind == crate::user_regex::RegexKind::Line {
+                let outcome = self.user_regex_line_outcome(
+                    &searcher,
+                    &regex,
+                    &facets,
+                    cancellation,
+                    bold_only.unwrap_or(false),
+                    &ranges,
+                )?;
+                (
+                    Box::new(crate::user_regex::HitSetQuery::new(&searcher, &outcome)),
+                    outcome.truncated,
+                )
+            } else {
+                let (query, truncated, _) = self.user_regex_term_query(
+                    &searcher,
+                    &regex,
+                    &facets,
+                    &cancellation.flag,
+                    bold_only.unwrap_or(false),
+                    &ranges,
+                )?;
+                (query, truncated)
+            };
         let mut collector = FacetCollector::for_field("topics");
         collector.add_facet(&facet_prefix);
         let counts =
@@ -18848,19 +23513,24 @@ impl SearchEngine {
         searcher: &'a Searcher,
         facets: &[String],
         cancel: &'a std::sync::atomic::AtomicBool,
+        bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<crate::user_regex::LineSearch<'a>> {
+        self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
         let (order_epoch, order) = self.order_tables()?;
         Ok(crate::user_regex::LineSearch {
             searcher,
             schema: &self.schema,
-            scope: (!facets.is_empty())
-                .then(|| self.facet_filter_query(facets))
+            scope: (!facets.is_empty() || !ranges.is_empty())
+                .then(|| self.facet_filter_query(facets, ranges))
                 .transpose()?,
             facets: facets.to_vec(),
+            ranges: Arc::clone(ranges),
             cancel,
             max_hits: crate::user_regex::MAX_LINE_HITS,
             order,
             order_epoch,
+            bold_only,
         })
     }
 
@@ -18870,8 +23540,11 @@ impl SearchEngine {
         regex: &crate::user_regex::UserRegex,
         facets: &[String],
         cancellation: &UserRegexCancellationToken,
+        bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<Arc<crate::user_regex::LineOutcome>> {
-        let ctx = self.user_regex_line_search(searcher, facets, &cancellation.flag)?;
+        let ctx =
+            self.user_regex_line_search(searcher, facets, &cancellation.flag, bold_only, ranges)?;
         let outcome = crate::user_regex::run_line_search(&ctx, regex, None, &mut |_| true)?;
         anyhow::ensure!(!cancellation.is_cancelled(), crate::user_regex::CANCELLED);
         outcome.ok_or_else(|| anyhow::anyhow!(crate::user_regex::CANCELLED))
@@ -18886,8 +23559,11 @@ impl SearchEngine {
         regex: &crate::user_regex::UserRegex,
         facets: &[String],
         cancel: &Arc<std::sync::atomic::AtomicBool>,
+        bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<UserRegexTermQuery> {
-        let text_field = self.schema.get_field("text")?;
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
         let single = regex.parts.len() == 1;
         let (max_terms, budget) = if single {
             (USER_REGEX_WORD_MAX_TERMS, SINGLE_WORD_POSTINGS_BUDGET)
@@ -18906,8 +23582,8 @@ impl SearchEngine {
             truncated |= found.truncated;
             sets.push(found.terms);
         }
-        let facets_query = (!facets.is_empty())
-            .then(|| self.facet_filter_query(facets))
+        let facets_query = (!facets.is_empty() || !ranges.is_empty())
+            .then(|| self.facet_filter_query(facets, ranges))
             .transpose()?;
         let terms_of = |set: &Vec<String>| -> Vec<Term> {
             set.iter()
@@ -18935,6 +23611,7 @@ impl SearchEngine {
                 &words,
                 &vec![0; n - 1],
                 facets_query.as_deref(),
+                ranges,
             )?
         };
         let query: Box<dyn Query> = match facets_query {
@@ -18964,6 +23641,8 @@ impl SearchEngine {
         chunk_size: u32,
         cancel: &Arc<std::sync::atomic::AtomicBool>,
         emit: &mut dyn FnMut(UserRegexStreamUpdate) -> bool,
+        bold_only: bool,
+        ranges: &Arc<crate::line_ranges::LineRanges>,
     ) -> Result<()> {
         use std::sync::atomic::Ordering;
         let kind = regex.kind.api();
@@ -18987,14 +23666,21 @@ impl SearchEngine {
             done,
             cancelled,
         };
-        let built = self.user_regex_term_query(searcher, regex, facets, cancel);
+        let built = self.user_regex_term_query(searcher, regex, facets, cancel, bold_only, ranges);
         if cancel.load(Ordering::Relaxed) {
             emit(event(Vec::new(), None, false, true, true));
             return Ok(());
         }
         let (query, truncated, sets) = built?;
-        let text_field = self.schema.get_field("text")?;
-        let top = TopDocs::with_limit(limit.max(1) as usize).and_offset(offset as usize);
+        let text_field =
+            self.search_text_field(&SearchText::new(false, false).in_bold(Some(bold_only)))?;
+        let page = crate::request_limits::Page::new(limit, offset)?;
+        // An empty page still counts; it ranks one hit from the start, never `offset` deep.
+        let top = TopDocs::with_limit(page.limit.max(1)).and_offset(if page.is_empty() {
+            0
+        } else {
+            page.offset
+        });
         let collected = match self.order_sort(order)?.1 {
             Some(sort) => {
                 let top = top.order_by((sort, Order::Asc));
@@ -19164,18 +23850,26 @@ impl SegmentCollector for BookCountSegmentCollector {
             .collect();
         let mut result = HashMap::with_capacity(hits.len());
         let mut counts = hits.iter().map(|&(_, count)| count);
+        let ords: Vec<u64> = hits.iter().map(|&(term_ord, _)| term_ord).collect();
+        let mut invalid_utf8 = false;
         // One sequential pass over the dictionary: `ord_to_str` per ordinal
         // re-seeks the sstable and dominated the whole count.
-        col.dictionary().sorted_ords_to_term_cb(
-            hits.iter().map(|&(term_ord, _)| term_ord),
-            |bytes| {
-                let path = std::str::from_utf8(bytes).map_err(|_| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, "Not valid utf-8")
-                })?;
-                result.insert(path.to_owned(), counts.next().unwrap_or(0));
-                Ok(())
-            },
-        )?;
+        col.dictionary().sorted_ords_to_term_cb(&ords, |bytes| {
+            if invalid_utf8 {
+                return;
+            }
+            match std::str::from_utf8(bytes) {
+                Ok(path) => {
+                    result.insert(path.to_owned(), counts.next().unwrap_or(0));
+                }
+                Err(_) => invalid_utf8 = true,
+            }
+        })?;
+        if invalid_utf8 {
+            return Err(
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "Not valid utf-8").into(),
+            );
+        }
         Ok(result)
     }
 }
@@ -19192,8 +23886,8 @@ enum GroupSort {
     ScoreDesc(Arc<OrderTables>),
 }
 
-/// `(sort_val, tie, address, id)`: `tie` is unique per document and breaks ties
-/// deterministically; `id` names the representative.
+/// `(sort_val, tie, address, id)`, compared in that order: `tie` breaks most ties and the
+/// address the rest (ids repeat across books); `id` names the representative.
 type GroupEntry = (u64, u64, DocAddress, u64);
 
 /// צבירת קבוצה אחת: מונה, הנציג הטוב ביותר, ועד [`MERGED_SIBLINGS_CAP`]
@@ -19215,14 +23909,14 @@ impl GroupAcc {
 
     fn push(&mut self, mut entry: GroupEntry) {
         self.count += 1;
-        if (entry.0, entry.1) < (self.best.0, self.best.1) {
+        if (entry.0, entry.1, entry.2) < (self.best.0, self.best.1, self.best.2) {
             std::mem::swap(&mut self.best, &mut entry);
         }
         Self::insert_capped(&mut self.siblings, entry);
     }
 
     fn insert_capped(siblings: &mut Vec<GroupEntry>, entry: GroupEntry) {
-        let pos = siblings.partition_point(|s| (s.0, s.1) <= (entry.0, entry.1));
+        let pos = siblings.partition_point(|s| (s.0, s.1, s.2) <= (entry.0, entry.1, entry.2));
         if pos < MERGED_SIBLINGS_CAP {
             siblings.insert(pos, entry);
             siblings.truncate(MERGED_SIBLINGS_CAP);
@@ -19237,8 +23931,9 @@ impl GroupAcc {
 /// את חבריה המוקדמים — שניהם תחת אותו דגל `truncated`.
 struct BoundedGroups {
     groups: HashMap<(u8, u64), GroupAcc>,
-    /// אינדקס המיון: `(sort_val, id)` של הנציג הטוב + מפתח הקבוצה.
-    by_best: std::collections::BTreeSet<(u64, u64, (u8, u64))>,
+    /// ערימת-מקסימום של `(sort_val, id, address)` של הנציג הטוב + מפתח הקבוצה, לפינוי.
+    /// Built when the cap is first reached; an entry whose group's best changed since is stale.
+    worst: std::collections::BinaryHeap<(u64, u64, DocAddress, (u8, u64))>,
     truncated: bool,
 }
 
@@ -19246,7 +23941,7 @@ impl BoundedGroups {
     fn new() -> Self {
         Self {
             groups: HashMap::new(),
-            by_best: std::collections::BTreeSet::new(),
+            worst: std::collections::BinaryHeap::new(),
             truncated: false,
         }
     }
@@ -19254,12 +23949,11 @@ impl BoundedGroups {
     /// מסמך בודד (מסלול האיסוף פר-סגמנט).
     fn add_entry(&mut self, key: (u8, u64), entry: GroupEntry) {
         if let Some(acc) = self.groups.get_mut(&key) {
-            let old_best = (acc.best.0, acc.best.1, key);
+            let old_best = acc.best;
             acc.push(entry);
-            let new_best = (acc.best.0, acc.best.1, key);
-            if new_best != old_best {
-                self.by_best.remove(&old_best);
-                self.by_best.insert(new_best);
+            if acc.best != old_best && !self.worst.is_empty() {
+                let best = (acc.best.0, acc.best.1, acc.best.2, key);
+                self.push_worst(best);
             }
             return;
         }
@@ -19267,21 +23961,56 @@ impl BoundedGroups {
     }
 
     fn insert_group(&mut self, key: (u8, u64), acc: GroupAcc) {
-        let best = (acc.best.0, acc.best.1, key);
+        let best = (acc.best.0, acc.best.1, acc.best.2, key);
         if self.groups.len() >= GROUP_COLLECTOR_MAX_GROUPS {
             self.truncated = true;
+            if self.worst.is_empty() {
+                // Slack for stale entries, dropped in place when it fills.
+                let mut entries = Vec::with_capacity(self.groups.len() + self.groups.len() / 4);
+                entries.extend(
+                    self.groups
+                        .iter()
+                        .map(|(key, acc)| (acc.best.0, acc.best.1, acc.best.2, *key)),
+                );
+                self.worst = entries.into();
+            }
+            while let Some(top) = self.worst.peek() {
+                if Self::is_current(&self.groups, top) {
+                    break;
+                }
+                self.worst.pop();
+            }
             let worst = *self
-                .by_best
-                .last()
+                .worst
+                .peek()
                 .expect("cap > 0, so a full map has a worst group");
             if best >= worst {
                 return;
             }
-            self.by_best.remove(&worst);
-            self.groups.remove(&worst.2);
+            self.worst.pop();
+            self.groups.remove(&worst.3);
+            self.push_worst(best);
         }
-        self.by_best.insert(best);
         self.groups.insert(key, acc);
+    }
+
+    fn push_worst(&mut self, best: (u64, u64, DocAddress, (u8, u64))) {
+        if self.worst.len() == self.worst.capacity() {
+            let groups = &self.groups;
+            let mut entries = std::mem::take(&mut self.worst).into_vec();
+            entries.retain(|entry| Self::is_current(groups, entry));
+            self.worst = entries.into();
+        }
+        self.worst.push(best);
+    }
+
+    fn is_current(
+        groups: &HashMap<(u8, u64), GroupAcc>,
+        entry: &(u64, u64, DocAddress, (u8, u64)),
+    ) -> bool {
+        groups
+            .get(&entry.3)
+            .is_some_and(|acc| (acc.best.0, acc.best.1, acc.best.2) == (entry.0, entry.1, entry.2))
     }
 }
 
@@ -19322,6 +24051,7 @@ struct CallbackSink<'a, T>(&'a mut dyn FnMut(T) -> bool);
 #[cfg(any(feature = "flutter-bridge", test))]
 impl<T> CallbackSink<'_, T> {
     fn add(&mut self, update: T) -> Result<(), ()> {
+        let _emit = crate::request_trace::stage(crate::request_trace::Stage::Emit);
         if (self.0)(update) {
             Ok(())
         } else {
@@ -19330,9 +24060,13 @@ impl<T> CallbackSink<'_, T> {
     }
 }
 
+/// Hits in a stream's first chunk: about a screenful, hydrated before the rest.
+#[cfg(any(feature = "flutter-bridge", test))]
+const FIRST_CHUNK: usize = 10;
+
 #[cfg(any(feature = "flutter-bridge", test))]
 fn result_chunks<T>(items: &[T], chunk_size: usize) -> impl Iterator<Item = &[T]> {
-    let first_size = chunk_size.max(1);
+    let first_size = chunk_size.clamp(1, FIRST_CHUNK);
     #[cfg(test)]
     let first_size = std::env::var("OTZARIA_PERF_FIRST_CHUNK")
         .ok()
@@ -19348,9 +24082,17 @@ const GROUP_CACHE_BYTES: usize = 8 << 20;
 
 type GroupCacheKey = (PageKey, u8, u8, u64);
 
+/// A grouped search's groups, with its per-book counts when a stream counted them.
+struct CachedGroups {
+    page: Arc<GroupedPage>,
+    book_counts: Option<Arc<HashMap<String, u32>>>,
+    bytes: usize,
+}
+
 struct GroupCache(
-    Mutex<LruCache<GroupCacheKey, Arc<GroupedPage>>>,
+    Mutex<LruCache<GroupCacheKey, CachedGroups>>,
     std::sync::atomic::AtomicU64,
+    Mutex<page_cache::RetiredSnapshots>,
 );
 
 #[frb(ignore)]
@@ -19359,34 +24101,76 @@ impl Default for GroupCache {
         Self(
             Mutex::new(LruCache::new(NonZeroUsize::new(4).unwrap())),
             std::sync::atomic::AtomicU64::default(),
+            Mutex::default(),
         )
     }
 }
 
 impl GroupCache {
-    fn get(&self, key: &GroupCacheKey) -> Option<Arc<GroupedPage>> {
-        self.0.lock().unwrap().get(key).cloned()
+    #[allow(clippy::type_complexity)]
+    fn get(
+        &self,
+        key: &GroupCacheKey,
+    ) -> Option<(Arc<GroupedPage>, Option<Arc<HashMap<String, u32>>>)> {
+        let mut cache = self.0.lock().unwrap();
+        let cached = cache.get(key);
+        crate::request_trace::cache(crate::request_trace::Cache::Groups, cached.is_some());
+        let cached = cached?;
+        Some((Arc::clone(&cached.page), cached.book_counts.clone()))
     }
 
-    fn put(&self, key: GroupCacheKey, page: Arc<GroupedPage>) {
-        let bytes = |page: &GroupedPage| {
-            page.reps.capacity() * std::mem::size_of::<GroupedRep>()
-                + page
-                    .reps
-                    .iter()
-                    .map(|rep| rep.siblings.capacity() * std::mem::size_of::<DocAddress>())
-                    .sum::<usize>()
-        };
-        if bytes(&page) > GROUP_CACHE_BYTES {
+    /// Counts that would not fit beside the groups are left out, never the groups.
+    fn put(
+        &self,
+        key: GroupCacheKey,
+        page: Arc<GroupedPage>,
+        mut book_counts: Option<Arc<HashMap<String, u32>>>,
+    ) {
+        let mut bytes = page.reps.capacity() * std::mem::size_of::<GroupedRep>()
+            + page
+                .reps
+                .iter()
+                .map(|rep| rep.siblings.capacity() * std::mem::size_of::<DocAddress>())
+                .sum::<usize>();
+        if bytes > GROUP_CACHE_BYTES {
             return;
+        }
+        let counts = book_counts
+            .as_deref()
+            .map_or(0, page_cache::book_counts_bytes);
+        if bytes + counts > GROUP_CACHE_BYTES {
+            book_counts = None;
+        } else {
+            bytes += counts;
         }
         let mut cache = self.0.lock().unwrap();
-        if key.3 != self.1.load(Ordering::Acquire) {
+        if key.3 != self.1.load(Ordering::Acquire) || self.2.lock().unwrap().has(key.0.snapshot()) {
             return;
         }
-        cache.put(key, page);
-        while cache.iter().map(|(_, page)| bytes(page)).sum::<usize>() > GROUP_CACHE_BYTES {
+        cache.put(
+            key,
+            CachedGroups {
+                page,
+                book_counts,
+                bytes,
+            },
+        );
+        while cache.iter().map(|(_, cached)| cached.bytes).sum::<usize>() > GROUP_CACHE_BYTES {
             cache.pop_lru();
+        }
+    }
+
+    /// Drops the groups of any index snapshot but `snapshot`.
+    fn retain_snapshot(&self, snapshot: u64) {
+        let mut cache = self.0.lock().unwrap();
+        self.2.lock().unwrap().unretire(snapshot);
+        let stale: Vec<GroupCacheKey> = cache
+            .iter()
+            .filter(|(key, _)| key.0.snapshot() != snapshot)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            cache.pop(&key);
         }
     }
 
@@ -19394,6 +24178,20 @@ impl GroupCache {
         let mut cache = self.0.lock().unwrap();
         self.1.fetch_add(1, Ordering::AcqRel);
         cache.clear();
+    }
+
+    /// See [`page_cache::RetiredSnapshots`].
+    fn retire(&self, snapshot: u64) {
+        let mut cache = self.0.lock().unwrap();
+        self.2.lock().unwrap().retire(snapshot);
+        let stale: Vec<GroupCacheKey> = cache
+            .iter()
+            .filter(|(key, _)| key.0.snapshot() == snapshot)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in stale {
+            cache.pop(&key);
+        }
     }
 }
 
@@ -19769,7 +24567,16 @@ impl SegmentCollector for BookFingerprintSegmentCollector {
 /// components (notably the delete file) are absent on healthy segments.
 fn segment_disk_bytes(index_path: &Path, meta: &SegmentMeta) -> Result<u64> {
     let mut bytes = 0u64;
-    for file in meta.list_files() {
+    for component in [
+        SegmentComponent::Postings,
+        SegmentComponent::Positions,
+        SegmentComponent::FastFields,
+        SegmentComponent::FieldNorms,
+        SegmentComponent::Terms,
+        SegmentComponent::Store,
+        SegmentComponent::Delete,
+    ] {
+        let file = meta.relative_path(component);
         match fs::metadata(index_path.join(&file)) {
             Ok(metadata) => bytes = bytes.saturating_add(metadata.len()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -19781,7 +24588,7 @@ fn segment_disk_bytes(index_path: &Path, meta: &SegmentMeta) -> Result<u64> {
 
 fn sized_segment_metas(
     index_path: &Path,
-    metas: Vec<SegmentMeta>,
+    metas: impl IntoIterator<Item = SegmentMeta>,
 ) -> Result<Vec<(u64, SegmentMeta)>> {
     metas
         .into_iter()
@@ -19795,42 +24602,136 @@ fn sized_segment_metas(
 #[derive(Debug)]
 struct SizeAwareMergePolicy {
     index_path: PathBuf,
+    index: Index,
+    reclaim: Arc<Mutex<Option<ActiveReclaim>>>,
+}
+
+#[derive(Debug)]
+struct ActiveReclaim {
+    id: SegmentId,
+    last_committed_opstamp: u64,
+}
+
+impl SizeAwareMergePolicy {
+    fn claim_reclaim(&self, metas: &[SegmentMeta], id: SegmentId) -> Result<bool> {
+        let mut reclaim = self.reclaim.lock().unwrap();
+        let committed = self.index.load_metas()?;
+        if !committed.segments.iter().any(|meta| meta.id() == id) {
+            return Ok(false);
+        }
+        if let Some(active) = reclaim.as_mut() {
+            // A running input is omitted from the policy's mergeable set. If it is
+            // back in the set, an unsuccessful merge has already released it.
+            if !metas.iter().any(|meta| meta.id() == active.id) {
+                if committed.segments.iter().any(|meta| meta.id() == active.id) {
+                    active.last_committed_opstamp = committed.opstamp;
+                    return Ok(false);
+                }
+                // A merge publishes at the existing opstamp. An intervening commit
+                // can instead remove a fully deleted input while the merge still
+                // needs it. In that case wait until Tantivy retires its files.
+                if committed.opstamp != active.last_committed_opstamp
+                    && self
+                        .index_path
+                        .join(format!("{}.idx", active.id.uuid_string()))
+                        .try_exists()?
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        *reclaim = Some(ActiveReclaim {
+            id,
+            last_committed_opstamp: committed.opstamp,
+        });
+        Ok(true)
+    }
 }
 
 impl MergePolicy for SizeAwareMergePolicy {
     fn compute_merge_candidates(&self, metas: &[SegmentMeta]) -> Vec<MergeCandidate> {
-        if metas.len() <= MAX_SEGMENTS_AFTER_OPTIMIZE {
-            return Vec::new();
-        }
-        let sized = match sized_segment_metas(&self.index_path, metas.to_vec()) {
+        let check_smallest_level = metas.len() > MAX_SEGMENTS_AFTER_OPTIMIZE;
+        let candidates = metas.iter().filter(|meta| {
+            check_smallest_level || can_reclaim_segment(BACKGROUND_RECLAIM_MAX_BYTES, meta)
+        });
+        let sized = match sized_segment_metas(&self.index_path, candidates.cloned()) {
             Ok(sized) => sized,
             Err(err) => {
                 warn!("background merge: cannot measure segment sizes: {err:#}");
                 return Vec::new();
             }
         };
-        select_smallest_level(&sized)
+        if sized.is_empty() {
+            return Vec::new();
+        }
+        let max_docs = crate::memory_budget::merge_doc_limit(crate::memory_budget::merge_memory());
+        if let Some(id) = select_deleted_to_reclaim(&sized, BACKGROUND_RECLAIM_MAX_BYTES, max_docs)
+        {
+            match self.claim_reclaim(metas, id) {
+                Ok(true) => return vec![MergeCandidate(vec![id])],
+                Ok(false) => return Vec::new(),
+                Err(err) => warn!("background merge: cannot check committed segments: {err:#}"),
+            }
+        }
+        select_smallest_level(&sized, max_docs)
             .map(|ids| vec![MergeCandidate(ids)])
             .unwrap_or_default()
     }
 }
 
+fn is_delete_heavy(meta: &SegmentMeta) -> bool {
+    meta.max_doc() > 0
+        && f64::from(meta.num_deleted_docs()) / f64::from(meta.max_doc())
+            > OPTIMIZE_COMPACT_DELETE_RATIO
+}
+
+fn estimated_deleted_bytes(bytes: u64, meta: &SegmentMeta) -> u128 {
+    u128::from(bytes) * u128::from(meta.num_deleted_docs()) / u128::from(meta.max_doc())
+}
+
+fn can_reclaim_segment(bytes: u64, meta: &SegmentMeta) -> bool {
+    bytes <= BACKGROUND_RECLAIM_MAX_BYTES
+        && meta.num_deleted_docs() > 0
+        && (1..=BACKGROUND_RECLAIM_MAX_DOCS).contains(&meta.max_doc())
+        && (is_delete_heavy(meta)
+            || estimated_deleted_bytes(bytes, meta)
+                >= u128::from(BACKGROUND_RECLAIM_MIN_ESTIMATED_BYTES))
+}
+
+/// Choose the eligible input with the largest estimated disk saving. Tantivy rewrites it
+/// separately on its merge pool while searches continue reading committed segments.
+fn select_deleted_to_reclaim(
+    sized_metas: &[(u64, SegmentMeta)],
+    max_bytes: u64,
+    max_docs: u64,
+) -> Option<SegmentId> {
+    sized_metas
+        .iter()
+        .filter(|(bytes, meta)| {
+            *bytes <= max_bytes
+                && u64::from(meta.max_doc()) <= max_docs
+                && can_reclaim_segment(*bytes, meta)
+        })
+        .max_by_key(|(bytes, meta)| estimated_deleted_bytes(*bytes, meta))
+        .map(|(_, meta)| meta.id())
+}
+
 /// Pick one merge at a time. Reclaim a delete-heavy segment on its own, then
 /// combine the smallest healthy segments only if their byte sizes are close.
-fn select_segments_to_compact(sized_metas: &[(u64, SegmentMeta)]) -> Option<Vec<SegmentId>> {
+/// Nothing is chosen whose documents exceed `max_docs`.
+fn select_segments_to_compact(
+    sized_metas: &[(u64, SegmentMeta)],
+    max_docs: u64,
+) -> Option<Vec<SegmentId>> {
     if let Some((_, meta)) = sized_metas
         .iter()
-        .filter(|(_, meta)| {
-            meta.max_doc() > 0
-                && f64::from(meta.num_deleted_docs()) / f64::from(meta.max_doc())
-                    > OPTIMIZE_COMPACT_DELETE_RATIO
-        })
+        .filter(|(_, meta)| u64::from(meta.max_doc()) <= max_docs && is_delete_heavy(meta))
         .min_by_key(|(bytes, _)| *bytes)
     {
         return Some(vec![meta.id()]);
     }
 
-    select_level_to_compact(sized_metas)
+    select_level_to_compact(sized_metas, max_docs)
 }
 
 fn sorted_by_size(sized_metas: &[(u64, SegmentMeta)]) -> Vec<&(u64, SegmentMeta)> {
@@ -19865,15 +24766,45 @@ fn size_levels(by_size: &[&(u64, SegmentMeta)]) -> Vec<Range<usize>> {
 /// alternative is rewriting the same data over several rounds of the loop.
 fn take_from_level(
     total: usize,
-    by_size: &[&(u64, SegmentMeta)],
-    level: Range<usize>,
-) -> Vec<SegmentId> {
-    let room = total - MAX_SEGMENTS_AFTER_OPTIMIZE + 1;
-    let take = level.len().min(room);
-    by_size[level.start..level.start + take]
-        .iter()
-        .map(|(_, meta)| meta.id())
-        .collect()
+    level: &[&(u64, SegmentMeta)],
+    max_docs: u64,
+) -> Option<Vec<SegmentId>> {
+    if level.len() < 2 {
+        return None;
+    }
+    let max_segments = total - MAX_SEGMENTS_AFTER_OPTIMIZE + 1;
+    if max_docs == u64::MAX {
+        return Some(
+            level
+                .iter()
+                .take(max_segments)
+                .map(|(_, meta)| meta.id())
+                .collect(),
+        );
+    }
+
+    // Start with the smallest on-disk segment that has a feasible partner.
+    // Starting with any earlier segment could rule out every merge in this level.
+    let mut smallest_later_doc_count = u64::MAX;
+    let mut first = None;
+    for (offset, (_, meta)) in level.iter().enumerate().rev() {
+        let docs = u64::from(meta.max_doc());
+        if smallest_later_doc_count <= max_docs && docs <= max_docs - smallest_later_doc_count {
+            first = Some(offset);
+        }
+        smallest_later_doc_count = smallest_later_doc_count.min(docs);
+    }
+    let mut remaining = max_docs;
+    Some(
+        level[first?..]
+            .iter()
+            .filter_map(|(_, meta)| {
+                remaining = remaining.checked_sub(u64::from(meta.max_doc()))?;
+                Some(meta.id())
+            })
+            .take(max_segments)
+            .collect(),
+    )
 }
 
 /// What the writer merges on its own, in a background thread, while someone is
@@ -19881,13 +24812,16 @@ fn take_from_level(
 /// combine. Nothing above that level is ever rewritten unasked — a user who
 /// adds a book to a library of large segments would otherwise pay gigabytes of
 /// rewriting for it, which is the property #21 added.
-fn select_smallest_level(sized_metas: &[(u64, SegmentMeta)]) -> Option<Vec<SegmentId>> {
+fn select_smallest_level(
+    sized_metas: &[(u64, SegmentMeta)],
+    max_docs: u64,
+) -> Option<Vec<SegmentId>> {
     if sized_metas.len() <= MAX_SEGMENTS_AFTER_OPTIMIZE {
         return None;
     }
     let by_size = sorted_by_size(sized_metas);
     let smallest = size_levels(&by_size).into_iter().next()?;
-    (smallest.len() >= 2).then(|| take_from_level(sized_metas.len(), &by_size, smallest))
+    take_from_level(sized_metas.len(), &by_size[smallest], max_docs)
 }
 
 /// What `optimize` compacts when it is asked to, which is more than the
@@ -19902,7 +24836,10 @@ fn select_smallest_level(sized_metas: &[(u64, SegmentMeta)]) -> Option<Vec<Segme
 /// index can settle above the target. That is deliberate: the alternative is
 /// rewriting healthy large segments to retire one or two, and `optimize`
 /// documents its target as soft for exactly that reason.
-fn select_level_to_compact(sized_metas: &[(u64, SegmentMeta)]) -> Option<Vec<SegmentId>> {
+fn select_level_to_compact(
+    sized_metas: &[(u64, SegmentMeta)],
+    max_docs: u64,
+) -> Option<Vec<SegmentId>> {
     if sized_metas.len() <= MAX_SEGMENTS_AFTER_OPTIMIZE {
         return None;
     }
@@ -19914,7 +24851,9 @@ fn select_level_to_compact(sized_metas: &[(u64, SegmentMeta)]) -> Option<Vec<Seg
             level.len() > MAX_SEGMENTS_AFTER_OPTIMIZE
         };
         if worth_rewriting {
-            return Some(take_from_level(sized_metas.len(), &by_size, level));
+            if let Some(ids) = take_from_level(sized_metas.len(), &by_size[level], max_docs) {
+                return Some(ids);
+            }
         }
     }
     None

@@ -44,6 +44,37 @@ class _PreparedPattern {
 Future<void> main() async {
   final skipReason = await initNativeEngine();
 
+  test('PDF selects complete lines before falling back to the page', () {
+    final pattern = _pattern('hello world');
+    List<String> words(String text) => [
+      for (final match in pattern.matcher!.findPdfWordMatches(
+        data: text,
+        requireTokenBoundaries: pattern.wordBoundaryEligible,
+      ))
+        text.substring(match.start, match.end),
+    ];
+
+    expect(words('😀 <Hello> world\r\nhello alone'), ['Hello', 'world']);
+    expect(words('😀 <Hello>\r\nworld'), ['Hello', 'world']);
+    expect(words('Hello alone\nhello again'), isEmpty);
+  }, skip: skipReason ?? false);
+
+  test('PDF word threshold counts distinct query words', () {
+    final pattern = _pattern('hello hello world');
+    const text = 'hello hello\nworld';
+    final matches = pattern.matcher!.findPdfWordMatches(
+      data: text,
+      requireTokenBoundaries: pattern.wordBoundaryEligible,
+      wordMatchMode: WordMatchMode.atLeast,
+      wordMatchCount: 2,
+    );
+    expect(matches.map((m) => text.substring(m.start, m.end)), [
+      'hello',
+      'hello',
+      'world',
+    ]);
+  }, skip: skipReason ?? false);
+
   group('generateHighlightPattern', () {
     test('מילה בודדת נתפסת בטקסט נקי ובטקסט מנוקד', () {
       final hl = _pattern('כל');
@@ -125,10 +156,20 @@ Future<void> main() async {
       expect(regex.hasMatch('היה זה כל דבר נוסף היום טוב'), isFalse);
     });
 
-    test('ערך מרווח יחיד חל כברירת מחדל על כל הפערים', () {
+    test('מרווח מותאם מורחב משנה רק את הפער שנבחר', () {
       final hl = _pattern('אמר שמעון לקיש', spacing: {'0-1': '1'});
       final regex = _PreparedPattern(hl);
-      expect(regex.hasMatch('אמר רבי שמעון בן לקיש'), isTrue);
+      expect(regex.hasMatch('אמר רבי שמעון לקיש'), isTrue);
+      expect(regex.hasMatch('אמר רבי שמעון בן לקיש'), isFalse);
+      expect(regex.hasMatch('אמר רבי אחר שמעון לקיש'), isFalse);
+    });
+
+    test('מרווח מותאם מצומצם משאיר את המרחק הכללי בפערים האחרים', () {
+      final hl = _pattern('אמר שמעון לקיש', distance: 2, spacing: {'0-1': '0'});
+      final regex = _PreparedPattern(hl);
+      expect(regex.hasMatch('אמר שמעון בן רבי לקיש'), isTrue);
+      expect(regex.hasMatch('אמר רבי שמעון לקיש'), isFalse);
+      expect(regex.hasMatch('אמר שמעון בן רבי אחר לקיש'), isFalse);
     });
 
     test('searchDistance גלובלי מתנהג כמו מרווח מותאם', () {

@@ -5,6 +5,8 @@ use tantivy::schema::document::ReferenceValueLeaf;
 use tantivy::schema::{Facet, Field, Schema, Value};
 use tantivy::TantivyDocument;
 
+use crate::memory_budget::{preparation_workers, SystemMemory};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PreparationPolicy {
     pub book_workers: usize,
@@ -13,6 +15,7 @@ pub(crate) struct PreparationPolicy {
     pub document_bytes: usize,
     pub window_lines: usize,
     pub window_bytes: usize,
+    pub allow_full_book: bool,
 }
 
 impl PreparationPolicy {
@@ -33,6 +36,7 @@ impl PreparationPolicy {
                 document_bytes: 2 << 20,
                 window_lines: 256,
                 window_bytes: 1 << 20,
+                allow_full_book: false,
             }
         } else {
             let cpu_threads = if mobile {
@@ -47,6 +51,7 @@ impl PreparationPolicy {
                 document_bytes: if mobile { 16 << 20 } else { 64 << 20 },
                 window_lines: if mobile { 2_048 } else { 16_384 },
                 window_bytes: if mobile { 2 << 20 } else { 16 << 20 },
+                allow_full_book: true,
             }
         }
     }
@@ -54,7 +59,54 @@ impl PreparationPolicy {
     pub(crate) fn reservation(self) -> usize {
         self.text_bytes + self.document_bytes
     }
+
+    /// Whether a book this size takes the whole-book path: bounded by bytes and rows.
+    pub(crate) fn full_book(self, text: &[u8]) -> bool {
+        self.allow_full_book
+            && text.len() <= self.text_bytes
+            && text
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .take(65_536)
+                .count()
+                < 65_536
+    }
+
+    /// What a read book's preparation holds beyond its reservation: copies of the whole
+    /// book, or of one window that may end in its longest line, plus a SQLite connection.
+    /// Source capacity the book left unused absorbs part of it.
+    pub(crate) fn transient_bytes(self, text_len: usize, max_line: usize, full: bool) -> usize {
+        let copies = if full {
+            FULL_BOOK_COPIES.saturating_mul(text_len)
+        } else {
+            let window = text_len.min(self.window_bytes.saturating_add(max_line));
+            WINDOW_COPIES
+                .saturating_mul(window)
+                .saturating_add(LINE_DOCUMENT_COPIES.saturating_mul(max_line.min(text_len)))
+        };
+        copies
+            .saturating_add(SQLITE_CONNECTION_BYTES)
+            .saturating_sub(self.text_bytes.saturating_sub(text_len))
+    }
+
+    pub(crate) fn limited_by(mut self, memory: Option<SystemMemory>) -> Option<Self> {
+        self.book_workers = preparation_workers(self.book_workers, self.reservation(), memory);
+        if self.book_workers > 0 {
+            return Some(self);
+        }
+        let streaming = Self::new(true, 1);
+        (preparation_workers(1, streaming.reservation(), memory) > 0).then_some(streaming)
+    }
 }
+
+/// Plain, vocalized and semantic text of every line of a whole-book preparation.
+const FULL_BOOK_COPIES: usize = 3;
+/// Raw, plain, vocalized and semantic text of a streamed window.
+const WINDOW_COPIES: usize = 4;
+/// The stored plain and vocalized text of the longest line's document, built before it spills.
+const LINE_DOCUMENT_COPIES: usize = 2;
+/// A scan connection's page cache (`line_source::PAGE_CACHE_KIB`) and its statements.
+pub(crate) const SQLITE_CONNECTION_BYTES: usize = 9 << 20;
 
 /// Leave CPU capacity for searches, rendering and the writer. Pools have four
 /// reusable sizes, so repeated engine creation never creates another CPU pool.
@@ -237,6 +289,12 @@ impl TextBuffer {
         self.len() == 0
     }
 
+    /// The text when it is held in memory, unchecked.
+    pub(crate) fn memory_bytes(&self) -> Option<&[u8]> {
+        (self.file.is_none() && self.fingerprints.is_none())
+            .then(|| &self.memory[self.skip as usize..])
+    }
+
     pub(crate) fn as_str(&self) -> Result<Option<&str>> {
         if self.file.is_some() || self.fingerprints.is_some() {
             return Ok(None);
@@ -345,6 +403,12 @@ impl DocumentSpool {
                     self.file.write_all(&[3, u8::from(value)])?;
                     bytes += 1;
                 }
+                Some(ReferenceValueLeaf::PreTokStr(value)) => {
+                    // טוקנים מסוננים חייבים לשמור מיקומים גם כשספר גדול נכתב
+                    // לסליל זמני; טוקניזציה מחדש של הטקסט תאבד את היקף העיצוב.
+                    self.file.write_all(&[4])?;
+                    bytes += write_string(&mut self.file, &serde_json::to_string(&value)?)?;
+                }
                 other => anyhow::bail!("unsupported prepared text-book field: {other:?}"),
             }
         }
@@ -382,6 +446,10 @@ impl DocumentSpool {
                         reader.read_exact(&mut tag)?;
                         document.add_bool(field, tag[0] != 0);
                     }
+                    4 => document.add_pre_tokenized_text(
+                        field,
+                        serde_json::from_str(&read_string(&mut reader)?)?,
+                    ),
                     tag => anyhow::bail!("invalid prepared text-book field tag {tag}"),
                 }
             }
@@ -476,6 +544,49 @@ mod tests {
             assert_eq!(mobile.reservation(), 24 << 20);
             assert_eq!(writer_threads(false, cores, true), 1);
         }
+    }
+
+    #[test]
+    fn preparation_uses_streaming_or_refuses_to_start_when_memory_is_low() {
+        let normal = PreparationPolicy::for_platform(false, 16, false);
+        let streaming = PreparationPolicy::for_platform(true, 16, false);
+        let memory = |available| Some(SystemMemory { available });
+        assert_eq!(normal.limited_by(None), Some(normal));
+        let budget = normal.limited_by(memory(800 << 20)).unwrap();
+        assert_eq!(budget.book_workers, 2);
+        assert!(budget.allow_full_book);
+        assert_eq!(normal.limited_by(memory(64 << 20)), Some(streaming));
+        assert_eq!(normal.limited_by(memory(0)), None);
+        assert_eq!(streaming.limited_by(memory((12 << 20) - 1)), None);
+    }
+
+    #[test]
+    fn transient_estimates_cover_copies_beyond_unused_source_capacity() {
+        let normal = PreparationPolicy::for_platform(false, 16, false);
+        let economy = PreparationPolicy::for_platform(true, 16, false);
+        // A small book's copies fit in the source capacity it did not use.
+        assert_eq!(normal.transient_bytes(1 << 20, 100, true), 0);
+        assert_eq!(
+            normal.transient_bytes(32 << 20, 100, true),
+            3 * (32 << 20) + SQLITE_CONNECTION_BYTES
+        );
+        // Streaming bounds the copies by a window, unless one line outgrows it.
+        assert!(
+            normal.transient_bytes(32 << 20, 100, false)
+                < normal.transient_bytes(32 << 20, 100, true)
+        );
+        let line = 20 << 20;
+        assert_eq!(
+            economy.transient_bytes(line + 10, line, false),
+            4 * (line + 10) + 2 * line + SQLITE_CONNECTION_BYTES
+        );
+        assert!(economy.transient_bytes(64 << 20, 10, false) < 16 << 20);
+        let text = "שורה\n".repeat(10);
+        assert!(normal.full_book(text.as_bytes()));
+        assert!(!economy.full_book(text.as_bytes()));
+        assert!(!normal.full_book("\n".repeat(65_536).as_bytes()));
+        assert!(normal.full_book("\n".repeat(65_535).as_bytes()));
+        assert!(!normal.full_book(&vec![b'x'; (32 << 20) + 1]));
     }
 
     #[test]

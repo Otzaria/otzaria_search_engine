@@ -70,6 +70,8 @@ fn zero_size_pages_preserve_counts_for_all_orders_groups_and_offsets() {
                                     false,
                                     grouping,
                                     None,
+                                    None,
+                                    None,
                                 )
                                 .unwrap()
                         } else {
@@ -83,6 +85,8 @@ fn zero_size_pages_preserve_counts_for_all_orders_groups_and_offsets() {
                                     vocalized,
                                     false,
                                     grouping,
+                                    None,
+                                    None,
                                     None,
                                 )
                                 .unwrap()
@@ -118,6 +122,8 @@ fn zero_size_pages_count_empty_and_filtered_queries_without_panicking() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         let fuzzy = engine
@@ -130,6 +136,8 @@ fn zero_size_pages_count_empty_and_filtered_queries_without_panicking() {
                 ResultsOrder::Relevance,
                 false,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -151,6 +159,8 @@ fn zero_size_pages_count_empty_and_filtered_queries_without_panicking() {
             false,
             false,
             Some(ResultGrouping::SameSection),
+            None,
+            None,
             None,
         )
         .unwrap();
@@ -198,6 +208,8 @@ fn zero_size_pages_preserve_vocalized_expansion_truncation() {
                         false,
                         grouping,
                         None,
+                        None,
+                        None,
                     )
                     .unwrap();
                 let fuzzy = engine
@@ -211,6 +223,8 @@ fn zero_size_pages_preserve_vocalized_expansion_truncation() {
                         true,
                         false,
                         grouping,
+                        None,
+                        None,
                         None,
                     )
                     .unwrap();

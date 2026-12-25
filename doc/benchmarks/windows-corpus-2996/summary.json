@@ -1,0 +1,3718 @@
+{
+  "cells": [
+    {
+      "scenario": "mixed",
+      "economy": false,
+      "case": [
+        "אמר",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5925,
+        "min": 0.6221,
+        "median": 0.8769,
+        "mean": 0.9058072236286919,
+        "max": 4.054600000000001,
+        "p95": 1.1684,
+        "p99": 1.4423000000000001,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5925,
+        "min": 1.2030999999999998,
+        "median": 1.6602999999999999,
+        "mean": 1.709820523206751,
+        "max": 4.9247,
+        "p95": 2.1537,
+        "p99": 2.6028000000000002,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": false,
+      "case": [
+        "אמר",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5925,
+        "min": 0.6221,
+        "median": 0.8769,
+        "mean": 0.9058072236286919,
+        "max": 4.054600000000001,
+        "p95": 1.1684,
+        "p99": 1.4423000000000001,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5925,
+        "min": 1.2030999999999998,
+        "median": 1.6602999999999999,
+        "mean": 1.709820523206751,
+        "max": 4.9247,
+        "p95": 2.1537,
+        "p99": 2.6028000000000002,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": false,
+      "case": [
+        "אמר",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5925,
+        "min": 0.9343,
+        "median": 1.3097,
+        "mean": 1.366036641350211,
+        "max": 4.0354,
+        "p95": 1.77,
+        "p99": 2.198,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5925,
+        "min": 1.7328000000000001,
+        "median": 2.4979999999999998,
+        "mean": 2.5664706160337554,
+        "max": 6.1593,
+        "p95": 3.2342999999999997,
+        "p99": 4.0523,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": false,
+      "case": [
+        "אמר",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5925,
+        "min": 0.9343,
+        "median": 1.3097,
+        "mean": 1.366036641350211,
+        "max": 4.0354,
+        "p95": 1.77,
+        "p99": 2.198,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5925,
+        "min": 1.7328000000000001,
+        "median": 2.4979999999999998,
+        "mean": 2.5664706160337554,
+        "max": 6.1593,
+        "p95": 3.2342999999999997,
+        "p99": 4.0523,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5924,
+        "min": 2.9404000000000003,
+        "median": 4.2997,
+        "mean": 4.361839821066847,
+        "max": 8.939300000000001,
+        "p95": 5.313400000000001,
+        "p99": 6.0651,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5924,
+        "min": 4.4605,
+        "median": 6.1726,
+        "mean": 6.280963977042539,
+        "max": 11.9718,
+        "p95": 7.7164,
+        "p99": 8.775,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5924,
+        "min": 2.9404000000000003,
+        "median": 4.2997,
+        "mean": 4.361839821066847,
+        "max": 8.939300000000001,
+        "p95": 5.313400000000001,
+        "p99": 6.0651,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5924,
+        "min": 4.4605,
+        "median": 6.1726,
+        "mean": 6.280963977042539,
+        "max": 11.9718,
+        "p95": 7.7164,
+        "p99": 8.775,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": false,
+      "case": [
+        "שבת",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5925,
+        "min": 0.7514000000000001,
+        "median": 1.0944,
+        "mean": 1.138837417721519,
+        "max": 5.269399999999999,
+        "p95": 1.5016999999999998,
+        "p99": 1.857,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5925,
+        "min": 1.6405,
+        "median": 2.3401,
+        "mean": 2.4130210801687766,
+        "max": 7.2766,
+        "p95": 3.0762,
+        "p99": 3.8083,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": false,
+      "case": [
+        "שבת",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5925,
+        "min": 0.7514000000000001,
+        "median": 1.0944,
+        "mean": 1.138837417721519,
+        "max": 5.269399999999999,
+        "p95": 1.5016999999999998,
+        "p99": 1.857,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5925,
+        "min": 1.6405,
+        "median": 2.3401,
+        "mean": 2.4130210801687766,
+        "max": 7.2766,
+        "p95": 3.0762,
+        "p99": 3.8083,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": true,
+      "case": [
+        "אמר",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 7376,
+        "min": 0.6149,
+        "median": 0.8254999999999999,
+        "mean": 0.8441237120390456,
+        "max": 2.3341999999999996,
+        "p95": 1.0465,
+        "p99": 1.2223,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 7376,
+        "min": 1.2245,
+        "median": 1.5809000000000002,
+        "mean": 1.6082710954446853,
+        "max": 3.6605000000000003,
+        "p95": 1.942,
+        "p99": 2.2685,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": true,
+      "case": [
+        "אמר",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 7376,
+        "min": 0.6149,
+        "median": 0.8254999999999999,
+        "mean": 0.8441237120390456,
+        "max": 2.3341999999999996,
+        "p95": 1.0465,
+        "p99": 1.2223,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 7376,
+        "min": 1.2245,
+        "median": 1.5809000000000002,
+        "mean": 1.6082710954446853,
+        "max": 3.6605000000000003,
+        "p95": 1.942,
+        "p99": 2.2685,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": true,
+      "case": [
+        "אמר",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 7376,
+        "min": 0.9292,
+        "median": 1.2135,
+        "mean": 1.2594743492407807,
+        "max": 3.5462,
+        "p95": 1.6158,
+        "p99": 1.8373,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 7376,
+        "min": 1.7387,
+        "median": 2.3191,
+        "mean": 2.368274050976139,
+        "max": 5.5695,
+        "p95": 2.9145,
+        "p99": 3.3439,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": true,
+      "case": [
+        "אמר",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 7376,
+        "min": 0.9292,
+        "median": 1.2135,
+        "mean": 1.2594743492407807,
+        "max": 3.5462,
+        "p95": 1.6158,
+        "p99": 1.8373,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 7376,
+        "min": 1.7387,
+        "median": 2.3191,
+        "mean": 2.368274050976139,
+        "max": 5.5695,
+        "p95": 2.9145,
+        "p99": 3.3439,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": true,
+      "case": [
+        "שבת",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 7372,
+        "min": 3.0433,
+        "median": 4.1032,
+        "mean": 4.145015504612045,
+        "max": 7.890299999999999,
+        "p95": 4.8843000000000005,
+        "p99": 5.5043,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 7372,
+        "min": 4.4733,
+        "median": 5.908799999999999,
+        "mean": 5.9629630086814975,
+        "max": 10.7087,
+        "p95": 6.939,
+        "p99": 7.9425,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": true,
+      "case": [
+        "שבת",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 7372,
+        "min": 3.0433,
+        "median": 4.1032,
+        "mean": 4.145015504612045,
+        "max": 7.890299999999999,
+        "p95": 4.8843000000000005,
+        "p99": 5.5043,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 7372,
+        "min": 4.4733,
+        "median": 5.908799999999999,
+        "mean": 5.9629630086814975,
+        "max": 10.7087,
+        "p95": 6.939,
+        "p99": 7.9425,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": true,
+      "case": [
+        "שבת",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 7374,
+        "min": 0.7319,
+        "median": 1.009,
+        "mean": 1.0433799430431245,
+        "max": 3.2613999999999996,
+        "p95": 1.3473000000000002,
+        "p99": 1.5422,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 7374,
+        "min": 1.6371,
+        "median": 2.1649,
+        "mean": 2.2187237591537836,
+        "max": 10.7223,
+        "p95": 2.7704,
+        "p99": 3.1704,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "mixed",
+      "economy": true,
+      "case": [
+        "שבת",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 7374,
+        "min": 0.7319,
+        "median": 1.009,
+        "mean": 1.0433799430431245,
+        "max": 3.2613999999999996,
+        "p95": 1.3473000000000002,
+        "p99": 1.5422,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 7374,
+        "min": 1.6371,
+        "median": 2.1649,
+        "mean": 2.2187237591537836,
+        "max": 10.7223,
+        "p95": 2.7704,
+        "p99": 3.1704,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "אמר",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 0.5932999999999999,
+        "median": 0.6668000000000001,
+        "mean": 0.7459971428571429,
+        "max": 2.2510999999999997,
+        "p95": 0.8728,
+        "p99": 2.2201,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 1.1798,
+        "median": 1.2869,
+        "mean": 1.3683390476190476,
+        "max": 2.9483,
+        "p95": 1.5408,
+        "p99": 2.9451,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "אמר",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 2.0168999999999997,
+        "median": 2.1170999999999998,
+        "mean": 2.1275399999999998,
+        "max": 2.2510999999999997,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 2.6731,
+        "median": 2.8310000000000004,
+        "mean": 2.8163,
+        "max": 2.9483,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "אמר",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 0.5932999999999999,
+        "median": 0.6638,
+        "mean": 0.67692,
+        "max": 0.8728,
+        "p95": 0.762,
+        "p99": 0.7948000000000001,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 1.1798,
+        "median": 1.2806,
+        "mean": 1.295941,
+        "max": 1.5408,
+        "p95": 1.4258000000000002,
+        "p99": 1.4577,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "אמר",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 0.43820000000000003,
+        "median": 0.4777,
+        "mean": 0.6266209523809523,
+        "max": 3.6159999999999997,
+        "p95": 0.6846000000000001,
+        "p99": 3.3401,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 0.8313,
+        "median": 0.8978,
+        "mean": 1.124287619047619,
+        "max": 5.7457,
+        "p95": 1.2495,
+        "p99": 5.2956,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "אמר",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 3.1974,
+        "median": 3.2644,
+        "mean": 3.3276200000000005,
+        "max": 3.6159999999999997,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 4.999499999999999,
+        "median": 5.2101,
+        "mean": 5.28286,
+        "max": 5.7457,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "אמר",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 0.43820000000000003,
+        "median": 0.47619999999999996,
+        "mean": 0.491571,
+        "max": 0.6846000000000001,
+        "p95": 0.603,
+        "p99": 0.6575,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 0.8313,
+        "median": 0.8936000000000001,
+        "mean": 0.916359,
+        "max": 1.2495,
+        "p95": 1.0929,
+        "p99": 1.1631,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "פיקוח נפש",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 2.1462999999999997,
+        "median": 2.3806000000000003,
+        "mean": 2.425804761904762,
+        "max": 3.7149,
+        "p95": 2.7258,
+        "p99": 3.6822,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 4.284,
+        "median": 4.6715,
+        "mean": 4.761240952380953,
+        "max": 7.0112000000000005,
+        "p95": 6.1309,
+        "p99": 6.7145,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "פיקוח נפש",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 3.2733,
+        "median": 3.6613,
+        "mean": 3.56726,
+        "max": 3.7149,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 6.2091,
+        "median": 6.6546,
+        "mean": 6.60316,
+        "max": 7.0112000000000005,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "פיקוח נפש",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 2.1462999999999997,
+        "median": 2.3728,
+        "mean": 2.368732,
+        "max": 2.7258,
+        "p95": 2.5249,
+        "p99": 2.5831,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 4.284,
+        "median": 4.6632,
+        "mean": 4.669144999999999,
+        "max": 6.1309,
+        "p95": 4.9475999999999996,
+        "p99": 5.0969999999999995,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "פיקוח נפש",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 1.1927,
+        "median": 1.3237999999999999,
+        "mean": 1.3754819047619047,
+        "max": 2.8926,
+        "p95": 2.141,
+        "p99": 2.3893999999999997,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 2.4662,
+        "median": 2.6622,
+        "mean": 2.746401904761905,
+        "max": 4.269399999999999,
+        "p95": 3.8254,
+        "p99": 4.1907000000000005,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "פיקוח נפש",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 2.141,
+        "median": 2.2643,
+        "mean": 2.2736,
+        "max": 2.3893999999999997,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 3.8254,
+        "median": 4.0398,
+        "mean": 4.03318,
+        "max": 4.1907000000000005,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "פיקוח נפש",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 1.1927,
+        "median": 1.3162,
+        "mean": 1.330576,
+        "max": 2.8926,
+        "p95": 1.4082999999999999,
+        "p99": 1.6275,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 2.4662,
+        "median": 2.6510000000000002,
+        "mean": 2.682063,
+        "max": 4.269399999999999,
+        "p95": 2.8240000000000003,
+        "p99": 3.2983000000000002,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "קריאת שמע",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 4.3577,
+        "median": 4.96,
+        "mean": 5.091695238095238,
+        "max": 7.5719,
+        "p95": 6.7466,
+        "p99": 7.0206,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 10.8075,
+        "median": 12.3865,
+        "mean": 12.482055238095239,
+        "max": 15.337299999999999,
+        "p95": 14.608899999999998,
+        "p99": 15.3062,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "קריאת שמע",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 6.7466,
+        "median": 6.9098,
+        "mean": 6.89132,
+        "max": 7.0206,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 14.4116,
+        "median": 15.1845,
+        "mean": 15.07448,
+        "max": 15.337299999999999,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "קריאת שמע",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 4.3577,
+        "median": 4.9245,
+        "mean": 5.001714,
+        "max": 7.5719,
+        "p95": 5.7919,
+        "p99": 6.6685,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 10.8075,
+        "median": 12.3599,
+        "mean": 12.352434,
+        "max": 14.8163,
+        "p95": 13.4162,
+        "p99": 14.608899999999998,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "קריאת שמע",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 0.7772,
+        "median": 0.8499,
+        "mean": 0.9463990476190476,
+        "max": 2.9248999999999996,
+        "p95": 1.0334999999999999,
+        "p99": 2.7979,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 1.7569000000000001,
+        "median": 1.8813,
+        "mean": 2.0292390476190474,
+        "max": 4.9643999999999995,
+        "p95": 2.1625,
+        "p99": 4.7303,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "קריאת שמע",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 2.5011,
+        "median": 2.6898,
+        "mean": 2.70172,
+        "max": 2.9248999999999996,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 4.3598,
+        "median": 4.6943,
+        "mean": 4.66352,
+        "max": 4.9643999999999995,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "קריאת שמע",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 0.7772,
+        "median": 0.8457,
+        "mean": 0.858633,
+        "max": 1.0334999999999999,
+        "p95": 0.9655,
+        "p99": 0.9934,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 1.7569000000000001,
+        "median": 1.8737000000000001,
+        "mean": 1.897525,
+        "max": 2.1625,
+        "p95": 2.0593,
+        "p99": 2.0997,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "רמבם",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 2.2442,
+        "median": 2.5107,
+        "mean": 2.564697142857143,
+        "max": 4.1795,
+        "p95": 2.9341,
+        "p99": 4.1555,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 2.5561,
+        "median": 2.857,
+        "mean": 2.913630476190476,
+        "max": 4.659,
+        "p95": 3.3598999999999997,
+        "p99": 4.6426,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "רמבם",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 3.679,
+        "median": 4.0613,
+        "mean": 4.02484,
+        "max": 4.1795,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 4.166600000000001,
+        "median": 4.5718,
+        "mean": 4.5175600000000005,
+        "max": 4.659,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "רמבם",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 2.2442,
+        "median": 2.4966,
+        "mean": 2.49169,
+        "max": 2.9341,
+        "p95": 2.7201999999999997,
+        "p99": 2.8355,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 2.5561,
+        "median": 2.8449999999999998,
+        "mean": 2.8334339999999996,
+        "max": 3.3598999999999997,
+        "p95": 3.0593,
+        "p99": 3.1868,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "רמבם",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 0.3081,
+        "median": 0.3508,
+        "mean": 0.41509333333333337,
+        "max": 1.7773,
+        "p95": 0.5877,
+        "p99": 1.6081999999999999,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 0.6009,
+        "median": 0.6818,
+        "mean": 0.7559390476190476,
+        "max": 2.3507,
+        "p95": 1.2495,
+        "p99": 2.2475,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "רמבם",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 1.3404,
+        "median": 1.6061,
+        "mean": 1.56898,
+        "max": 1.7773,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 1.8814000000000002,
+        "median": 2.2055,
+        "mean": 2.1569,
+        "max": 2.3507,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "רמבם",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 0.3081,
+        "median": 0.3483,
+        "mean": 0.35739899999999997,
+        "max": 0.5877,
+        "p95": 0.4222,
+        "p99": 0.4293,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 0.6009,
+        "median": 0.6742,
+        "mean": 0.685891,
+        "max": 1.2495,
+        "p95": 0.7781,
+        "p99": 0.808,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 3.0785,
+        "median": 3.4093,
+        "mean": 3.727215238095238,
+        "max": 9.8722,
+        "p95": 5.3432,
+        "p99": 9.7738,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 4.135800000000001,
+        "median": 4.5101,
+        "mean": 4.860675238095238,
+        "max": 11.7827,
+        "p95": 6.4270000000000005,
+        "p99": 11.7486,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 9.2796,
+        "median": 9.737300000000001,
+        "mean": 9.59074,
+        "max": 9.8722,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 11.067,
+        "median": 11.5961,
+        "mean": 11.45982,
+        "max": 11.7827,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 3.0785,
+        "median": 3.3866,
+        "mean": 3.4340390000000003,
+        "max": 5.3432,
+        "p95": 3.7156,
+        "p99": 4.0441,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 4.135800000000001,
+        "median": 4.4998,
+        "mean": 4.530718,
+        "max": 6.4270000000000005,
+        "p95": 4.8267,
+        "p99": 5.2658000000000005,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        1,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 2.5379,
+        "median": 2.9502,
+        "mean": 3.26452,
+        "max": 10.3885,
+        "p95": 3.3719,
+        "p99": 10.049900000000001,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 4.2447,
+        "median": 4.805000000000001,
+        "mean": 5.195957142857143,
+        "max": 14.0915,
+        "p95": 5.3356,
+        "p99": 13.5131,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        1,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 8.48,
+        "median": 9.7351,
+        "mean": 9.63376,
+        "max": 10.3885,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 11.618699999999999,
+        "median": 13.252099999999999,
+        "mean": 13.069999999999999,
+        "max": 14.0915,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        1,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 2.5379,
+        "median": 2.9173,
+        "mean": 2.946058,
+        "max": 3.3719,
+        "p95": 3.307,
+        "p99": 3.3698,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 4.2447,
+        "median": 4.7813,
+        "mean": 4.802255,
+        "max": 5.3356,
+        "p95": 5.2556,
+        "p99": 5.3324,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        1,
+        100
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 2.1448,
+        "median": 2.3430999999999997,
+        "mean": 2.3693638095238096,
+        "max": 2.7548999999999997,
+        "p95": 2.5812999999999997,
+        "p99": 2.7380999999999998,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 5.1827000000000005,
+        "median": 5.5627,
+        "mean": 5.633758095238095,
+        "max": 6.541499999999999,
+        "p95": 6.1972,
+        "p99": 6.5008,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        1,
+        100
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 2.4948,
+        "median": 2.5395000000000003,
+        "mean": 2.5825,
+        "max": 2.7548999999999997,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 5.9691,
+        "median": 6.1195,
+        "mean": 6.1967,
+        "max": 6.541499999999999,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        1,
+        100
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 2.1448,
+        "median": 2.3369,
+        "mean": 2.358707,
+        "max": 2.7380999999999998,
+        "p95": 2.5758,
+        "p99": 2.6056,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 5.1827000000000005,
+        "median": 5.548,
+        "mean": 5.605611,
+        "max": 6.5008,
+        "p95": 6.024,
+        "p99": 6.2147,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        2,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 3.0494,
+        "median": 3.277,
+        "mean": 4.181254285714286,
+        "max": 23.6468,
+        "p95": 3.7859,
+        "p99": 21.6046,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 3.9875,
+        "median": 4.2887,
+        "mean": 5.229103809523809,
+        "max": 25.4519,
+        "p95": 4.8422,
+        "p99": 23.3513,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        2,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 20.562,
+        "median": 21.176099999999998,
+        "mean": 21.566679999999998,
+        "max": 23.6468,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 22.2894,
+        "median": 22.962,
+        "mean": 23.31142,
+        "max": 25.4519,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        2,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 3.0494,
+        "median": 3.2732,
+        "mean": 3.311983,
+        "max": 3.7859,
+        "p95": 3.6532999999999998,
+        "p99": 3.7727,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 3.9875,
+        "median": 4.271999999999999,
+        "mean": 4.324988,
+        "max": 4.8422,
+        "p95": 4.767399999999999,
+        "p99": 4.8132,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        2,
+        100
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 1.5157,
+        "median": 1.6854,
+        "mean": 1.7229657142857142,
+        "max": 2.337,
+        "p95": 2.1518,
+        "p99": 2.2739000000000003,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 3.0247,
+        "median": 3.3373,
+        "mean": 3.3938504761904764,
+        "max": 4.7493,
+        "p95": 3.8287,
+        "p99": 4.7064,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        2,
+        100
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 2.1679999999999997,
+        "median": 2.2555,
+        "mean": 2.2526,
+        "max": 2.337,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 4.4016,
+        "median": 4.5149,
+        "mean": 4.569100000000001,
+        "max": 4.7493,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "catalogue",
+        2,
+        100
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 1.5157,
+        "median": 1.6793,
+        "mean": 1.696484,
+        "max": 2.1518,
+        "p95": 1.9249,
+        "p99": 2.0655,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 3.0247,
+        "median": 3.3262,
+        "mean": 3.3350880000000003,
+        "max": 3.8287,
+        "p95": 3.5974000000000004,
+        "p99": 3.7809,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 0.3518,
+        "median": 0.404,
+        "mean": 0.5507190476190476,
+        "max": 3.246,
+        "p95": 1.8986999999999998,
+        "p99": 3.2085,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 0.5637,
+        "median": 0.6173,
+        "mean": 0.8207676190476191,
+        "max": 4.5922,
+        "p95": 2.1484,
+        "p99": 4.5894,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 3.0124,
+        "median": 3.1972,
+        "mean": 3.13764,
+        "max": 3.246,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 4.3455,
+        "median": 4.5236,
+        "mean": 4.481,
+        "max": 4.5922,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "שבת",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 0.3518,
+        "median": 0.4016,
+        "mean": 0.42137300000000005,
+        "max": 1.8986999999999998,
+        "p95": 0.4586,
+        "p99": 0.5289999999999999,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 0.5637,
+        "median": 0.6151000000000001,
+        "mean": 0.637756,
+        "max": 2.1484,
+        "p95": 0.6853,
+        "p99": 0.7694000000000001,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "תורה",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 2.7157,
+        "median": 3.0313,
+        "mean": 3.0646123809523806,
+        "max": 4.317699999999999,
+        "p95": 3.7472,
+        "p99": 4.0905000000000005,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 8.7067,
+        "median": 9.4921,
+        "mean": 9.523877142857144,
+        "max": 11.1453,
+        "p95": 10.530700000000001,
+        "p99": 11.098500000000001,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "תורה",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 3.7472,
+        "median": 3.9376999999999995,
+        "mean": 3.99552,
+        "max": 4.317699999999999,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 10.4107,
+        "median": 10.8292,
+        "mean": 10.80288,
+        "max": 11.1453,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "תורה",
+        "catalogue",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 2.7157,
+        "median": 3.0044999999999997,
+        "mean": 3.018067,
+        "max": 4.0531999999999995,
+        "p95": 3.3053000000000003,
+        "p99": 3.6033,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 8.7067,
+        "median": 9.469399999999998,
+        "mean": 9.459927,
+        "max": 11.055900000000001,
+        "p95": 10.0958,
+        "p99": 10.5625,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "תורה",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "all_accepted",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 105,
+        "min": 0.2956,
+        "median": 0.3393,
+        "mean": 0.4536942857142857,
+        "max": 2.7441,
+        "p95": 0.5432,
+        "p99": 2.6808,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 105,
+        "min": 0.5457,
+        "median": 0.614,
+        "mean": 0.7838685714285715,
+        "max": 4.2371,
+        "p95": 0.8928,
+        "p99": 3.9352,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "תורה",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "first_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 5,
+        "min": 2.4499,
+        "median": 2.5352,
+        "mean": 2.58,
+        "max": 2.7441,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 5,
+        "min": 3.7655000000000003,
+        "median": 3.9137,
+        "mean": 3.9422800000000002,
+        "max": 4.2371,
+        "p95": null,
+        "p99": null,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    },
+    {
+      "scenario": "search",
+      "economy": false,
+      "case": [
+        "תורה",
+        "relevance",
+        0,
+        0
+      ],
+      "cache_class": "subsequent_in_process",
+      "round_count": 5,
+      "first_result_ms": {
+        "n": 100,
+        "min": 0.2956,
+        "median": 0.3384,
+        "mean": 0.34737900000000005,
+        "max": 0.5432,
+        "p95": 0.4034,
+        "p99": 0.5077,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      },
+      "complete_stream_ms": {
+        "n": 100,
+        "min": 0.5457,
+        "median": 0.6064,
+        "mean": 0.625948,
+        "max": 0.8928,
+        "p95": 0.7512000000000001,
+        "p99": 0.8099,
+        "quantile_method": "nearest_rank_descriptive",
+        "p95_min_samples": 20,
+        "p99_min_samples": 100,
+        "confidence_or_slo_claim": false
+      }
+    }
+  ],
+  "resources_and_indexing_by_launch": [
+    {
+      "name": "round-1-search",
+      "round": 1,
+      "mode": "search",
+      "economy": false,
+      "elapsed_seconds": 1.516050899999982,
+      "resource_summary": {
+        "sample_count": 15,
+        "process_samples": 29,
+        "sampled_tree_working_set_peak_bytes": 55115776,
+        "sampled_tree_private_peak_bytes": 28917760,
+        "observed_process_os_peak_working_set_bytes": 52330496,
+        "minimum_free_disk_bytes": 229754646528,
+        "minimum_available_physical_bytes": 14809718784,
+        "sampled_root_working_set_peak_bytes": 43999232,
+        "sampled_root_private_peak_bytes": 22360064,
+        "observed_root_os_peak_working_set_bytes": 52330496,
+        "root_sample_count": 15,
+        "observed_process_identity_count": 2
+      },
+      "indexing": null,
+      "diagnostics": null,
+      "overlap_counts": []
+    },
+    {
+      "name": "round-1-index-normal",
+      "round": 1,
+      "mode": "index",
+      "economy": false,
+      "elapsed_seconds": 12.60385559999986,
+      "resource_summary": {
+        "sample_count": 125,
+        "process_samples": 249,
+        "sampled_tree_working_set_peak_bytes": 298422272,
+        "sampled_tree_private_peak_bytes": 317124608,
+        "observed_process_os_peak_working_set_bytes": 293126144,
+        "minimum_free_disk_bytes": 229544570880,
+        "minimum_available_physical_bytes": 14561382400,
+        "sampled_root_working_set_peak_bytes": 287297536,
+        "sampled_root_private_peak_bytes": 310550528,
+        "observed_root_os_peak_working_set_bytes": 293126144,
+        "root_sample_count": 125,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 12408.684
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 3898195,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1336017,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-1-mixed-normal",
+      "round": 1,
+      "mode": "mixed",
+      "economy": false,
+      "elapsed_seconds": 18.002065399999992,
+      "resource_summary": {
+        "sample_count": 178,
+        "process_samples": 355,
+        "sampled_tree_working_set_peak_bytes": 318750720,
+        "sampled_tree_private_peak_bytes": 328966144,
+        "observed_process_os_peak_working_set_bytes": 309526528,
+        "minimum_free_disk_bytes": 229525831680,
+        "minimum_available_physical_bytes": 14541963264,
+        "sampled_root_working_set_peak_bytes": 307625984,
+        "sampled_root_private_peak_bytes": 322392064,
+        "observed_root_os_peak_working_set_bytes": 309526528,
+        "root_sample_count": 178,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 17824.543299999998
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 4959275,
+        "source_lock_hold_micros": 2144447,
+        "source_lock_wait_micros": 1220,
+        "source_read_micros": 1743950,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1182
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1181
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1182
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1182
+        }
+      ]
+    },
+    {
+      "name": "round-1-index-economy",
+      "round": 1,
+      "mode": "index",
+      "economy": true,
+      "elapsed_seconds": 14.721450400000094,
+      "resource_summary": {
+        "sample_count": 146,
+        "process_samples": 291,
+        "sampled_tree_working_set_peak_bytes": 103682048,
+        "sampled_tree_private_peak_bytes": 102723584,
+        "observed_process_os_peak_working_set_bytes": 93405184,
+        "minimum_free_disk_bytes": 229482053632,
+        "minimum_available_physical_bytes": 14695759872,
+        "sampled_root_working_set_peak_bytes": 92569600,
+        "sampled_root_private_peak_bytes": 96157696,
+        "observed_root_os_peak_working_set_bytes": 93405184,
+        "root_sample_count": 146,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 14526.738399999998
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 4577339,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1134074,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-1-mixed-economy",
+      "round": 1,
+      "mode": "mixed",
+      "economy": true,
+      "elapsed_seconds": 20.518248200000016,
+      "resource_summary": {
+        "sample_count": 203,
+        "process_samples": 405,
+        "sampled_tree_working_set_peak_bytes": 120717312,
+        "sampled_tree_private_peak_bytes": 114638848,
+        "observed_process_os_peak_working_set_bytes": 110907392,
+        "minimum_free_disk_bytes": 229381365760,
+        "minimum_available_physical_bytes": 14617939968,
+        "sampled_root_working_set_peak_bytes": 109600768,
+        "sampled_root_private_peak_bytes": 108064768,
+        "observed_root_os_peak_working_set_bytes": 110907392,
+        "root_sample_count": 203,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 20363.0416
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 5884596,
+        "source_lock_hold_micros": 2466417,
+        "source_lock_wait_micros": 1257,
+        "source_read_micros": 1539974,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1467
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1467
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1466
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1466
+        }
+      ]
+    },
+    {
+      "name": "round-2-search",
+      "round": 2,
+      "mode": "search",
+      "economy": false,
+      "elapsed_seconds": 1.5169722999999067,
+      "resource_summary": {
+        "sample_count": 15,
+        "process_samples": 29,
+        "sampled_tree_working_set_peak_bytes": 55668736,
+        "sampled_tree_private_peak_bytes": 29724672,
+        "observed_process_os_peak_working_set_bytes": 52338688,
+        "minimum_free_disk_bytes": 229511884800,
+        "minimum_available_physical_bytes": 14783926272,
+        "sampled_root_working_set_peak_bytes": 44556288,
+        "sampled_root_private_peak_bytes": 23175168,
+        "observed_root_os_peak_working_set_bytes": 52338688,
+        "root_sample_count": 15,
+        "observed_process_identity_count": 2
+      },
+      "indexing": null,
+      "diagnostics": null,
+      "overlap_counts": []
+    },
+    {
+      "name": "round-2-index-economy",
+      "round": 2,
+      "mode": "index",
+      "economy": true,
+      "elapsed_seconds": 14.817636399999856,
+      "resource_summary": {
+        "sample_count": 147,
+        "process_samples": 293,
+        "sampled_tree_working_set_peak_bytes": 104513536,
+        "sampled_tree_private_peak_bytes": 102793216,
+        "observed_process_os_peak_working_set_bytes": 93491200,
+        "minimum_free_disk_bytes": 229281697792,
+        "minimum_available_physical_bytes": 14610984960,
+        "sampled_root_working_set_peak_bytes": 93392896,
+        "sampled_root_private_peak_bytes": 96223232,
+        "observed_root_os_peak_working_set_bytes": 93491200,
+        "root_sample_count": 147,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 14665.5532
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 4418574,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1078850,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-2-mixed-economy",
+      "round": 2,
+      "mode": "mixed",
+      "economy": true,
+      "elapsed_seconds": 19.181876700000203,
+      "resource_summary": {
+        "sample_count": 190,
+        "process_samples": 379,
+        "sampled_tree_working_set_peak_bytes": 125698048,
+        "sampled_tree_private_peak_bytes": 119447552,
+        "observed_process_os_peak_working_set_bytes": 114798592,
+        "minimum_free_disk_bytes": 229181878272,
+        "minimum_available_physical_bytes": 14601900032,
+        "sampled_root_working_set_peak_bytes": 114577408,
+        "sampled_root_private_peak_bytes": 112873472,
+        "observed_root_os_peak_working_set_bytes": 114798592,
+        "root_sample_count": 190,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 19044.0556
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 5692249,
+        "source_lock_hold_micros": 2095580,
+        "source_lock_wait_micros": 1080,
+        "source_read_micros": 1481201,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1464
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1464
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1464
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1464
+        }
+      ]
+    },
+    {
+      "name": "round-2-index-normal",
+      "round": 2,
+      "mode": "index",
+      "economy": false,
+      "elapsed_seconds": 11.89362970000002,
+      "resource_summary": {
+        "sample_count": 118,
+        "process_samples": 235,
+        "sampled_tree_working_set_peak_bytes": 298205184,
+        "sampled_tree_private_peak_bytes": 316960768,
+        "observed_process_os_peak_working_set_bytes": 292925440,
+        "minimum_free_disk_bytes": 229109166080,
+        "minimum_available_physical_bytes": 14484328448,
+        "sampled_root_working_set_peak_bytes": 287084544,
+        "sampled_root_private_peak_bytes": 310390784,
+        "observed_root_os_peak_working_set_bytes": 292925440,
+        "root_sample_count": 118,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 11703.6027
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 3685879,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1270384,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-2-mixed-normal",
+      "round": 2,
+      "mode": "mixed",
+      "economy": false,
+      "elapsed_seconds": 16.712128500000063,
+      "resource_summary": {
+        "sample_count": 165,
+        "process_samples": 329,
+        "sampled_tree_working_set_peak_bytes": 318599168,
+        "sampled_tree_private_peak_bytes": 328089600,
+        "observed_process_os_peak_working_set_bytes": 309293056,
+        "minimum_free_disk_bytes": 229081653248,
+        "minimum_available_physical_bytes": 14418501632,
+        "sampled_root_working_set_peak_bytes": 307474432,
+        "sampled_root_private_peak_bytes": 321519616,
+        "observed_root_os_peak_working_set_bytes": 309293056,
+        "root_sample_count": 165,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 16547.051199999998
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 4762754,
+        "source_lock_hold_micros": 1815515,
+        "source_lock_wait_micros": 964,
+        "source_read_micros": 1646783,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1143
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1143
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1142
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1142
+        }
+      ]
+    },
+    {
+      "name": "round-3-search",
+      "round": 3,
+      "mode": "search",
+      "economy": false,
+      "elapsed_seconds": 1.520940899999914,
+      "resource_summary": {
+        "sample_count": 15,
+        "process_samples": 29,
+        "sampled_tree_working_set_peak_bytes": 55668736,
+        "sampled_tree_private_peak_bytes": 30175232,
+        "observed_process_os_peak_working_set_bytes": 52310016,
+        "minimum_free_disk_bytes": 229269331968,
+        "minimum_available_physical_bytes": 14724362240,
+        "sampled_root_working_set_peak_bytes": 44556288,
+        "sampled_root_private_peak_bytes": 23621632,
+        "observed_root_os_peak_working_set_bytes": 52310016,
+        "root_sample_count": 15,
+        "observed_process_identity_count": 2
+      },
+      "indexing": null,
+      "diagnostics": null,
+      "overlap_counts": []
+    },
+    {
+      "name": "round-3-index-normal",
+      "round": 3,
+      "mode": "index",
+      "economy": false,
+      "elapsed_seconds": 12.100632299999916,
+      "resource_summary": {
+        "sample_count": 120,
+        "process_samples": 239,
+        "sampled_tree_working_set_peak_bytes": 298930176,
+        "sampled_tree_private_peak_bytes": 317079552,
+        "observed_process_os_peak_working_set_bytes": 293339136,
+        "minimum_free_disk_bytes": 229054406656,
+        "minimum_available_physical_bytes": 14440570880,
+        "sampled_root_working_set_peak_bytes": 287805440,
+        "sampled_root_private_peak_bytes": 310513664,
+        "observed_root_os_peak_working_set_bytes": 293339136,
+        "root_sample_count": 120,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 11908.3346
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 3724595,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1304856,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-3-mixed-normal",
+      "round": 3,
+      "mode": "mixed",
+      "economy": false,
+      "elapsed_seconds": 16.818919999999935,
+      "resource_summary": {
+        "sample_count": 166,
+        "process_samples": 331,
+        "sampled_tree_working_set_peak_bytes": 317022208,
+        "sampled_tree_private_peak_bytes": 327168000,
+        "observed_process_os_peak_working_set_bytes": 308207616,
+        "minimum_free_disk_bytes": 229040340992,
+        "minimum_available_physical_bytes": 14438383616,
+        "sampled_root_working_set_peak_bytes": 305897472,
+        "sampled_root_private_peak_bytes": 320602112,
+        "observed_root_os_peak_working_set_bytes": 308207616,
+        "root_sample_count": 166,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 16674.9543
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 4632621,
+        "source_lock_hold_micros": 1814156,
+        "source_lock_wait_micros": 962,
+        "source_read_micros": 1557994,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1201
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1202
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1201
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1201
+        }
+      ]
+    },
+    {
+      "name": "round-3-index-economy",
+      "round": 3,
+      "mode": "index",
+      "economy": true,
+      "elapsed_seconds": 14.517604199999823,
+      "resource_summary": {
+        "sample_count": 144,
+        "process_samples": 287,
+        "sampled_tree_working_set_peak_bytes": 104239104,
+        "sampled_tree_private_peak_bytes": 102834176,
+        "observed_process_os_peak_working_set_bytes": 94097408,
+        "minimum_free_disk_bytes": 228994830336,
+        "minimum_available_physical_bytes": 14534787072,
+        "sampled_root_working_set_peak_bytes": 93126656,
+        "sampled_root_private_peak_bytes": 96268288,
+        "observed_root_os_peak_working_set_bytes": 94097408,
+        "root_sample_count": 144,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 14369.440700000001
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 4505229,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1115128,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-3-mixed-economy",
+      "round": 3,
+      "mode": "mixed",
+      "economy": true,
+      "elapsed_seconds": 19.280648600000177,
+      "resource_summary": {
+        "sample_count": 191,
+        "process_samples": 381,
+        "sampled_tree_working_set_peak_bytes": 120946688,
+        "sampled_tree_private_peak_bytes": 115052544,
+        "observed_process_os_peak_working_set_bytes": 110014464,
+        "minimum_free_disk_bytes": 228894728192,
+        "minimum_available_physical_bytes": 14547263488,
+        "sampled_root_working_set_peak_bytes": 109826048,
+        "sampled_root_private_peak_bytes": 108482560,
+        "observed_root_os_peak_working_set_bytes": 110014464,
+        "root_sample_count": 191,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 19087.0822
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 5636932,
+        "source_lock_hold_micros": 2045170,
+        "source_lock_wait_micros": 1079,
+        "source_read_micros": 1427032,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1495
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1495
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1494
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1495
+        }
+      ]
+    },
+    {
+      "name": "round-4-search",
+      "round": 4,
+      "mode": "search",
+      "economy": false,
+      "elapsed_seconds": 1.4124702999999954,
+      "resource_summary": {
+        "sample_count": 14,
+        "process_samples": 27,
+        "sampled_tree_working_set_peak_bytes": 55320576,
+        "sampled_tree_private_peak_bytes": 30101504,
+        "observed_process_os_peak_working_set_bytes": 52346880,
+        "minimum_free_disk_bytes": 229026426880,
+        "minimum_available_physical_bytes": 14724235264,
+        "sampled_root_working_set_peak_bytes": 44208128,
+        "sampled_root_private_peak_bytes": 23556096,
+        "observed_root_os_peak_working_set_bytes": 52346880,
+        "root_sample_count": 14,
+        "observed_process_identity_count": 2
+      },
+      "indexing": null,
+      "diagnostics": null,
+      "overlap_counts": []
+    },
+    {
+      "name": "round-4-index-economy",
+      "round": 4,
+      "mode": "index",
+      "economy": true,
+      "elapsed_seconds": 14.716299200000094,
+      "resource_summary": {
+        "sample_count": 146,
+        "process_samples": 291,
+        "sampled_tree_working_set_peak_bytes": 103796736,
+        "sampled_tree_private_peak_bytes": 102383616,
+        "observed_process_os_peak_working_set_bytes": 93339648,
+        "minimum_free_disk_bytes": 228795105280,
+        "minimum_available_physical_bytes": 14543319040,
+        "sampled_root_working_set_peak_bytes": 92676096,
+        "sampled_root_private_peak_bytes": 95813632,
+        "observed_root_os_peak_working_set_bytes": 93339648,
+        "root_sample_count": 146,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 14551.8738
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 4436759,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1102191,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-4-mixed-economy",
+      "round": 4,
+      "mode": "mixed",
+      "economy": true,
+      "elapsed_seconds": 19.202543900000137,
+      "resource_summary": {
+        "sample_count": 190,
+        "process_samples": 379,
+        "sampled_tree_working_set_peak_bytes": 119881728,
+        "sampled_tree_private_peak_bytes": 113635328,
+        "observed_process_os_peak_working_set_bytes": 110354432,
+        "minimum_free_disk_bytes": 228693594112,
+        "minimum_available_physical_bytes": 14544424960,
+        "sampled_root_working_set_peak_bytes": 108769280,
+        "sampled_root_private_peak_bytes": 107065344,
+        "observed_root_os_peak_working_set_bytes": 110354432,
+        "root_sample_count": 190,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 19005.887000000002
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 5732764,
+        "source_lock_hold_micros": 2096086,
+        "source_lock_wait_micros": 1116,
+        "source_read_micros": 1452147,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1468
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1468
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1467
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1468
+        }
+      ]
+    },
+    {
+      "name": "round-4-index-normal",
+      "round": 4,
+      "mode": "index",
+      "economy": false,
+      "elapsed_seconds": 11.591991400000097,
+      "resource_summary": {
+        "sample_count": 115,
+        "process_samples": 229,
+        "sampled_tree_working_set_peak_bytes": 302198784,
+        "sampled_tree_private_peak_bytes": 316956672,
+        "observed_process_os_peak_working_set_bytes": 293961728,
+        "minimum_free_disk_bytes": 228615286784,
+        "minimum_available_physical_bytes": 14427430912,
+        "sampled_root_working_set_peak_bytes": 291074048,
+        "sampled_root_private_peak_bytes": 310382592,
+        "observed_root_os_peak_working_set_bytes": 293961728,
+        "root_sample_count": 115,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 11409.3985
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 3554249,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1248824,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-4-mixed-normal",
+      "round": 4,
+      "mode": "mixed",
+      "economy": false,
+      "elapsed_seconds": 17.827499999999873,
+      "resource_summary": {
+        "sample_count": 176,
+        "process_samples": 351,
+        "sampled_tree_working_set_peak_bytes": 319401984,
+        "sampled_tree_private_peak_bytes": 328982528,
+        "observed_process_os_peak_working_set_bytes": 309596160,
+        "minimum_free_disk_bytes": 228596416512,
+        "minimum_available_physical_bytes": 14446968832,
+        "sampled_root_working_set_peak_bytes": 308281344,
+        "sampled_root_private_peak_bytes": 322416640,
+        "observed_root_os_peak_working_set_bytes": 309596160,
+        "root_sample_count": 176,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 17609.124600000003
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 4636338,
+        "source_lock_hold_micros": 2002878,
+        "source_lock_wait_micros": 998,
+        "source_read_micros": 1663499,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1241
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1241
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1240
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1241
+        }
+      ]
+    },
+    {
+      "name": "round-5-search",
+      "round": 5,
+      "mode": "search",
+      "economy": false,
+      "elapsed_seconds": 1.5214152999999442,
+      "resource_summary": {
+        "sample_count": 15,
+        "process_samples": 29,
+        "sampled_tree_working_set_peak_bytes": 55848960,
+        "sampled_tree_private_peak_bytes": 30531584,
+        "observed_process_os_peak_working_set_bytes": 52236288,
+        "minimum_free_disk_bytes": 228783202304,
+        "minimum_available_physical_bytes": 14710120448,
+        "sampled_root_working_set_peak_bytes": 44740608,
+        "sampled_root_private_peak_bytes": 23961600,
+        "observed_root_os_peak_working_set_bytes": 52236288,
+        "root_sample_count": 15,
+        "observed_process_identity_count": 2
+      },
+      "indexing": null,
+      "diagnostics": null,
+      "overlap_counts": []
+    },
+    {
+      "name": "round-5-index-normal",
+      "round": 5,
+      "mode": "index",
+      "economy": false,
+      "elapsed_seconds": 12.806881799999928,
+      "resource_summary": {
+        "sample_count": 127,
+        "process_samples": 253,
+        "sampled_tree_working_set_peak_bytes": 304001024,
+        "sampled_tree_private_peak_bytes": 318283776,
+        "observed_process_os_peak_working_set_bytes": 293597184,
+        "minimum_free_disk_bytes": 228572463104,
+        "minimum_available_physical_bytes": 14422126592,
+        "sampled_root_working_set_peak_bytes": 292876288,
+        "sampled_root_private_peak_bytes": 311709696,
+        "observed_root_os_peak_working_set_bytes": 293597184,
+        "root_sample_count": 127,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 12579.8344
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 3775941,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1348243,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-5-mixed-normal",
+      "round": 5,
+      "mode": "mixed",
+      "economy": false,
+      "elapsed_seconds": 16.87656590000006,
+      "resource_summary": {
+        "sample_count": 167,
+        "process_samples": 333,
+        "sampled_tree_working_set_peak_bytes": 316096512,
+        "sampled_tree_private_peak_bytes": 326705152,
+        "observed_process_os_peak_working_set_bytes": 308424704,
+        "minimum_free_disk_bytes": 228554506240,
+        "minimum_available_physical_bytes": 14393053184,
+        "sampled_root_working_set_peak_bytes": 304975872,
+        "sampled_root_private_peak_bytes": 320139264,
+        "observed_root_os_peak_working_set_bytes": 308424704,
+        "root_sample_count": 167,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 16673.265099999997
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 100673536,
+        "prepare_micros": 4701740,
+        "source_lock_hold_micros": 1835402,
+        "source_lock_wait_micros": 935,
+        "source_read_micros": 1655031,
+        "spilled_bytes": 679506567
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1158
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1158
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1159
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1159
+        }
+      ]
+    },
+    {
+      "name": "round-5-index-economy",
+      "round": 5,
+      "mode": "index",
+      "economy": true,
+      "elapsed_seconds": 14.31531270000005,
+      "resource_summary": {
+        "sample_count": 142,
+        "process_samples": 283,
+        "sampled_tree_working_set_peak_bytes": 105021440,
+        "sampled_tree_private_peak_bytes": 104112128,
+        "observed_process_os_peak_working_set_bytes": 94253056,
+        "minimum_free_disk_bytes": 228510511104,
+        "minimum_available_physical_bytes": 14498361344,
+        "sampled_root_working_set_peak_bytes": 93904896,
+        "sampled_root_private_peak_bytes": 97542144,
+        "observed_root_os_peak_working_set_bytes": 94253056,
+        "root_sample_count": 142,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 14139.89
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 4522170,
+        "source_lock_hold_micros": 0,
+        "source_lock_wait_micros": 0,
+        "source_read_micros": 1094622,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": []
+    },
+    {
+      "name": "round-5-mixed-economy",
+      "round": 5,
+      "mode": "mixed",
+      "economy": true,
+      "elapsed_seconds": 20.919748400000117,
+      "resource_summary": {
+        "sample_count": 207,
+        "process_samples": 413,
+        "sampled_tree_working_set_peak_bytes": 122343424,
+        "sampled_tree_private_peak_bytes": 117084160,
+        "observed_process_os_peak_working_set_bytes": 111767552,
+        "minimum_free_disk_bytes": 228411609088,
+        "minimum_available_physical_bytes": 14504402944,
+        "sampled_root_working_set_peak_bytes": 111226880,
+        "sampled_root_private_peak_bytes": 110510080,
+        "observed_root_os_peak_working_set_bytes": 111767552,
+        "root_sample_count": 207,
+        "observed_process_identity_count": 2
+      },
+      "indexing": {
+        "books": 4,
+        "docs": 536165,
+        "kind": "index",
+        "total_ms": 20762.7683
+      },
+      "diagnostics": {
+        "buffered_bytes": 0,
+        "kind": "indexing_diagnostics",
+        "peak_buffered_bytes": 2172928,
+        "prepare_micros": 6000992,
+        "source_lock_hold_micros": 2519852,
+        "source_lock_wait_micros": 1553,
+        "source_read_micros": 1563800,
+        "spilled_bytes": 709994385
+      },
+      "overlap_counts": [
+        {
+          "case": [
+            "אמר",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1482
+        },
+        {
+          "case": [
+            "אמר",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1482
+        },
+        {
+          "case": [
+            "שבת",
+            "catalogue",
+            0,
+            0
+          ],
+          "count": 1481
+        },
+        {
+          "case": [
+            "שבת",
+            "relevance",
+            0,
+            0
+          ],
+          "count": 1481
+        }
+      ]
+    }
+  ],
+  "limits": [
+    "Standalone engine callback and process memory; not Flutter paint or app RSS.",
+    "Same warmed OS/index cache, fresh process per launch; no disk-cold claim.",
+    "Mixed samples start after a nonzero preparation-spool witness and precede thread completion; no claim of continuously running CPU work.",
+    "Memory is sampled every 100 ms; OS working-set high-water observations are separately named.",
+    "Only normal/economy comparison on this revision; no historical speedup or latency SLO."
+  ],
+  "mode_order_by_round": [
+    [
+      "normal",
+      "economy"
+    ],
+    [
+      "economy",
+      "normal"
+    ],
+    [
+      "normal",
+      "economy"
+    ],
+    [
+      "economy",
+      "normal"
+    ],
+    [
+      "normal",
+      "economy"
+    ]
+  ],
+  "complete_measured_rounds": 5
+}

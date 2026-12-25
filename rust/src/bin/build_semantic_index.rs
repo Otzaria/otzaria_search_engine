@@ -8,7 +8,7 @@ fn main() {
         let args: Vec<_> = std::env::args().skip(1).collect();
         anyhow::ensure!(args.len()==8,"Usage: build_semantic_index --source-index INDEX --seforim-db DB --out NEW_DIRECTORY --library-version VERSION");
         let mut flags = HashMap::new();
-        for pair in args.chunks_exact(2) {
+        for pair in args.as_chunks::<2>().0 {
             anyhow::ensure!(
                 [
                     "--source-index",

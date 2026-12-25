@@ -82,6 +82,25 @@ Future<void> main() async {
       },
     );
 
+    test('semanticEmbed reports a disabled session across FFI', () async {
+      final token = SemanticCancellationToken();
+      addTearDown(token.dispose);
+      await expectLater(
+        engine.semanticEmbed(
+          texts: const ['אמר רבא'],
+          asPassage: false,
+          cancellation: token,
+        ),
+        throwsA(
+          isA<SemanticError>().having(
+            (error) => error.kind,
+            'kind',
+            isIn(closedKinds),
+          ),
+        ),
+      );
+    });
+
     test('a hybrid request falls back to painted lexical results', () async {
       final response = await engine.searchSemantic(
         query: 'בראשית ברא',
@@ -126,6 +145,7 @@ Future<void> main() async {
       expect(response.countsAreExact, isTrue);
       expect(response.candidateWindowTruncated, isFalse);
       expect(response.latencyMs, isA<BigInt>());
+      expect(response.timings, isNull);
     });
 
     test('a semantic-only request never poses as a lexical result', () async {
@@ -366,6 +386,11 @@ Future<void> main() async {
       expect(response.fallbackReason, isNull);
       expect(response.fallbackKind, isNull);
       expect(response.results, hasLength(1));
+      final timings = response.timings!;
+      expect(timings.expansions, greaterThanOrEqualTo(1));
+      expect(timings.embedMs, isNotNull);
+      expect(timings.scanMs, isNull);
+      expect(timings.resolveMs, isNull);
 
       final hit = response.results.single;
       expect(hit.id, lineId);
@@ -401,9 +426,9 @@ Future<void> main() async {
 
         Future<SemanticSearchResponse> page(
           int offset, {
-          String query = 'בראשית ברא',
+          String paginationSessionId = 'reader',
         }) => engine.searchSemantic(
-          query: query,
+          query: 'בראשית ברא',
           facets: const [],
           limit: 2,
           offset: offset,
@@ -412,6 +437,7 @@ Future<void> main() async {
           retrievalMode: SemanticRetrievalMode.hybrid,
           matchNikud: false,
           matchTaamim: false,
+          paginationSessionId: paginationSessionId,
           cancellation: SemanticCancellationToken(),
         );
         Object contents(SemanticSearchResponse response) => [
@@ -427,16 +453,21 @@ Future<void> main() async {
         expect(second.results, hasLength(2));
         expect(first.sessionRestarted, isFalse);
         expect(second.sessionRestarted, isFalse);
+        final cached = second.timings!;
+        expect(cached.expansions, 0);
+        expect(cached.embedMs, isNull);
+        expect(cached.scanMs, isNull);
+        expect(cached.resolveMs, isNull);
         expect(first.hasMore, isTrue);
         expect(
           second.results.map((hit) => hit.id),
           everyElement(isNot(isIn(first.results.map((hit) => hit.id)))),
         );
 
-        // The LRU holds four sessions; five distinct queries necessarily evict
-        // the original. Query, generation, grouping and page size stay unchanged.
-        for (final query in ['תפילין', 'שבת', 'תשובה', 'מלך', 'גמרא']) {
-          final other = await page(0, query: query);
+        // The LRU holds four sessions. The query stays the same across lists,
+        // so only the wire session ID can make the other lists evict this one.
+        for (var list = 0; list < 5; list++) {
+          final other = await page(0, paginationSessionId: 'other-$list');
           expect(other.semanticAvailable, isTrue);
         }
         final restarted = await page(2);
@@ -447,6 +478,35 @@ Future<void> main() async {
         expect(contents(resumed), contents(second));
       },
     );
+
+    test('a populated vote and the following token cross the bridge', () async {
+      final token = SemanticCancellationToken();
+      addTearDown(token.dispose);
+      Future<SemanticSearchResponse> search({List<SemanticVote>? votes}) =>
+          engine.searchSemantic(
+            query: 'בראשית ברא',
+            facets: const [],
+            limit: 10,
+            offset: 0,
+            lexicalMode: SemanticLexicalMode.exact,
+            fuzzyMaxDistance: 0,
+            retrievalMode: SemanticRetrievalMode.semanticOnly,
+            matchNikud: false,
+            matchTaamim: false,
+            votes: votes,
+            cancellation: token,
+          );
+
+      final plain = (await search()).results.single;
+      final voted = (await search(
+        votes: [
+          SemanticVote(filePath: plain.filePath, id: plain.id, relevant: true),
+        ],
+      )).results.single;
+      expect(voted.id, plain.id);
+      expect(voted.semanticScore!, greaterThan(plain.semanticScore!));
+      expect(token.isCancelled, isFalse);
+    });
 
     test('a semantic-only search returns a hydrated hit', () async {
       final response = await engine.searchSemantic(
@@ -876,12 +936,211 @@ Future<void> main() async {
       expect(response.executedMode, SemanticExecutedMode.semanticOnly);
       expect(response.semanticAvailable, isTrue);
       expect(response.fallbackKind, isNull);
+      final timings = response.timings!;
+      expect(timings.scanMs, isNotNull);
+      expect(timings.resolveMs, isNotNull);
       final hit = response.results.first;
       expect(hit.source, SemanticResultSource.semantic);
       expect(hit.needsHydration, isFalse);
       expect(hit.snippetHtml, probeLine);
       expect(hit.filePath, bookKey);
     });
+
+    test('nearest scores and token count errors cross the bridge', () async {
+      await engine.openSemanticArtifact(config: input(identity));
+      final nearest = await engine.semanticNearest(
+        input: const SemanticNearestInput(
+          points: [
+            SemanticPoint(text: probeLine, asPassage: true),
+            SemanticPoint(
+              text: 'בראשית ברא אלהים את השמים ואת הארץ',
+              asPassage: true,
+            ),
+          ],
+          topK: 2,
+          facets: [],
+          exclude: [],
+          pool: SemanticPool.best,
+          maxCandidates: 2,
+          rescore: true,
+        ),
+        cancellation: SemanticCancellationToken(),
+      );
+
+      expect(nearest.generation, installed.generation);
+      expect(nearest.vectorsLibraryVersion, installed.libraryVersion);
+      expect(nearest.perPoint, isEmpty);
+      expect(nearest.hits, hasLength(2));
+      expect(nearest.hits.map((hit) => hit.point), unorderedEquals([0, 1]));
+      for (final hit in nearest.hits) {
+        expect(hit.filePath, bookKey);
+        expect(hit.pointScores, hasLength(2));
+        expect(hit.score, closeTo(hit.pointScores[hit.point], 0.00001));
+      }
+
+      await expectLater(
+        engine.semanticQueryTokens(texts: List.filled(5001, probeLine)),
+        throwsA(isSemanticError(SemanticErrorKind.invalidInput)),
+      );
+    });
+
+    test(
+      'semanticEmbed decodes both roles, ordered float32 vectors and metadata',
+      () async {
+        await engine.openSemanticArtifact(config: input(identity));
+        final token = SemanticCancellationToken();
+        addTearDown(token.dispose);
+        const texts = [probeLine, 'בראשית ברא אלהים את השמים ואת הארץ'];
+        for (final asPassage in [false, true]) {
+          final batch = await engine.semanticEmbed(
+            texts: texts,
+            asPassage: asPassage,
+            cancellation: token,
+          );
+          expect(batch.asPassage, asPassage);
+          expect(batch.modelFamilyId, identity['family_id']);
+          expect(batch.embeddingDim, 64);
+          expect(batch.maxTokens, 512);
+          expect(batch.generation, installed.generation);
+          expect(batch.vectorsLibraryVersion, installed.libraryVersion);
+          expect(batch.vectors, hasLength(texts.length));
+          for (var i = 0; i < texts.length; i++) {
+            final single = await engine.semanticEmbed(
+              texts: [texts[i]],
+              asPassage: asPassage,
+              cancellation: token,
+            );
+            expect(batch.vectors[i], single.vectors.single);
+            expect(batch.vectors[i], hasLength(batch.embeddingDim));
+            expect(batch.vectors[i].every((value) => value.isFinite), isTrue);
+            expect(
+              batch.vectors[i].fold<double>(
+                0,
+                (sum, value) => sum + value * value,
+              ),
+              closeTo(1, 0.00001),
+            );
+          }
+          expect(token.isCancelled, isFalse);
+          expect(token.isDisposed, isFalse);
+        }
+      },
+    );
+
+    test(
+      'semanticEmbed sends cancellation and input errors without a partial batch',
+      () async {
+        await engine.openSemanticArtifact(config: input(identity));
+        final token = SemanticCancellationToken();
+        addTearDown(token.dispose);
+        await expectLater(
+          engine.semanticEmbed(
+            texts: const [probeLine, ' '],
+            asPassage: false,
+            cancellation: token,
+          ),
+          throwsA(isSemanticError(SemanticErrorKind.invalidInput)),
+        );
+        token.cancel();
+        await expectLater(
+          engine.semanticEmbed(
+            texts: const [probeLine, probeLine],
+            asPassage: true,
+            cancellation: token,
+          ),
+          throwsA(isSemanticError(SemanticErrorKind.cancelled)),
+        );
+        expect(token.isDisposed, isFalse);
+      },
+    );
+
+    test('nearest respects exact book paths sent across the bridge', () async {
+      await engine.openSemanticArtifact(config: input(identity));
+      final token = SemanticCancellationToken();
+      addTearDown(token.dispose);
+      Future<SemanticNearestResponse> find(List<String> bookPaths) =>
+          engine.semanticNearest(
+            input: SemanticNearestInput(
+              points: const [SemanticPoint(text: probeLine, asPassage: false)],
+              topK: 1,
+              facets: const [],
+              bookPaths: bookPaths,
+              exclude: const [],
+              pool: SemanticPool.best,
+              maxCandidates: 1,
+              rescore: false,
+            ),
+            cancellation: token,
+          );
+
+      expect((await find([bookKey])).hits.first.filePath, bookKey);
+      expect((await find(['$bookKey/other'])).hits, isEmpty);
+      await expectLater(
+        find([]),
+        throwsA(isSemanticError(SemanticErrorKind.invalidInput)),
+      );
+    });
+
+    test(
+      'votes rerank an installed vector set without changing plain search',
+      () async {
+        await engine.openSemanticArtifact(config: input(identity));
+        final token = SemanticCancellationToken();
+        addTearDown(token.dispose);
+
+        Future<SemanticSearchResponse> search({List<SemanticVote>? votes}) =>
+            engine.searchSemantic(
+              query: probeLine,
+              facets: const [],
+              limit: 10,
+              offset: 0,
+              lexicalMode: SemanticLexicalMode.exact,
+              fuzzyMaxDistance: 0,
+              retrievalMode: SemanticRetrievalMode.semanticOnly,
+              matchNikud: false,
+              matchTaamim: false,
+              votes: votes,
+              cancellation: token,
+            );
+
+        final plain = (await search()).results.first;
+        expect(plain.snippetHtml, probeLine);
+        final nearest = await engine.semanticNearest(
+          input: const SemanticNearestInput(
+            points: [SemanticPoint(text: probeLine, asPassage: true)],
+            topK: 2,
+            facets: [],
+            exclude: [],
+            pool: SemanticPool.best,
+            maxCandidates: 2,
+            rescore: false,
+          ),
+          cancellation: token,
+        );
+        final alternative = nearest.hits.singleWhere(
+          (hit) => hit.id != plain.id,
+        );
+
+        final voted = await search(
+          votes: [
+            SemanticVote(
+              filePath: plain.filePath,
+              id: plain.id,
+              relevant: false,
+            ),
+            SemanticVote(
+              filePath: alternative.filePath,
+              id: alternative.id,
+              relevant: true,
+            ),
+          ],
+        );
+        expect(voted.executedMode, SemanticExecutedMode.semanticOnly);
+        expect(voted.fallbackKind, isNull);
+        expect(voted.results.first.id, alternative.id);
+        expect((await search()).results.first.id, plain.id);
+      },
+    );
 
     test('a commit after opening leaves the vector set serving', () async {
       await engine.openSemanticArtifact(config: input(identity));
@@ -1037,6 +1296,33 @@ Future<void> main() async {
       },
     );
 
+    test('opened vector retirement borrows its cancellation token', () async {
+      final vectorsDir = '${root.path}/vectors';
+      await engine.openSemanticArtifact(config: input(identity));
+      final token = SemanticCancellationToken();
+      final report = await engine.retirePreviousOpenedSemanticGeneration(
+        vectorsDir: vectorsDir,
+        cancellation: token,
+      );
+      expect(report.generation, installed.generation);
+      expect(report.retired, isFalse);
+
+      token.cancel();
+      await expectLater(
+        engine.retirePreviousOpenedSemanticGeneration(
+          vectorsDir: vectorsDir,
+          cancellation: token,
+        ),
+        throwsA(
+          isA<SemanticError>().having(
+            (error) => error.kind,
+            'kind',
+            SemanticErrorKind.cancelled,
+          ),
+        ),
+      );
+    });
+
     test(
       'a compaction follows its policy, whose defaults are the engine\'s',
       () async {
@@ -1103,6 +1389,39 @@ Future<void> main() async {
         );
       },
     );
+
+    test('update-only mode refuses a base at the current version', () async {
+      final vectorsDir = '${root.path}/vectors';
+      final current = await engine.semanticVectorsInfo(vectorsDir: vectorsDir);
+      expect(current.chunkingIdentity, BigInt.from(chunkingIdentity));
+      final manifest = File(
+        '${root.path}/package/release.json',
+      ).readAsStringSync();
+      final token = SemanticCancellationToken();
+      addTearDown(token.dispose);
+
+      await expectLater(
+        engine.installSemanticVectors(
+          input: SemanticVectorsInstallInput(
+            vectorsDir: vectorsDir,
+            segmentPath: '${root.path}/package/segment.oxv',
+            manifestJson: manifest,
+            modelIdentityJson: jsonEncode(identity),
+            updateFromIdentityDigest: current.identityDigest,
+          ),
+          cancellation: token,
+        ),
+        throwsA(
+          isSemanticError(
+            SemanticErrorKind.artifactIncompatible,
+            field: 'update_from_identity_digest',
+          ),
+        ),
+      );
+      final after = await engine.semanticVectorsInfo(vectorsDir: vectorsDir);
+      expect(after.generation, current.generation);
+      expect(after.libraryVersion, current.libraryVersion);
+    });
 
     test('a missing vector set is refused as missing, by kind', () async {
       Object? thrown;

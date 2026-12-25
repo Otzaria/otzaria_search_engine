@@ -57,6 +57,7 @@ fn search(
             marks.1,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap()
 }
@@ -84,6 +85,8 @@ fn catalogue(
             ResultsOrder::Catalogue,
             marks.0,
             marks.1,
+            None,
+            None,
             None,
         )
         .unwrap()
@@ -311,6 +314,8 @@ fn smart_placeholder_expansion_respects_facets_and_leaves_regular_exact_unchange
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(regular.total_count, 1);
@@ -325,6 +330,8 @@ fn smart_placeholder_expansion_respects_facets_and_leaves_regular_exact_unchange
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -582,6 +589,8 @@ fn smart_catalogue_uses_book_ranks_and_the_existing_cancellation_handle() {
         false,
         false,
         Some(765),
+        None,
+        None,
     );
     assert!(cancelled
         .err()
@@ -644,7 +653,7 @@ fn smart_display_quotes_remain_groups_and_overlaps_preserve_every_word() {
     let (engine, _dir) = index(&["אב גד הו אבב טוב".to_string(), format!("{NAME} טוב ידוד")]);
     let pattern = |query: &str, mode, distance| {
         engine
-            .generate_index_smart_highlight_pattern(query.to_string(), mode, distance, None)
+            .generate_index_smart_highlight_pattern(query.to_string(), mode, distance, None, None)
             .unwrap()
             .unwrap()
             .matcher
@@ -698,9 +707,10 @@ fn smart_display_retains_canonical_matches_without_polluting_regular_patterns() 
                     SemanticLexicalMode::Fuzzy,
                     0,
                     None,
+                    None,
                 )
             } else {
-                engine.generate_index_fuzzy_highlight_pattern("יקוק".to_string(), 0, None)
+                engine.generate_index_fuzzy_highlight_pattern("יקוק".to_string(), 0, None, None)
             }
             .unwrap()
             .unwrap()
@@ -721,7 +731,7 @@ fn smart_display_observes_the_same_placeholder_gate_as_retrieval() {
             let hits = catalogue(&engine, query, mode, (false, false), 10, 0);
             assert_eq!(hits.iter().map(|hit| hit.segment).collect::<Vec<_>>(), [0]);
             let matcher = engine
-                .generate_index_smart_highlight_pattern(query.to_string(), mode, 0, None)
+                .generate_index_smart_highlight_pattern(query.to_string(), mode, 0, None, None)
                 .unwrap()
                 .unwrap()
                 .matcher
@@ -802,7 +812,7 @@ fn smart_display_uses_the_query_analyzer_for_qere_ketiv_and_long_tokens() {
             );
             for pattern in [
                 engine
-                    .generate_index_smart_highlight_pattern(query.clone(), mode, 0, None)
+                    .generate_index_smart_highlight_pattern(query.clone(), mode, 0, None, None)
                     .unwrap(),
                 generate_smart_highlight_pattern(query.clone(), mode),
             ] {
@@ -874,6 +884,7 @@ fn smart_snippets_observe_the_same_raw_alias_gate_as_retrieval_and_display() {
                     query.to_string(),
                     SemanticLexicalMode::Fuzzy,
                     0,
+                    None,
                     None,
                 )
                 .unwrap(),

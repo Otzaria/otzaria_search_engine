@@ -313,6 +313,8 @@ fn events(
                 out.push(u);
                 true
             },
+            false,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     out
@@ -335,6 +337,8 @@ fn count(engine: &SearchEngine, raw: &str, facets: &[&str]) -> u32 {
             raw.to_string(),
             facets.iter().map(|f| f.to_string()).collect(),
             &UserRegexCancellationToken::new(),
+            None,
+            None,
         )
         .unwrap()
         .count
@@ -392,6 +396,8 @@ fn term_patterns_sort_by_generation() {
                 out.push(u);
                 true
             },
+            false,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     assert_eq!(last(&out).total_count, Some(4));
@@ -499,6 +505,8 @@ fn found_lines(
             raw.to_string(),
             facets.iter().map(|f| f.to_string()).collect(),
             &UserRegexCancellationToken::new(),
+            None,
+            None,
         )
         .unwrap()
         .counts;
@@ -607,6 +615,8 @@ fn a_line_pattern_finds_words_glued_by_quotes_and_numerals() {
             Vec::new(),
             "/תנך".to_string(),
             &UserRegexCancellationToken::new(),
+            None,
+            None,
         )
         .unwrap();
     let mut counts: Vec<(String, u64)> = facets
@@ -732,6 +742,8 @@ fn line_candidates_never_drop_a_verified_line() {
         let cancel = Arc::new(AtomicBool::new(false));
         let (order_epoch, order) = engine.order_tables_for_tests();
         let ctx = LineSearch {
+            bold_only: false,
+            ranges: std::sync::Arc::default(),
             searcher: &searcher,
             schema: searcher.schema(),
             scope: None,
@@ -773,6 +785,8 @@ fn a_cross_space_pattern_without_fixed_words_reads_the_books_in_scope() {
             pattern.to_string(),
             Vec::new(),
             &UserRegexCancellationToken::new(),
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(by_book.counts.get("a.txt"), Some(&4));
@@ -782,6 +796,8 @@ fn a_cross_space_pattern_without_fixed_words_reads_the_books_in_scope() {
             Vec::new(),
             "/תנך".to_string(),
             &UserRegexCancellationToken::new(),
+            None,
+            None,
         )
         .unwrap();
     let mut counts: Vec<(String, u64)> = facets
@@ -805,6 +821,8 @@ fn hits_beyond_the_cap_truncate_the_search() {
     let cancel = Arc::new(AtomicBool::new(false));
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
+        bold_only: false,
+        ranges: std::sync::Arc::default(),
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,
@@ -845,7 +863,7 @@ fn a_cancelled_search_stops_and_says_so() {
     token.cancel();
     assert!(token.is_cancelled());
     let err = engine
-        .count_user_regex(pattern.to_string(), Vec::new(), &token)
+        .count_user_regex(pattern.to_string(), Vec::new(), &token, None, None)
         .err()
         .expect("a cancelled count fails");
     assert!(err.to_string().contains(CANCELLED));
@@ -869,6 +887,8 @@ fn a_cancelled_search_stops_and_says_so() {
                 out.push(u);
                 true
             },
+            false,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     let end = last(&out);
@@ -921,6 +941,8 @@ fn a_cancelled_line_search_resumes_where_it_stopped() {
                     first.push(u);
                     true
                 },
+                false,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         let stopped = last(&first);
@@ -989,6 +1011,8 @@ fn a_concurrent_call_waits_for_the_running_scan() {
                         out.push(u);
                         true
                     },
+                    false,
+                    &std::sync::Arc::default(),
                 )
                 .unwrap();
             out
@@ -1070,18 +1094,25 @@ fn every_count_fails_on_a_cancelled_token_even_when_cached() {
             let label = format!("{pattern} warm={warm}");
             if warm {
                 engine
-                    .count_user_regex(pattern.into(), vec![], &fresh())
+                    .count_user_regex(pattern.into(), vec![], &fresh(), None, None)
                     .unwrap();
             }
             let failures = [
                 engine
-                    .count_user_regex(pattern.into(), vec![], &cancelled)
+                    .count_user_regex(pattern.into(), vec![], &cancelled, None, None)
                     .err(),
                 engine
-                    .count_by_book_user_regex(pattern.into(), vec![], &cancelled)
+                    .count_by_book_user_regex(pattern.into(), vec![], &cancelled, None, None)
                     .err(),
                 engine
-                    .get_facet_counts_user_regex(pattern.into(), vec![], "/תנך".into(), &cancelled)
+                    .get_facet_counts_user_regex(
+                        pattern.into(),
+                        vec![],
+                        "/תנך".into(),
+                        &cancelled,
+                        None,
+                        None,
+                    )
                     .err(),
             ];
             for err in failures {
@@ -1448,6 +1479,8 @@ fn real_data() {
                     out.push(u);
                     true
                 },
+                false,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         let total = started.elapsed().as_secs_f64() * 1000.0;
@@ -1730,6 +1763,9 @@ fn line_search_cache_observes_commits_to_every_source() {
             let dir = TempDir::new().unwrap();
             let db = dir.path().join("books.db");
             write_library(&db, &[(7, &["שמע בני ישראל"])]);
+            // Set the journal mode before exposing the source to concurrent cache readers.
+            let writer = rusqlite::Connection::open(&db).unwrap();
+            writer.execute_batch("PRAGMA journal_mode=WAL").unwrap();
             let path = db.to_str().unwrap();
             let file_path = match source {
                 Source::Library => {
@@ -1769,8 +1805,6 @@ fn line_search_cache_observes_commits_to_every_source() {
                 .unwrap();
             engine.commit().unwrap();
             assert_eq!(count(&engine, pattern, &[]), 1);
-            let writer = rusqlite::Connection::open(&db).unwrap();
-            writer.execute_batch("PRAGMA journal_mode=WAL").unwrap();
             for (text, expected) in [("מילה", 0), ("שמע בני ישראל", 1)] {
                 writer
                     .execute("UPDATE line_content SET content = ?1", [text])
@@ -1892,6 +1926,8 @@ fn a_commit_discards_the_partial_hits_of_a_cancelled_scan() {
                 first.push(update);
                 true
             },
+            false,
+            &std::sync::Arc::default(),
         )
         .unwrap();
     let stopped = last(&first);
@@ -2119,6 +2155,8 @@ fn an_empty_required_line_clause_returns_an_empty_query() {
     let cancel = AtomicBool::new(false);
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
+        bold_only: false,
+        ranges: std::sync::Arc::default(),
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,
@@ -2146,6 +2184,8 @@ fn benchmark_batched_line_candidates_against_individual_scans() {
     let cancel = AtomicBool::new(false);
     let (order_epoch, order) = engine.order_tables_for_tests();
     let ctx = LineSearch {
+        bold_only: false,
+        ranges: std::sync::Arc::default(),
         searcher: &searcher,
         schema: searcher.schema(),
         scope: None,
@@ -2628,6 +2668,20 @@ fn suppressing_an_anchor_keeps_an_independent_path_to_the_same_match() {
             .collect();
         assert_eq!(found, expected, "{raw}");
     }
+}
+
+#[test]
+fn an_unanchored_display_regex_matches_whitespace_inside_the_supplied_text() {
+    let matcher = prepare_user_regex_matcher("/משה .* תיראו/".into()).unwrap();
+    let input = "😀 ויאמר מֹשֶׁה אל העם\r\nאל תיראו התיצבו";
+    let found = matcher.find_matches(input.into());
+    assert_eq!(found.len(), 1);
+    let found = &found[0];
+    let units: Vec<u16> = input.encode_utf16().collect();
+    assert_eq!(
+        String::from_utf16(&units[found.start as usize..found.end as usize]).unwrap(),
+        "מֹשֶׁה אל העם\r\nאל תיראו"
+    );
 }
 
 #[test]

@@ -1,0 +1,258 @@
+[
+  {
+    "case": [
+      "אמר",
+      "catalogue",
+      0,
+      0
+    ],
+    "total": 67726,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "a3ade47e54898564",
+    "identity_digest": "a6460f9541771278",
+    "text_digest": "9f578dd324d9034a",
+    "highlight_digest": "2849026b4baa24c0"
+  },
+  {
+    "case": [
+      "אמר",
+      "relevance",
+      0,
+      0
+    ],
+    "total": 67726,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "5503fabc2721e9db",
+    "identity_digest": "a12bbb60e27b7a82",
+    "text_digest": "54177df4bac4f6eb",
+    "highlight_digest": "fb2111bcb20939db"
+  },
+  {
+    "case": [
+      "פיקוח נפש",
+      "catalogue",
+      0,
+      0
+    ],
+    "total": 272,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "cf2a94250af42619",
+    "identity_digest": "9ea6401ef64405b7",
+    "text_digest": "cd1b11d584fea86b",
+    "highlight_digest": "dde47d5e2e086d6b"
+  },
+  {
+    "case": [
+      "פיקוח נפש",
+      "relevance",
+      0,
+      0
+    ],
+    "total": 272,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "ffa246de6de68f98",
+    "identity_digest": "acac64e4cbd6fe61",
+    "text_digest": "f44a4052f32b9ada",
+    "highlight_digest": "3789cb9591cba916"
+  },
+  {
+    "case": [
+      "קריאת שמע",
+      "catalogue",
+      0,
+      0
+    ],
+    "total": 1198,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "d2d2a90d476f8974",
+    "identity_digest": "15b23c43f3d36e30",
+    "text_digest": "b74d49539a6ed693",
+    "highlight_digest": "2729d9b899c219ad"
+  },
+  {
+    "case": [
+      "קריאת שמע",
+      "relevance",
+      0,
+      0
+    ],
+    "total": 1198,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "8904fd1d97d9a46e",
+    "identity_digest": "b7e86a2d7309fc36",
+    "text_digest": "161d2ee4dae36f42",
+    "highlight_digest": "904107c73a7dbc88"
+  },
+  {
+    "case": [
+      "רמבם",
+      "catalogue",
+      0,
+      0
+    ],
+    "total": 17187,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "4e94ec94519e7705",
+    "identity_digest": "70b3ce5ce3f913a4",
+    "text_digest": "92396963ca2c193a",
+    "highlight_digest": "b65aca025aeb8644"
+  },
+  {
+    "case": [
+      "רמבם",
+      "relevance",
+      0,
+      0
+    ],
+    "total": 17187,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "0aca7aeff1ec5790",
+    "identity_digest": "c407a9e5e4c155a7",
+    "text_digest": "f1d684f2f17a4535",
+    "highlight_digest": "f4804683fd079056"
+  },
+  {
+    "case": [
+      "שבת",
+      "catalogue",
+      0,
+      0
+    ],
+    "total": 43077,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "4779c9014a4982d3",
+    "identity_digest": "b714310f3b6b0ab7",
+    "text_digest": "319b2491aba13514",
+    "highlight_digest": "b8e69ff4da48128e"
+  },
+  {
+    "case": [
+      "שבת",
+      "catalogue",
+      1,
+      0
+    ],
+    "total": 43077,
+    "groups": 10585,
+    "hits": 100,
+    "truncated": false,
+    "digest": "f0fa895d72dbc7db",
+    "identity_digest": "ac12b54b219f760f",
+    "text_digest": "6fdd1bf4f837d973",
+    "highlight_digest": "0409d512795ae666"
+  },
+  {
+    "case": [
+      "שבת",
+      "catalogue",
+      1,
+      100
+    ],
+    "total": 43077,
+    "groups": 10585,
+    "hits": 100,
+    "truncated": false,
+    "digest": "dd32845696885f00",
+    "identity_digest": "5f8fa0a5fd7b5bbb",
+    "text_digest": "5a7485860effc0f5",
+    "highlight_digest": "944ba4d16a875b77"
+  },
+  {
+    "case": [
+      "שבת",
+      "catalogue",
+      2,
+      0
+    ],
+    "total": 43077,
+    "groups": 42286,
+    "hits": 100,
+    "truncated": false,
+    "digest": "4779c9014a4982d3",
+    "identity_digest": "b714310f3b6b0ab7",
+    "text_digest": "319b2491aba13514",
+    "highlight_digest": "b8e69ff4da48128e"
+  },
+  {
+    "case": [
+      "שבת",
+      "catalogue",
+      2,
+      100
+    ],
+    "total": 43077,
+    "groups": 42286,
+    "hits": 100,
+    "truncated": false,
+    "digest": "9a209fc17f0628c8",
+    "identity_digest": "a16f33c362c4a551",
+    "text_digest": "e00427305e905527",
+    "highlight_digest": "7b06fe0ad789f1e3"
+  },
+  {
+    "case": [
+      "שבת",
+      "relevance",
+      0,
+      0
+    ],
+    "total": 43077,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "aa9d4da7db02afff",
+    "identity_digest": "b09ac2100715085b",
+    "text_digest": "434fd5e5bdb3ee61",
+    "highlight_digest": "77d2c0f29947d5a9"
+  },
+  {
+    "case": [
+      "תורה",
+      "catalogue",
+      0,
+      0
+    ],
+    "total": 29720,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "e233209774257e6b",
+    "identity_digest": "8248ad5e0391d5ed",
+    "text_digest": "f1a833070f7c0b1d",
+    "highlight_digest": "d36328fe07e691b0"
+  },
+  {
+    "case": [
+      "תורה",
+      "relevance",
+      0,
+      0
+    ],
+    "total": 29720,
+    "groups": null,
+    "hits": 100,
+    "truncated": false,
+    "digest": "72794e4b393d6047",
+    "identity_digest": "bcca3ed6a10bcb6d",
+    "text_digest": "a0c89174eca88094",
+    "highlight_digest": "84b855183249197b"
+  }
+]

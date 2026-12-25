@@ -1,0 +1,141 @@
+{
+  "version": 1,
+  "notes": [
+    "Issue #106, task 03: the three reported user scenarios plus one scenario per query/distribution class.",
+    "Run by rust/tests/regression_scenarios.rs on a read-only real index or the generated synthetic one; tool/perf_scenarios.py compares two builds.",
+    "options: word index (or \"*\" for every word) -> advanced-search option -> enabled; expanded to the engine's \"{word}_{index}\" keys.",
+    "book_title scopes the search to that book's topics facet, as the application's in-book search does."
+  ],
+  "scenarios": [
+    {
+      "id": "issue4498_in_book_phrase",
+      "source": "otzaria#4498",
+      "classes": ["user", "phrase", "scoped"],
+      "mode": "advanced",
+      "query": "כיסוי של ברזל",
+      "book_title": "ערוך השולחן",
+      "limit": 5000,
+      "typing": true
+    },
+    {
+      "id": "issue1673_typo_partial",
+      "source": "otzaria#1673",
+      "classes": ["user", "typo_partial"],
+      "mode": "advanced",
+      "query": "קידוש השם",
+      "options": {"*": {"שגיאות כתיב": true, "חלק ממילה": true}},
+      "typing": true
+    },
+    {
+      "id": "issue2509_smart_identical",
+      "source": "otzaria#2509",
+      "classes": ["user", "hybrid", "rare"],
+      "mode": "smart",
+      "query": "דבגמר דעת תליא מילתא דתחומין",
+      "distance": 0,
+      "limit": 30,
+      "grouping": "IdenticalText",
+      "background_query": "דעת"
+    },
+    {
+      "id": "exact_common_word",
+      "classes": ["exact", "common"],
+      "mode": "exact",
+      "query": "שבת",
+      "typing": true
+    },
+    {
+      "id": "exact_common_relevance",
+      "classes": ["exact", "common"],
+      "mode": "exact",
+      "query": "שבת",
+      "order": "relevance"
+    },
+    {
+      "id": "exact_rare_word",
+      "classes": ["exact", "rare"],
+      "mode": "exact",
+      "query": "דבגמר"
+    },
+    {
+      "id": "exact_phrase",
+      "classes": ["phrase"],
+      "mode": "exact",
+      "query": "קריאת שמע",
+      "typing": true
+    },
+    {
+      "id": "fuzzy_distance1",
+      "classes": ["fuzzy"],
+      "mode": "fuzzy",
+      "query": "תפילין",
+      "distance": 1
+    },
+    {
+      "id": "advanced_prefix_suffix",
+      "classes": ["prefix_suffix"],
+      "mode": "advanced",
+      "query": "תפילין",
+      "options": {"*": {"קידומות": true, "סיומות": true}}
+    },
+    {
+      "id": "exact_nikud",
+      "classes": ["nikud"],
+      "mode": "exact",
+      "query": "בְּרֵאשִׁית",
+      "match_nikud": true
+    },
+    {
+      "id": "advanced_negative",
+      "classes": ["negative"],
+      "mode": "advanced",
+      "query": "שבת",
+      "negative_query": "יום טוב"
+    },
+    {
+      "id": "regex_anchored",
+      "classes": ["regex_anchored"],
+      "mode": "regex",
+      "query": "/^שבת/"
+    },
+    {
+      "id": "regex_unanchored",
+      "classes": ["regex_unanchored"],
+      "mode": "regex",
+      "query": "/קידוש ה[שׁש]ם/"
+    },
+    {
+      "id": "advanced_same_section",
+      "classes": ["same_section"],
+      "mode": "advanced",
+      "query": "עירוב תפילין",
+      "search_scope": "SameSection"
+    },
+    {
+      "id": "exact_grouped_same_section",
+      "classes": ["grouping"],
+      "mode": "exact",
+      "query": "שבת",
+      "grouping": "SameSection"
+    },
+    {
+      "id": "exact_zero_hits",
+      "classes": ["zero_hits"],
+      "mode": "exact",
+      "query": "קסנופוליטיקה"
+    },
+    {
+      "id": "exact_very_broad",
+      "classes": ["very_broad", "common"],
+      "mode": "exact",
+      "query": "של"
+    },
+    {
+      "id": "exact_deep_page",
+      "classes": ["exact", "deep_page"],
+      "mode": "exact",
+      "query": "אמר",
+      "offset": 1000
+    }
+  ]
+}

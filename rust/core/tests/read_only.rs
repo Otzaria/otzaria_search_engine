@@ -35,7 +35,7 @@ fn fixture() -> (TempDir, SearchEngine) {
     let metadata: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.path().join("otzaria_index_meta.json")).unwrap())
             .unwrap();
-    assert_eq!(metadata["schema_version"], 11);
+    assert_eq!(metadata["schema_version"], 12);
     (dir, writer)
 }
 
@@ -49,6 +49,8 @@ fn results(engine: &SearchEngine, order: ResultsOrder) -> Vec<SearchResult> {
             order,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -71,10 +73,67 @@ fn files(path: &Path) -> BTreeMap<String, Vec<u8>> {
             assert!(path.is_file(), "unexpected fixture directory {path:?}");
             (
                 path.file_name().unwrap().to_string_lossy().into_owned(),
-                fs::read(path).unwrap(),
+                snapshot_bytes(&path),
             )
         })
         .collect()
+}
+
+#[cfg(not(windows))]
+fn snapshot_bytes(path: &Path) -> Vec<u8> {
+    fs::read(path).unwrap_or_else(|error| panic!("cannot snapshot {}: {error}", path.display()))
+}
+
+#[cfg(windows)]
+fn snapshot_bytes(path: &Path) -> Vec<u8> {
+    let started = std::time::Instant::now();
+    let retry_for = std::time::Duration::from_secs(2);
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => return bytes,
+            // Dropping the engine joins its writer, but an already dispatched
+            // OnCommitWithDelay reader callback may still hold the metadata lock.
+            // Keep the lock file's bytes in the snapshot; wait only for this
+            // specific Windows lock conflict, never for unrelated I/O failures.
+            Err(error)
+                if error.raw_os_error() == Some(33)
+                    && path.file_name() == Some(std::ffi::OsStr::new(".tantivy-meta.lock"))
+                    && started.elapsed() < retry_for =>
+            {
+                std::thread::sleep(
+                    std::time::Duration::from_millis(5)
+                        .min(retry_for.saturating_sub(started.elapsed())),
+                );
+            }
+            Err(error) => panic!(
+                "cannot snapshot {} after {:?}: {error}",
+                path.display(),
+                started.elapsed()
+            ),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn snapshot_waits_for_metadata_lock_and_keeps_its_bytes() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join(".tantivy-meta.lock");
+    let bytes = vec![7, 8, 9];
+    fs::write(&path, &bytes).unwrap();
+    let lock = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(33));
+    let releasing = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        lock.unlock().unwrap();
+    });
+    let snapshot = files(dir.path());
+    releasing.join().unwrap();
+    assert_eq!(
+        snapshot,
+        BTreeMap::from([(".tantivy-meta.lock".to_string(), bytes)])
+    );
 }
 
 #[test]
@@ -106,7 +165,7 @@ fn opening_preserves_ids_order_snippets_and_every_index_file() {
 }
 
 #[test]
-fn schema_11_read_only_search_retains_note_provenance_and_highlights() {
+fn current_schema_read_only_search_retains_note_provenance_and_highlights() {
     let (dir, mut writer) = fixture();
     writer
         .add_text_book(
@@ -133,6 +192,8 @@ fn schema_11_read_only_search_retains_note_provenance_and_highlights() {
                     ResultsOrder::Catalogue,
                     false,
                     false,
+                    None,
+                    None,
                     None,
                     None,
                 )
@@ -331,6 +392,7 @@ fn read_only_handles_refuse_sidecar_mutation_even_without_an_enabled_backend() {
                 manifest_json: "invalid manifest".into(),
                 published_manifest_sha256: None,
                 model_identity_json: "invalid identity".into(),
+                update_from_identity_digest: None,
             },
             &SemanticCancellationToken::new(),
         )
@@ -436,9 +498,9 @@ fn missing_or_incompatible_indexes_are_refused_without_creation_or_upgrade() {
     let original = fs::read(&metadata).unwrap();
     let mut value: serde_json::Value = serde_json::from_slice(&original).unwrap();
     // Do not make a legacy/future index writable or silently rebuild it. Claiming
-    // schema 10 over this schema-11 fixture must also fail the stored-schema
-    // comparison; an actual independent schema-10 index is covered separately.
-    for version in [7, 8, 9, 10, 12] {
+    // schemas 10/11 over this schema-12 fixture must also fail the stored-schema
+    // comparison; actual independent schema-10/11 indexes are covered separately.
+    for version in [7, 8, 9, 10, 11, 13] {
         value["schema_version"] = version.into();
         fs::write(&metadata, serde_json::to_vec(&value).unwrap()).unwrap();
         let before = files(dir.path());

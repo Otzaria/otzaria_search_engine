@@ -316,6 +316,7 @@ fn assert_lexical_fallback(engine: &SearchEngine) {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .expect("an unavailable native runtime must leave lexical search usable");
     assert_eq!(response.executed_mode, SemanticExecutedMode::LexicalOnly);

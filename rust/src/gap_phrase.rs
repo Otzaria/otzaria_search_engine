@@ -175,6 +175,15 @@ where
             word_postings,
             Proximity::Ordered(self.gaps.clone()),
             false,
+            if self
+                .gaps
+                .iter()
+                .any(|&gap| gap >= crate::note_positions::NOTE_GAP)
+            {
+                crate::note_positions::BoundaryReader::open(reader, self.field)?
+            } else {
+                None
+            },
         )))
     }
 
@@ -269,6 +278,16 @@ impl Weight for TermListPhraseWeight {
             word_postings,
             self.proximity.clone(),
             self.rank_span,
+            match &self.proximity {
+                Proximity::Ordered(gaps)
+                    if gaps
+                        .iter()
+                        .any(|&gap| gap >= crate::note_positions::NOTE_GAP) =>
+                {
+                    crate::note_positions::BoundaryReader::open(reader, self.field)?
+                }
+                _ => None,
+            },
         )))
     }
 
@@ -417,13 +436,22 @@ impl ChainSweep {
     /// Keeps the positions of the next word reachable from a chain end with
     /// at most `gap` intermediate words; false when none is.
     pub(crate) fn extend(&mut self, positions: &[u32], gap: u32) -> bool {
+        self.extend_in_domains(positions, gap, &[])
+    }
+
+    /// An ordered phrase stays in its body or one note even at unbounded gaps.
+    fn extend_in_domains(&mut self, positions: &[u32], gap: u32, boundaries: &[u32]) -> bool {
         // q extends a chain iff some feasible p satisfies
         // q - gap - 1 <= p <= q - 1 (strictly after p, within the gap).
         let window = gap as u64 + 1;
         self.next.clear();
         let mut j = 0usize;
         for &q in positions {
-            let lo = (q as u64).saturating_sub(window);
+            let domain = boundaries.partition_point(|&start| start <= q);
+            let floor = domain
+                .checked_sub(1)
+                .map_or(0, |at| u64::from(boundaries[at]));
+            let lo = (q as u64).saturating_sub(window).max(floor);
             while j < self.feasible.len() && (self.feasible[j] as u64) < lo {
                 j += 1;
             }
@@ -718,6 +746,8 @@ struct GapVerifiedScorer {
     /// Any order under scoring: the tightest window's span lifts the score.
     rank_span: bool,
     span_bonus: Score,
+    note_reader: Option<crate::note_positions::BoundaryReader>,
+    note_boundaries: Vec<u32>,
 }
 
 impl GapVerifiedScorer {
@@ -726,6 +756,7 @@ impl GapVerifiedScorer {
         word_postings: Vec<Vec<SegmentPostings>>,
         proximity: Proximity,
         rank_span: bool,
+        note_reader: Option<crate::note_positions::BoundaryReader>,
     ) -> Self {
         let word_count = word_postings.len();
         let proximity_is_any_order = proximity.is_any_order();
@@ -741,6 +772,8 @@ impl GapVerifiedScorer {
             assignment: Vec::new(),
             rank_span: rank_span && proximity_is_any_order,
             span_bonus: 0.0,
+            note_reader,
+            note_boundaries: Vec::new(),
         };
         // A freshly built DocSet must already sit on its first matching doc.
         let mut doc = scorer.inner.doc();
@@ -765,6 +798,9 @@ impl GapVerifiedScorer {
         let Proximity::Ordered(gaps) = &self.proximity else {
             return false;
         };
+        if let Some(reader) = &self.note_reader {
+            reader.read(doc, &mut self.note_boundaries);
+        }
         for w in 0..self.words.len() {
             self.words[w].positions_in(doc, &mut self.cur_positions);
             if self.cur_positions.is_empty() {
@@ -772,7 +808,11 @@ impl GapVerifiedScorer {
             }
             if w == 0 {
                 self.sweep.start(&self.cur_positions);
-            } else if !self.sweep.extend(&self.cur_positions, gaps[w - 1]) {
+            } else if !self.sweep.extend_in_domains(
+                &self.cur_positions,
+                gaps[w - 1],
+                &self.note_boundaries,
+            ) {
                 return false;
             }
         }
@@ -1075,6 +1115,7 @@ mod tests {
                 postings,
                 proximity.clone(),
                 false,
+                None,
             );
             let mut expected_cursor = 0;
             let mut step = 0;
@@ -1255,6 +1296,7 @@ mod tests {
                     postings,
                     Proximity::AnyOrder { max_span },
                     true,
+                    None,
                 );
                 for (doc, span) in expected {
                     assert_eq!(scorer.doc(), doc, "{words:?} max_span={max_span}");

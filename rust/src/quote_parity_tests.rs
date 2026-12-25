@@ -169,12 +169,14 @@ fn answers(engine: &SearchEngine) -> Vec<String> {
                     false,
                     None,
                     None,
+                    None,
+                    None,
                 )
                 .unwrap();
             out.push(format!("exact {query}: {}", page(result, ranked)));
         }
         let counts = engine
-            .count_by_book_exact(query.into(), facets(), false, false, None)
+            .count_by_book_exact(query.into(), facets(), false, false, None, None, None)
             .unwrap();
         out.push(format!(
             "exact by book {query}: {:?}",
@@ -191,6 +193,8 @@ fn answers(engine: &SearchEngine) -> Vec<String> {
                     ResultsOrder::Catalogue,
                     false,
                     false,
+                    None,
+                    None,
                     None,
                     None,
                 )
@@ -287,6 +291,8 @@ fn answers(engine: &SearchEngine) -> Vec<String> {
                 None,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         let label: std::collections::BTreeMap<_, std::collections::BTreeMap<_, _>> = opts
@@ -337,6 +343,7 @@ fn answers(engine: &SearchEngine) -> Vec<String> {
                 opts,
                 None,
                 None,
+                None,
             )
             .unwrap();
         paint(format!("highlight {query}"), pattern);
@@ -344,7 +351,7 @@ fn answers(engine: &SearchEngine) -> Vec<String> {
     for query in ["רמבם", "אדמור", "שצ"] {
         for distance in [0u8, 1] {
             let pattern = engine
-                .generate_index_fuzzy_highlight_pattern(query.into(), distance, None)
+                .generate_index_fuzzy_highlight_pattern(query.into(), distance, None, None)
                 .unwrap();
             paint(format!("fuzzy highlight{distance} {query}"), pattern);
         }
@@ -360,6 +367,8 @@ fn answers(engine: &SearchEngine) -> Vec<String> {
                 ResultsOrder::Catalogue,
                 true,
                 false,
+                None,
+                None,
                 None,
                 None,
             )

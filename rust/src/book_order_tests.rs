@@ -65,6 +65,8 @@ fn books_in(engine: &SearchEngine, order: ResultsOrder) -> Vec<String> {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     first_seen(hits.iter().map(|hit| hit.file_path.clone()))
@@ -235,6 +237,8 @@ fn the_catalogue_and_the_generations_are_the_mapping_s_and_change_without_reinde
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap()
         .iter()
@@ -262,6 +266,8 @@ fn a_new_mapping_is_never_answered_from_the_page_cache() {
                 ResultsOrder::Catalogue,
                 false,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -304,6 +310,8 @@ fn grouped_and_regex_searches_sort_by_the_mapping() {
                 false,
                 Some(ResultGrouping::SameSection),
                 None,
+                None,
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -327,6 +335,8 @@ fn grouped_and_regex_searches_sort_by_the_mapping() {
                     events.push(u);
                     true
                 },
+                false,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         first_seen(
@@ -763,6 +773,8 @@ fn equal_relevance_in_a_grouped_search_goes_by_the_catalogue() {
             false,
             false,
             Some(ResultGrouping::SameSection),
+            None,
+            None,
             None,
         )
         .unwrap();

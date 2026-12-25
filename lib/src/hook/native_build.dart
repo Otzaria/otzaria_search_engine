@@ -50,15 +50,17 @@ final class NativeBuild {
       extraCrateDirs: extraCrateDirs,
     );
     output.dependencies.addAll([for (final file in hashInputs) file.uri]);
+    // The same hash names the precompiled release and is embedded in a source build.
+    final crateHash = CrateHash.compute(
+      packageRoot: packageRoot,
+      crateDir: cargo.crateDir,
+      extraCrateDirs: extraCrateDirs,
+    );
 
     File? library;
     if (input.userDefines['build_from_source'] != true) {
       library = await precompiled.fetch(
-        crateHash: CrateHash.compute(
-          packageRoot: packageRoot,
-          crateDir: cargo.crateDir,
-          extraCrateDirs: extraCrateDirs,
-        ),
+        crateHash: crateHash,
         target: target,
         fileName: fileName,
         cacheDir: p.join(p.fromUri(input.outputDirectoryShared), 'precompiled'),
@@ -72,6 +74,7 @@ final class NativeBuild {
         target: target,
         toolchain: TargetToolchain.fromCodeConfig(code),
         targetDir: p.join(p.fromUri(input.outputDirectoryShared), 'target'),
+        crateHash: crateHash,
         log: stdout.writeln,
       );
       output.dependencies.addAll(cargoDependencies(library));

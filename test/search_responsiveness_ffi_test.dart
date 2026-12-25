@@ -55,9 +55,10 @@ Future<void> main() async {
             chunkSize: 50,
           )
           .toList();
+      // A first chunk of at most 10 hits, then the requested size.
       expect(
         updates.where((u) => u.results.isNotEmpty).map((u) => u.results.length),
-        [50, 50],
+        [10, 50, 40],
       );
       expect(updates.map((u) => u.totalCount).whereType<int>().single, 120);
       expect(

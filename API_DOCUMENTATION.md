@@ -7,6 +7,7 @@ This document describes the API exposed by the Otzaria Search Engine through Flu
 1. [Classes](#classes)
    - [SearchEngine](#searchengine)
      - [User regex (`/…/`)](#user-regex-)
+     - [Line ranges](#line-ranges)
      - [Semantic search](#semantic-search)
 2. [Top-Level Functions](#top-level-functions)
   - [checkIndexCompatibility](#checkindexcompatibility)
@@ -265,7 +266,8 @@ book's own topics path is a search in that book.
 
 **Book view.** `prepareUserRegexMatcher(raw).findMatches(line)` finds every match in one
 displayed line (HTML and nikud included), in UTF-16 units, one word range per word of a
-sequence.
+sequence. An unanchored reader search can pass several lines as one unit. To treat `^`
+and `$` as layout-line edges, pass each layout line separately.
 
 ---
 
@@ -366,6 +368,53 @@ Returns the distinct `filePath` values present in the index — i.e. which books
 
 ---
 
+##### Line ranges
+
+The lexical, user-regex, smart-lexical and semantic search/count/stream APIs accept
+an optional `lineRanges` argument. Omission or an empty list preserves the previous
+whole-book behavior. A nonempty list is an **exclusive union** of source ranges,
+intersected with the normal facets. It is applied before totals, book/facet counts,
+grouping, sorting and pagination; filtering an already returned page is not equivalent.
+
+```dart
+final selected = [
+  BookLineRange(filePath: 'id:81', start: 120, end: 245),
+  BookLineRange(filePath: 'db:another-library:81', start: 30, end: null),
+];
+// Pass the same selected list to every page and count of this search.
+```
+
+`filePath` is the exact indexed source identity, including the database/source prefix;
+a book title or a catalogue facet is not interchangeable with it. `start` is a
+zero-based text-line ordinal, inclusive. `end` is exclusive; `null` means through the
+end of the book. A client choosing a heading supplies the next heading at the same
+or a shallower level as `end`, so all nested headings remain included. Empty identities
+and reversed/empty intervals are rejected. Overlapping and adjacent ranges for the
+same source are normalized into one interval. This is a text-line selection; the
+application does not offer text headings for PDF page identities.
+
+For supported cross-line searches both the anchor and continuation must be selected.
+The existing fuzzy path remains a single-line search. Same-section positive and
+negative prepasses are restricted to the selection too. Range identity participates
+in the regex cache and semantic session key, so changing it cannot continue an old page.
+
+Semantic selection uses the current index and line source to plan eligible vector
+slots and their occurrence roles **before** top-k. The resolver does not trust stored
+record hints as the boundary: it recomputes anchors and inner windows and finds live
+copies and aliases inside the selected lines. A missing/failed plan, changed source or
+vector generation, cancellation, or an exceeded planning budget returns an explicit
+error, never unfiltered semantic candidates. Planning admits at most 200,000 live
+occurrence entries and 200,000 selected slot/role entries; cached plans share a combined
+200,000-entry budget. A larger selection must be narrowed.
+
+Existing semantic result limits still apply: at most 32 verified line occurrences per
+vector hit and the bounded candidate session (with its existing truncation indicators).
+A heading filter does not claim exhaustive semantic recall beyond those limits.
+The lexical path retains its existing count/completeness contract. No index schema or
+official artifact format changes are required by this filter. Generated bindings and
+the matching native library must be deployed together; official signed binary availability
+remains a separate release gate.
+
 ##### Semantic search
 
 ```dart
@@ -379,7 +428,7 @@ Future<SemanticCoveredBooks> semanticCoveredBooks({required String vectorsDir, r
 Future<SemanticStatus> openSemanticArtifact({required SemanticArtifactInput config})
 Future<void> disableSemantic()
 Future<SemanticStatus> semanticStatus()
-Future<SemanticSearchResponse> searchSemantic({..., SemanticRankingOptions? ranking, required SemanticCancellationToken cancellation})
+Future<SemanticSearchResponse> searchSemantic({..., SemanticRankingOptions? ranking, List<SemanticVote>? votes, String? paginationSessionId, required SemanticCancellationToken cancellation})
 
 // Development and testing: vectors built on this device.
 Future<SemanticStatus> configureSemantic({required SemanticConfigInput config})
@@ -388,6 +437,11 @@ Future<SemanticIndexingSummary> semanticIndexBooks({required List<SemanticBookIn
 Future<SemanticRemoveResult> removeSemanticBooks({required List<String> sourceBookKeys})
 Future<SemanticResetResult> resetSemanticIndex()
 ```
+
+Give each independent list its own `paginationSessionId`. Reuse that ID on
+continuation requests and pass the current votes to rank results still unseen.
+If the session expires, `sessionRestarted` signals that the returned page
+replaces the displayed list.
 
 These reach the semantic sidecar only in a library built with a semantic
 feature; any other build reports an explicit `notInBuild` state and serves
@@ -791,6 +845,9 @@ Future<void> configureUserBooksLineSource({String? dbPath}); // personal books; 
   Stored text and regex input retain the original normalized markers and layout breaks;
   regex anchors and `.*` apply within each layout line. Snippets flatten layout breaks
   and show up to eight windows of matched words on a long page.
+  The reader can call `HighlightMatcher.findPdfWordMatches` on the full plain-text
+  page. It paints complete matching layout lines when present, or the matching
+  words across the page when only their combination meets the word threshold.
 - Existing PDF documents indexed line by line remain readable. Reindex those PDFs to
   enable page-wide matching: their `textHash` is 0; new PDF books have a fingerprint of
   their raw page text and indexes instead. When adopting this engine, the app must mark

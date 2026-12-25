@@ -4,10 +4,13 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/benchmark.dart';
+import 'api/build_info.dart';
 import 'api/diagnostic_test.dart';
+import 'api/diagnostics.dart';
 import 'api/focused_benchmark.dart';
 import 'api/library_indexing.dart';
 import 'api/search_engine.dart';
+import 'api/search_lexicons.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' as ffi;
@@ -33,6 +36,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_LexicalCancellationHandlePtr => wire
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandlePtr;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_PreparedSearchLexiconsPtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr;
 
   CrossPlatformFinalizerArg
   get rust_arc_decrement_strong_count_RegexBenchmarkerPtr => wire
@@ -72,6 +79,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   LexicalCancellationHandle
   dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
+    dynamic raw,
+  );
+
+  @protected
+  PreparedSearchLexicons
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
     dynamic raw,
   );
 
@@ -132,6 +145,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   LexicalCancellationHandle
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
+    dynamic raw,
+  );
+
+  @protected
+  PreparedSearchLexicons
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
     dynamic raw,
   );
 
@@ -197,6 +216,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PreparedSearchLexicons
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    dynamic raw,
+  );
+
+  @protected
   RegexBenchmarker
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRegexBenchmarker(
     dynamic raw,
@@ -254,6 +279,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BookCountResult dco_decode_book_count_result(dynamic raw);
 
   @protected
+  BookLineRange dco_decode_book_line_range(dynamic raw);
+
+  @protected
   BookOrderEntry dco_decode_book_order_entry(dynamic raw);
 
   @protected
@@ -296,6 +324,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ResultGrouping dco_decode_box_autoadd_result_grouping(dynamic raw);
 
   @protected
+  ResultsOrder dco_decode_box_autoadd_results_order(dynamic raw);
+
+  @protected
+  SearchLexiconInput dco_decode_box_autoadd_search_lexicon_input(dynamic raw);
+
+  @protected
   SearchResult dco_decode_box_autoadd_search_result(dynamic raw);
 
   @protected
@@ -320,9 +354,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SemanticNearestInput dco_decode_box_autoadd_semantic_nearest_input(
+    dynamic raw,
+  );
+
+  @protected
   SemanticRankingOptions dco_decode_box_autoadd_semantic_ranking_options(
     dynamic raw,
   );
+
+  @protected
+  SemanticTimings dco_decode_box_autoadd_semantic_timings(dynamic raw);
 
   @protected
   SemanticVectorsInstallInput
@@ -401,6 +443,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BenchmarkResult> dco_decode_list_benchmark_result(dynamic raw);
 
   @protected
+  List<BookLineRange> dco_decode_list_book_line_range(dynamic raw);
+
+  @protected
   List<BookOrderEntry> dco_decode_list_book_order_entry(dynamic raw);
 
   @protected
@@ -428,6 +473,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<LibraryBookResult> dco_decode_list_library_book_result(dynamic raw);
 
   @protected
+  List<List<HighlightRange>> dco_decode_list_list_highlight_range(dynamic raw);
+
+  @protected
+  List<Float32List> dco_decode_list_list_prim_f_32_strict(dynamic raw);
+
+  @protected
   List<MergedSibling> dco_decode_list_merged_sibling(dynamic raw);
 
   @protected
@@ -435,6 +486,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<PdfPageInput> dco_decode_list_pdf_page_input(dynamic raw);
+
+  @protected
+  Float32List dco_decode_list_prim_f_32_strict(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_32_loose(dynamic raw);
@@ -489,9 +543,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SemanticLineSpan> dco_decode_list_semantic_line_span(dynamic raw);
+
+  @protected
+  List<SemanticNearestHit> dco_decode_list_semantic_nearest_hit(dynamic raw);
+
+  @protected
+  List<SemanticNearestList> dco_decode_list_semantic_nearest_list(dynamic raw);
+
+  @protected
   List<SemanticPassageHighlight> dco_decode_list_semantic_passage_highlight(
     dynamic raw,
   );
+
+  @protected
+  List<SemanticPoint> dco_decode_list_semantic_point(dynamic raw);
 
   @protected
   List<SemanticSearchResult> dco_decode_list_semantic_search_result(
@@ -500,6 +566,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SemanticSegmentInfo> dco_decode_list_semantic_segment_info(dynamic raw);
+
+  @protected
+  List<SemanticVote> dco_decode_list_semantic_vote(dynamic raw);
 
   @protected
   List<TestCase> dco_decode_list_test_case(dynamic raw);
@@ -552,6 +621,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ResultGrouping? dco_decode_opt_box_autoadd_result_grouping(dynamic raw);
 
   @protected
+  ResultsOrder? dco_decode_opt_box_autoadd_results_order(dynamic raw);
+
+  @protected
+  SearchLexiconInput? dco_decode_opt_box_autoadd_search_lexicon_input(
+    dynamic raw,
+  );
+
+  @protected
   SearchResult? dco_decode_opt_box_autoadd_search_result(dynamic raw);
 
   @protected
@@ -574,6 +651,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SemanticTimings? dco_decode_opt_box_autoadd_semantic_timings(dynamic raw);
+
+  @protected
   TextStorage? dco_decode_opt_box_autoadd_text_storage(dynamic raw);
 
   @protected
@@ -589,7 +669,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String>? dco_decode_opt_list_String(dynamic raw);
 
   @protected
+  List<BookLineRange>? dco_decode_opt_list_book_line_range(dynamic raw);
+
+  @protected
+  List<HighlightRange>? dco_decode_opt_list_highlight_range(dynamic raw);
+
+  @protected
+  Float32List? dco_decode_opt_list_prim_f_32_strict(dynamic raw);
+
+  @protected
   Uint32List? dco_decode_opt_list_prim_u_32_strict(dynamic raw);
+
+  @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  List<SemanticVote>? dco_decode_opt_list_semantic_vote(dynamic raw);
 
   @protected
   PdfIndexLine dco_decode_pdf_index_line(dynamic raw);
@@ -625,6 +720,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ResultsOrder dco_decode_results_order(dynamic raw);
+
+  @protected
+  SearchLexiconInput dco_decode_search_lexicon_input(dynamic raw);
+
+  @protected
+  SearchLexiconsStatus dco_decode_search_lexicons_status(dynamic raw);
 
   @protected
   SearchPageResult dco_decode_search_page_result(dynamic raw);
@@ -663,6 +764,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SemanticCoveredBooks dco_decode_semantic_covered_books(dynamic raw);
 
   @protected
+  SemanticEmbeddingBatch dco_decode_semantic_embedding_batch(dynamic raw);
+
+  @protected
   SemanticError dco_decode_semantic_error(dynamic raw);
 
   @protected
@@ -695,7 +799,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SemanticLexicalMode dco_decode_semantic_lexical_mode(dynamic raw);
 
   @protected
+  SemanticLineSpan dco_decode_semantic_line_span(dynamic raw);
+
+  @protected
+  SemanticNearestHit dco_decode_semantic_nearest_hit(dynamic raw);
+
+  @protected
+  SemanticNearestInput dco_decode_semantic_nearest_input(dynamic raw);
+
+  @protected
+  SemanticNearestList dco_decode_semantic_nearest_list(dynamic raw);
+
+  @protected
+  SemanticNearestResponse dco_decode_semantic_nearest_response(dynamic raw);
+
+  @protected
   SemanticPassageHighlight dco_decode_semantic_passage_highlight(dynamic raw);
+
+  @protected
+  SemanticPoint dco_decode_semantic_point(dynamic raw);
+
+  @protected
+  SemanticPool dco_decode_semantic_pool(dynamic raw);
+
+  @protected
+  SemanticQueryTokens dco_decode_semantic_query_tokens(dynamic raw);
 
   @protected
   SemanticQueryTypeAlphas dco_decode_semantic_query_type_alphas(dynamic raw);
@@ -731,6 +859,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SemanticStatus dco_decode_semantic_status(dynamic raw);
 
   @protected
+  SemanticTimings dco_decode_semantic_timings(dynamic raw);
+
+  @protected
   SemanticVectorsInfo dco_decode_semantic_vectors_info(dynamic raw);
 
   @protected
@@ -752,6 +883,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SemanticVectorsVerification dco_decode_semantic_vectors_verification(
     dynamic raw,
   );
+
+  @protected
+  SemanticVote dco_decode_semantic_vote(dynamic raw);
 
   @protected
   TestCase dco_decode_test_case(dynamic raw);
@@ -814,6 +948,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PreparedSearchLexicons
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RegexBenchmarker
   sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRegexBenchmarker(
     SseDeserializer deserializer,
@@ -870,6 +1010,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   LexicalCancellationHandle
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PreparedSearchLexicons
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
     SseDeserializer deserializer,
   );
 
@@ -945,6 +1091,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PreparedSearchLexicons
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RegexBenchmarker
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRegexBenchmarker(
     SseDeserializer deserializer,
@@ -1006,6 +1158,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BookCountResult sse_decode_book_count_result(SseDeserializer deserializer);
 
   @protected
+  BookLineRange sse_decode_book_line_range(SseDeserializer deserializer);
+
+  @protected
   BookOrderEntry sse_decode_book_order_entry(SseDeserializer deserializer);
 
   @protected
@@ -1056,6 +1211,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ResultsOrder sse_decode_box_autoadd_results_order(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SearchLexiconInput sse_decode_box_autoadd_search_lexicon_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SearchResult sse_decode_box_autoadd_search_result(
     SseDeserializer deserializer,
   );
@@ -1086,7 +1251,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SemanticNearestInput sse_decode_box_autoadd_semantic_nearest_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SemanticRankingOptions sse_decode_box_autoadd_semantic_ranking_options(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SemanticTimings sse_decode_box_autoadd_semantic_timings(
     SseDeserializer deserializer,
   );
 
@@ -1183,6 +1358,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BookLineRange> sse_decode_list_book_line_range(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<BookOrderEntry> sse_decode_list_book_order_entry(
     SseDeserializer deserializer,
   );
@@ -1222,6 +1402,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<List<HighlightRange>> sse_decode_list_list_highlight_range(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<Float32List> sse_decode_list_list_prim_f_32_strict(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<MergedSibling> sse_decode_list_merged_sibling(
     SseDeserializer deserializer,
   );
@@ -1235,6 +1425,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PdfPageInput> sse_decode_list_pdf_page_input(
     SseDeserializer deserializer,
   );
+
+  @protected
+  Float32List sse_decode_list_prim_f_32_strict(SseDeserializer deserializer);
 
   @protected
   List<int> sse_decode_list_prim_u_32_loose(SseDeserializer deserializer);
@@ -1305,7 +1498,27 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SemanticLineSpan> sse_decode_list_semantic_line_span(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SemanticNearestHit> sse_decode_list_semantic_nearest_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SemanticNearestList> sse_decode_list_semantic_nearest_list(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<SemanticPassageHighlight> sse_decode_list_semantic_passage_highlight(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SemanticPoint> sse_decode_list_semantic_point(
     SseDeserializer deserializer,
   );
 
@@ -1316,6 +1529,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<SemanticSegmentInfo> sse_decode_list_semantic_segment_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SemanticVote> sse_decode_list_semantic_vote(
     SseDeserializer deserializer,
   );
 
@@ -1380,6 +1598,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ResultsOrder? sse_decode_opt_box_autoadd_results_order(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SearchLexiconInput? sse_decode_opt_box_autoadd_search_lexicon_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SearchResult? sse_decode_opt_box_autoadd_search_result(
     SseDeserializer deserializer,
   );
@@ -1406,6 +1634,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SemanticTimings? sse_decode_opt_box_autoadd_semantic_timings(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TextStorage? sse_decode_opt_box_autoadd_text_storage(
     SseDeserializer deserializer,
   );
@@ -1425,7 +1658,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
 
   @protected
+  List<BookLineRange>? sse_decode_opt_list_book_line_range(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<HighlightRange>? sse_decode_opt_list_highlight_range(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  Float32List? sse_decode_opt_list_prim_f_32_strict(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Uint32List? sse_decode_opt_list_prim_u_32_strict(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  List<SemanticVote>? sse_decode_opt_list_semantic_vote(
     SseDeserializer deserializer,
   );
 
@@ -1467,6 +1723,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ResultsOrder sse_decode_results_order(SseDeserializer deserializer);
+
+  @protected
+  SearchLexiconInput sse_decode_search_lexicon_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SearchLexiconsStatus sse_decode_search_lexicons_status(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SearchPageResult sse_decode_search_page_result(SseDeserializer deserializer);
@@ -1521,6 +1787,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SemanticEmbeddingBatch sse_decode_semantic_embedding_batch(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SemanticError sse_decode_semantic_error(SseDeserializer deserializer);
 
   @protected
@@ -1569,7 +1840,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SemanticLineSpan sse_decode_semantic_line_span(SseDeserializer deserializer);
+
+  @protected
+  SemanticNearestHit sse_decode_semantic_nearest_hit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SemanticNearestInput sse_decode_semantic_nearest_input(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SemanticNearestList sse_decode_semantic_nearest_list(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SemanticNearestResponse sse_decode_semantic_nearest_response(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SemanticPassageHighlight sse_decode_semantic_passage_highlight(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SemanticPoint sse_decode_semantic_point(SseDeserializer deserializer);
+
+  @protected
+  SemanticPool sse_decode_semantic_pool(SseDeserializer deserializer);
+
+  @protected
+  SemanticQueryTokens sse_decode_semantic_query_tokens(
     SseDeserializer deserializer,
   );
 
@@ -1625,6 +1930,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SemanticStatus sse_decode_semantic_status(SseDeserializer deserializer);
 
   @protected
+  SemanticTimings sse_decode_semantic_timings(SseDeserializer deserializer);
+
+  @protected
   SemanticVectorsInfo sse_decode_semantic_vectors_info(
     SseDeserializer deserializer,
   );
@@ -1648,6 +1956,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SemanticVectorsVerification sse_decode_semantic_vectors_verification(
     SseDeserializer deserializer,
   );
+
+  @protected
+  SemanticVote sse_decode_semantic_vote(SseDeserializer deserializer);
 
   @protected
   TestCase sse_decode_test_case(SseDeserializer deserializer);
@@ -1721,6 +2032,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    PreparedSearchLexicons self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRegexBenchmarker(
     RegexBenchmarker self,
     SseSerializer serializer,
@@ -1786,6 +2104,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle(
     LexicalCancellationHandle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    PreparedSearchLexicons self,
     SseSerializer serializer,
   );
 
@@ -1876,6 +2201,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    PreparedSearchLexicons self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerRegexBenchmarker(
     RegexBenchmarker self,
     SseSerializer serializer,
@@ -1955,6 +2287,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_book_line_range(BookLineRange self, SseSerializer serializer);
+
+  @protected
   void sse_encode_book_order_entry(
     BookOrderEntry self,
     SseSerializer serializer,
@@ -2014,6 +2349,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_results_order(
+    ResultsOrder self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_search_lexicon_input(
+    SearchLexiconInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_search_result(
     SearchResult self,
     SseSerializer serializer,
@@ -2050,8 +2397,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_semantic_nearest_input(
+    SemanticNearestInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_semantic_ranking_options(
     SemanticRankingOptions self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_semantic_timings(
+    SemanticTimings self,
     SseSerializer serializer,
   );
 
@@ -2176,6 +2535,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_book_line_range(
+    List<BookLineRange> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_book_order_entry(
     List<BookOrderEntry> self,
     SseSerializer serializer,
@@ -2227,6 +2592,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_list_highlight_range(
+    List<List<HighlightRange>> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_list_prim_f_32_strict(
+    List<Float32List> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_merged_sibling(
     List<MergedSibling> self,
     SseSerializer serializer,
@@ -2241,6 +2618,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_pdf_page_input(
     List<PdfPageInput> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_f_32_strict(
+    Float32List self,
     SseSerializer serializer,
   );
 
@@ -2332,8 +2715,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_semantic_line_span(
+    List<SemanticLineSpan> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_semantic_nearest_hit(
+    List<SemanticNearestHit> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_semantic_nearest_list(
+    List<SemanticNearestList> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_semantic_passage_highlight(
     List<SemanticPassageHighlight> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_semantic_point(
+    List<SemanticPoint> self,
     SseSerializer serializer,
   );
 
@@ -2346,6 +2753,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_semantic_segment_info(
     List<SemanticSegmentInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_semantic_vote(
+    List<SemanticVote> self,
     SseSerializer serializer,
   );
 
@@ -2418,6 +2831,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_results_order(
+    ResultsOrder? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_search_lexicon_input(
+    SearchLexiconInput? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_search_result(
     SearchResult? self,
     SseSerializer serializer,
@@ -2448,6 +2873,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_semantic_timings(
+    SemanticTimings? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_text_storage(
     TextStorage? self,
     SseSerializer serializer,
@@ -2469,8 +2900,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_list_book_line_range(
+    List<BookLineRange>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_highlight_range(
+    List<HighlightRange>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_prim_f_32_strict(
+    Float32List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_list_prim_u_32_strict(
     Uint32List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_semantic_vote(
+    List<SemanticVote>? self,
     SseSerializer serializer,
   );
 
@@ -2527,6 +2988,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_results_order(ResultsOrder self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_search_lexicon_input(
+    SearchLexiconInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_search_lexicons_status(
+    SearchLexiconsStatus self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_search_page_result(
@@ -2595,6 +3068,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_semantic_embedding_batch(
+    SemanticEmbeddingBatch self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_semantic_error(SemanticError self, SseSerializer serializer);
 
   @protected
@@ -2652,8 +3131,50 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_semantic_line_span(
+    SemanticLineSpan self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_semantic_nearest_hit(
+    SemanticNearestHit self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_semantic_nearest_input(
+    SemanticNearestInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_semantic_nearest_list(
+    SemanticNearestList self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_semantic_nearest_response(
+    SemanticNearestResponse self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_semantic_passage_highlight(
     SemanticPassageHighlight self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_semantic_point(SemanticPoint self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_semantic_pool(SemanticPool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_semantic_query_tokens(
+    SemanticQueryTokens self,
     SseSerializer serializer,
   );
 
@@ -2721,6 +3242,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_semantic_timings(
+    SemanticTimings self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_semantic_vectors_info(
     SemanticVectorsInfo self,
     SseSerializer serializer,
@@ -2749,6 +3276,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SemanticVectorsVerification self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_semantic_vote(SemanticVote self, SseSerializer serializer);
 
   @protected
   void sse_encode_test_case(TestCase self, SseSerializer serializer);
@@ -2910,6 +3440,40 @@ class RustLibWire implements BaseWire {
       );
   late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandle =
       _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerLexicalCancellationHandlePtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_otzaria_search_engine_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_otzaria_search_engine_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexicons =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPreparedSearchLexiconsPtr
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 
   void

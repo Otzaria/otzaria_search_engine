@@ -54,6 +54,8 @@ pub fn contract(engine: &SearchEngine) -> Value {
                     false,
                     None,
                     None,
+                    None,
+                    None,
                 )
                 .unwrap(),
         ));
@@ -68,6 +70,8 @@ pub fn contract(engine: &SearchEngine) -> Value {
                     order(ordering),
                     false,
                     false,
+                    None,
+                    None,
                     None,
                     None,
                 )
@@ -87,6 +91,8 @@ pub fn contract(engine: &SearchEngine) -> Value {
                     false,
                     None,
                     None,
+                    None,
+                    None,
                 )
                 .unwrap(),
         ));
@@ -102,6 +108,8 @@ pub fn contract(engine: &SearchEngine) -> Value {
                     false,
                     false,
                     Some(ResultGrouping::IdenticalText),
+                    None,
+                    None,
                     None,
                 )
                 .unwrap(),
@@ -120,6 +128,8 @@ pub fn contract(engine: &SearchEngine) -> Value {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap(),
     ));
@@ -136,6 +146,8 @@ pub fn contract(engine: &SearchEngine) -> Value {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap(),
     ));
@@ -150,6 +162,8 @@ pub fn contract(engine: &SearchEngine) -> Value {
                 ResultsOrder::Catalogue,
                 true,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -182,12 +196,14 @@ pub fn contract(engine: &SearchEngine) -> Value {
                 None,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap(),
     ));
     json!({
         "document_count": engine.get_document_count(),
         "pages": pages,
-        "book_counts": engine.count_by_book_exact("מחשב".into(), vec![], false, false, None).unwrap(),
+        "book_counts": engine.count_by_book_exact("מחשב".into(), vec![], false, false, None, None, None,).unwrap(),
     })
 }

@@ -1,0 +1,3 @@
+# Release-only CLI: its dependencies belong to the standalone parent package.
+# Keep it in git for CI, outside the consumer package published to pub.dev.
+*

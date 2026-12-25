@@ -73,14 +73,19 @@ fn spooled_text_book_is_enqueued_only_once() {
             &mut text,
             TextStorage::InIndex,
             &mut stored,
-            1,
+            PreparationPolicy {
+                document_bytes: 1,
+                ..engine.library_preparation_policy()
+            },
             &|| false,
         )
         .unwrap();
     assert!(prepared.spooled_documents.is_some());
-    let writer = engine.index_writer.as_ref().unwrap();
+    let writer_guard = engine.index_writer.read();
+    let writer = writer_guard.as_ref().unwrap();
     assert_eq!(prepared.enqueue(writer).unwrap(), 3);
     assert_eq!(prepared.enqueue(writer).unwrap(), 0);
+    drop(writer_guard);
     engine.commit().unwrap();
     assert_eq!(engine.searcher_for_tests().num_docs(), 3);
 }
@@ -264,7 +269,7 @@ fn phrase_occurrences_agree_with_exhaustive_ordered_gap_oracle() {
                     expected.extend(chosen.iter().map(|&i| offsets[after + i]));
                     after += chosen.last().unwrap() + 1;
                 }
-                let actual = SearchEngine::phrase_occurrences(&searcher, &text, &phrase);
+                let actual = SearchEngine::phrase_occurrences(&searcher, &text, &phrase, &[]);
                 assert_eq!(actual.unwrap_or_default(), expected, "{text:?}, {gaps:?}");
             }
         }
@@ -287,7 +292,7 @@ fn phrase_occurrences_preserve_shared_positions_and_nonoverlap() {
         allow_term_fallback: true,
     };
     let text = "רמב\"ם רמב\"ם רמב\"ם";
-    let ranges = SearchEngine::phrase_occurrences(&searcher, text, &phrase).unwrap();
+    let ranges = SearchEngine::phrase_occurrences(&searcher, text, &phrase, &[]).unwrap();
     assert_eq!(
         ranges.len(),
         2,
@@ -302,9 +307,9 @@ fn phrase_occurrences_preserve_shared_positions_and_nonoverlap() {
         ],
         ..phrase
     };
-    assert!(SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא]", &phrase).is_none());
+    assert!(SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא]", &phrase, &[]).is_none());
     assert_eq!(
-        SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא] (הוצא) [היצא]", &phrase)
+        SearchEngine::phrase_occurrences(&searcher, "(הוצא) [היצא] (הוצא) [היצא]", &phrase, &[])
             .unwrap()
             .len(),
         2
@@ -568,6 +573,8 @@ fn search_advanced_default(
         None,
         None,
         None,
+        None,
+        None,
     )
 }
 
@@ -612,6 +619,8 @@ fn count_advanced_default(
         None,
         None,
         None,
+        None,
+        None,
     )
 }
 
@@ -644,6 +653,8 @@ fn count_by_book_advanced_default(
         match_taamim,
         scope,
         negative_scope,
+        None,
+        None,
         None,
         None,
         None,
@@ -713,7 +724,7 @@ fn sidecar_version_match_but_schema_drift_requires_rebuild() {
                     .set_index_option(IndexRecordOption::WithFreqsAndPositions),
             )
             .set_stored()
-            .set_fast(None),
+            .set_fast(RAW_TOKENIZER_NAME),
     );
     let drifted = schema_builder.build();
     Index::create_in_dir(dir.path(), drifted).unwrap();
@@ -1406,7 +1417,9 @@ fn a_column_written_under_another_recipe_counts_as_absent() {
         engine.commit().unwrap();
         engine.index_reader.reload().unwrap();
         assert_eq!(
-            engine.count(vec!["שמות".to_string()], &[], 0, 100).unwrap(),
+            engine
+                .count(vec!["שמות".to_string()], &[], 0, 100, None,)
+                .unwrap(),
             1
         );
         let values = chunk_key_values(&engine);
@@ -1509,6 +1522,7 @@ fn a_build_without_semantic_support_says_so_in_every_semantic_call() {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -1557,6 +1571,7 @@ fn a_cancelled_search_throws_cancelled_and_an_uncancelled_one_is_served() {
             false,
             None,
             token,
+            None,
         )
     };
     let cancelled = |result: Result<SemanticSearchResponse, SemanticError>| match result {
@@ -1621,6 +1636,7 @@ fn hybrid_request_falls_back_to_ranked_lexical_results_with_reason() {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
 
@@ -1650,6 +1666,7 @@ fn search_ids(engine: &mut SearchEngine, term: &str) -> Vec<u64> {
             0,
             100,
             ResultsOrder::Catalogue,
+            None,
             None,
             None,
         )
@@ -1694,6 +1711,8 @@ fn generation_order_can_prioritize_sources_before_commentaries() {
             ResultsOrder::Generation,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -1743,6 +1762,8 @@ fn add_text_book_builds_reference_trail_ids_and_fingerprint() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -1765,6 +1786,8 @@ fn add_text_book_builds_reference_trail_ids_and_fingerprint() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -1881,6 +1904,8 @@ fn breaking_tag_in_a_line_keeps_the_words_separate() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         assert_eq!(results.len(), 1, "query {query:?}");
@@ -1939,6 +1964,8 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                     false,
                     None,
                     None,
+                    None,
+                    None,
                 )
                 .unwrap(),
         );
@@ -1953,16 +1980,18 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         assert_eq!(segments(page.results), found, "{query}");
         assert_eq!(page.total_count as usize, found.len(), "{query}");
         let count = engine
-            .count_exact(q.clone(), vec![], false, false, None)
+            .count_exact(q.clone(), vec![], false, false, None, None, None)
             .unwrap();
         assert_eq!(count as usize, found.len(), "{query}");
         let by_book = engine
-            .count_by_book_exact(q, vec![], false, false, None)
+            .count_by_book_exact(q, vec![], false, false, None, None, None)
             .unwrap();
         assert_eq!(
             by_book.values().sum::<u32>() as usize,
@@ -1986,6 +2015,8 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                     false,
                     None,
                     None,
+                    None,
+                    None,
                 )
                 .unwrap(),
         );
@@ -2001,16 +2032,18 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         assert_eq!(segments(page.results), found, "{query}");
         assert_eq!(page.total_count as usize, found.len(), "{query}");
         let count = engine
-            .count_fuzzy(q.clone(), vec![], distance, false, false, None)
+            .count_fuzzy(q.clone(), vec![], distance, false, false, None, None, None)
             .unwrap();
         assert_eq!(count as usize, found.len(), "{query}");
         let by_book = engine
-            .count_by_book_fuzzy(q, vec![], distance, false, false, None)
+            .count_by_book_fuzzy(q, vec![], distance, false, false, None, None, None)
             .unwrap();
         assert_eq!(
             by_book.values().sum::<u32>() as usize,
@@ -2033,6 +2066,7 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                     ResultsOrder::Catalogue,
                     None,
                     None,
+                    None,
                 )
                 .unwrap(),
         );
@@ -2047,15 +2081,16 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                 ResultsOrder::Catalogue,
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(segments(page.results), found, "{term}");
         assert_eq!(page.total_count as usize, found.len(), "{term}");
         assert_eq!(
-            engine.count(terms.clone(), &[], 0, 100).unwrap() as usize,
+            engine.count(terms.clone(), &[], 0, 100, None,).unwrap() as usize,
             found.len()
         );
-        let by_book = engine.count_by_book(terms, vec![], 0, 100).unwrap();
+        let by_book = engine.count_by_book(terms, vec![], 0, 100, None).unwrap();
         assert_eq!(
             by_book.values().sum::<u32>() as usize,
             found.len(),
@@ -2091,6 +2126,8 @@ fn sup_marker_keeps_neighbouring_words_searchable() {
                 ResultsOrder::Catalogue,
                 false,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -2408,6 +2445,8 @@ fn add_document_and_batch_normalize_like_add_text_book() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(results.len(), 3);
@@ -2434,6 +2473,8 @@ fn add_document_and_batch_normalize_like_add_text_book() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -2500,6 +2541,8 @@ fn add_text_book_bytes_matches_string_path() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -2586,6 +2629,8 @@ fn add_pdf_book_filters_garbage_and_encodes_ids() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -2770,6 +2815,8 @@ fn add_pdf_book_bytes_matches_documents_stamps_and_search() {
                     false,
                     None,
                     None,
+                    None,
+                    None,
                 )
                 .unwrap()
                 .into_iter()
@@ -2860,7 +2907,9 @@ fn collapse_to_one_segment(engine: &mut SearchEngine) {
 }
 
 fn count_hits(engine: &SearchEngine, word: &str) -> usize {
-    engine.count(vec![word.to_string()], &[], 0, 1).unwrap() as usize
+    engine
+        .count(vec![word.to_string()], &[], 0, 1, None)
+        .unwrap() as usize
 }
 
 #[test]
@@ -3136,12 +3185,15 @@ fn the_background_writer_merges_only_the_smallest_level() {
     // המדיניות הקיימות עוצרות סגמנט אחד לפניו, ובו נמדדת ההבטחה של #21
     // על מכונת המשתמש: ברקע לא נכתב כאן דבר מחדש.
     assert_eq!(
-        chosen(select_smallest_level(&nine_large_behind_one_tiny)),
+        chosen(select_smallest_level(&nine_large_behind_one_tiny, u64::MAX)),
         0
     );
     // optimize, כשמבקשים ממנו במפורש, כן מכווץ את אותה רמה.
     assert_eq!(
-        chosen(select_level_to_compact(&nine_large_behind_one_tiny)),
+        chosen(select_level_to_compact(
+            &nine_large_behind_one_tiny,
+            u64::MAX
+        )),
         3
     );
 
@@ -3154,11 +3206,75 @@ fn the_background_writer_merges_only_the_smallest_level() {
     ] {
         let metas = sized(&engine, &sizes);
         assert_eq!(
-            chosen(select_smallest_level(&metas)),
-            chosen(select_level_to_compact(&metas)),
+            chosen(select_smallest_level(&metas, u64::MAX)),
+            chosen(select_level_to_compact(&metas, u64::MAX)),
             "the two disagree on a smallest level that can merge: {sizes:?}"
         );
     }
+}
+
+#[test]
+fn a_merge_never_combines_more_documents_than_memory_allows() {
+    let (engine, _dir) = make_engine();
+    // שנים-עשר סגמנטים דומים, מיליון מסמכים כל אחד: optimize בלי מגבלה ממזג חמישה.
+    let metas: Vec<(u64, SegmentMeta)> = (0..12)
+        .map(|offset| {
+            (
+                100 + offset,
+                engine
+                    .index
+                    .new_segment_meta(SegmentId::generate_random(), 1_000_000),
+            )
+        })
+        .collect();
+    assert_eq!(chosen(select_segments_to_compact(&metas, u64::MAX)), 5);
+    assert_eq!(chosen(select_segments_to_compact(&metas, 3_500_000)), 3);
+    assert_eq!(chosen(select_segments_to_compact(&metas, 2_000_000)), 2);
+    // סגמנט יחיד אינו מיזוג: כשרק אחד נכנס במגבלה — לא ממזגים כלל.
+    assert_eq!(chosen(select_segments_to_compact(&metas, 1_999_999)), 0);
+    assert_eq!(chosen(select_segments_to_compact(&metas, 0)), 0);
+    let kept = select_level_to_compact(&metas, 4_000_000).unwrap();
+    assert_eq!(
+        kept,
+        metas[..4]
+            .iter()
+            .map(|(_, meta)| meta.id())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn merges_skip_segments_without_partners_inside_the_budget() {
+    let (engine, _dir) = make_engine();
+    let mut metas: Vec<_> = (0..12)
+        .map(|i| {
+            let docs = if i < 2 { 1_800_000 } else { 1_000_000 };
+            (
+                100 + i,
+                engine
+                    .index
+                    .new_segment_meta(SegmentId::generate_random(), docs),
+            )
+        })
+        .collect();
+    let expected = vec![metas[2].1.id(), metas[3].1.id()];
+    assert_eq!(
+        select_smallest_level(&metas, 2_000_000),
+        Some(expected.clone())
+    );
+    assert_eq!(
+        select_segments_to_compact(&metas, 2_000_000),
+        Some(expected.clone())
+    );
+
+    for (bytes, _) in &mut metas[2..] {
+        *bytes *= 5;
+    }
+    assert_eq!(select_smallest_level(&metas, 2_000_000), None);
+    assert_eq!(
+        select_segments_to_compact(&metas, 2_000_000),
+        Some(expected)
+    );
 }
 
 #[test]
@@ -3166,8 +3282,8 @@ fn neither_selector_merges_at_or_below_the_target() {
     let (engine, _dir) = make_engine();
     for count in 0..=MAX_SEGMENTS_AFTER_OPTIMIZE {
         let metas = sized(&engine, &vec![100; count]);
-        assert_eq!(chosen(select_smallest_level(&metas)), 0);
-        assert_eq!(chosen(select_level_to_compact(&metas)), 0);
+        assert_eq!(chosen(select_smallest_level(&metas, u64::MAX)), 0);
+        assert_eq!(chosen(select_level_to_compact(&metas, u64::MAX)), 0);
     }
 }
 
@@ -3182,8 +3298,8 @@ fn a_compaction_never_takes_the_index_below_the_target() {
     ] {
         let metas = sized(&engine, &sizes);
         for candidate in [
-            select_smallest_level(&metas),
-            select_level_to_compact(&metas),
+            select_smallest_level(&metas, u64::MAX),
+            select_level_to_compact(&metas, u64::MAX),
         ] {
             let Some(ids) = candidate else { continue };
             // מיזוג של k סגמנטים מוריד k-1, ולעולם לא מתחת ליעד.
@@ -3223,18 +3339,308 @@ fn the_background_policy_leaves_nine_large_segments_behind_one_tiny_alone() {
         "the outlier is not small enough to leave the level above it alone: {sizes:?}"
     );
 
-    let policy = SizeAwareMergePolicy {
-        index_path: engine.index_path.clone(),
-    };
+    let policy = engine.size_aware_merge_policy();
     assert!(
         policy.compute_merge_candidates(&metas).is_empty(),
         "the writer would rewrite large segments in the background"
     );
     // optimize, כשמבקשים ממנו במפורש, כן מכווץ את אותה רמה.
     assert_eq!(
-        select_level_to_compact(&sized).map_or(0, |ids| ids.len()),
+        select_level_to_compact(&sized, u64::MAX).map_or(0, |ids| ids.len()),
         3
     );
+}
+
+/// ספרים שהוסרו מהספרייה נמחקים ב-delete + commit בלבד, ובלי איחוד המסמכים
+/// המחוקים נשארים בדיסק. מדיניות הרקע של ה-writer צריכה להציע את הסגמנט
+/// שרובו נמחק, גם כשיש פחות משמונה סגמנטים — אחרת רק `optimize` (שמחזיק את
+/// המנוע בבלעדיות) יכול לפנות אותו.
+#[test]
+fn the_background_policy_reclaims_a_delete_heavy_segment() {
+    let (mut engine, _dir) = make_engine();
+    engine.set_bulk_indexing(true).unwrap();
+    for i in 0..20u64 {
+        add(&mut engine, i + 1, "בראשית ברא", "/books/gone.txt");
+    }
+    add(&mut engine, 100, "שלום עולם", "/books/kept.txt");
+    engine.commit().unwrap();
+    collapse_to_one_segment(&mut engine);
+    engine
+        .delete_documents_by_file_path("/books/gone.txt")
+        .unwrap();
+    engine.commit().unwrap();
+    let metas = engine.index.searchable_segment_metas().unwrap();
+    assert_eq!(metas.len(), 1);
+    assert_eq!(metas[0].num_deleted_docs(), 20);
+
+    let policy = engine.size_aware_merge_policy();
+    let candidates = policy.compute_merge_candidates(&metas);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].0, vec![metas[0].id()]);
+}
+
+#[test]
+fn normal_writer_reclaims_segment_files_without_another_commit() {
+    use std::time::Duration;
+
+    fn disk_bytes(path: &Path) -> u64 {
+        let Ok(entries) = fs::read_dir(path) else {
+            return 0;
+        };
+        entries
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
+            .map(|(path, meta)| {
+                if meta.is_dir() {
+                    disk_bytes(&path)
+                } else {
+                    meta.len()
+                }
+            })
+            .sum()
+    }
+
+    let (mut engine, dir) = make_engine();
+    engine.set_economy_indexing(true).unwrap();
+    engine.set_bulk_indexing(true).unwrap();
+    let content = large_unique_text();
+    for segment in 0..2u64 {
+        for doc in 0..12 {
+            add(
+                &mut engine,
+                segment * 100 + doc,
+                &content,
+                "/books/gone.txt",
+            );
+        }
+        add(&mut engine, segment * 100 + 99, "תורה", "/books/kept.txt");
+        engine.commit().unwrap();
+    }
+    let old_segments = engine.index.searchable_segment_ids().unwrap();
+    assert_eq!(old_segments.len(), 2);
+    let before = disk_bytes(dir.path());
+    // A search that started before the delete keeps the original mmaps alive on Windows.
+    let in_flight_search = engine.index_reader.searcher();
+    engine.set_bulk_indexing(false).unwrap();
+
+    engine
+        .delete_documents_by_file_path("/books/gone.txt")
+        .unwrap();
+    engine.commit().unwrap();
+    assert_eq!(count_hits(&engine, "תורה"), 2);
+    assert_eq!(count_hits(&engine, "שלום"), 0);
+    let timeout = Instant::now() + Duration::from_secs(10);
+    loop {
+        let searcher = engine.index_reader.searcher();
+        if searcher
+            .segment_readers()
+            .iter()
+            .all(|segment| !old_segments.contains(&segment.segment_id()))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < timeout,
+            "reader did not adopt both replacements"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(in_flight_search);
+    while disk_bytes(dir.path()) >= before / 2 {
+        assert!(
+            Instant::now() < timeout,
+            "idle writer kept old segment files: {} of the original {before} bytes",
+            disk_bytes(dir.path())
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for id in old_segments {
+        assert!(!dir
+            .path()
+            .join(format!("{}.idx", id.uuid_string()))
+            .exists());
+    }
+    assert_eq!(count_hits(&engine, "תורה"), 2);
+    assert_eq!(engine.get_document_count(), 2);
+
+    add(&mut engine, 1_000, &content, "/books/gone.txt");
+    engine.commit().unwrap();
+    assert_eq!(count_hits(&engine, "שלום"), 1);
+    assert_eq!(engine.get_document_count(), 3);
+}
+
+fn with_deletes(
+    engine: &SearchEngine,
+    bytes: u64,
+    max_doc: u32,
+    deleted: u32,
+) -> (u64, SegmentMeta) {
+    let meta = engine
+        .index
+        .new_segment_meta(SegmentId::generate_random(), max_doc);
+    let meta = if deleted == 0 {
+        meta
+    } else {
+        meta.with_delete_meta(deleted, 0)
+    };
+    (bytes, meta)
+}
+
+/// הבחירה לפי נפח המחיקות: בגודל הסגמנט כפול חלק המחוקים, ולא לפי הקטן
+/// ביותר; סגמנט בריא או כזה שמעל התקרה אינו נבחר לעולם.
+#[test]
+fn background_reclaim_picks_the_most_deleted_bytes_under_the_cap() {
+    let (engine, _dir) = make_engine();
+    let healthy = with_deletes(&engine, 50, 10, 0);
+    let small = with_deletes(&engine, 100, 10, 9);
+    let larger = with_deletes(&engine, 1_000, 20, 10);
+    let small_id = small.1.id();
+    let over_cap = with_deletes(&engine, 10_000, 10, 9);
+    let barely = with_deletes(&engine, 5_000, 10, 3);
+    let metas = vec![healthy, small, larger.clone(), over_cap, barely];
+
+    assert_eq!(
+        select_deleted_to_reclaim(&metas, 5_000, u64::MAX),
+        Some(larger.1.id())
+    );
+    assert_eq!(select_deleted_to_reclaim(&metas, 5_000, 10), Some(small_id));
+    assert_eq!(select_deleted_to_reclaim(&metas, 99, u64::MAX), None);
+    assert_eq!(
+        select_deleted_to_reclaim(&metas[..1], u64::MAX, u64::MAX),
+        None,
+        "a healthy segment is never rewritten in the background"
+    );
+}
+
+/// מעל התקרה המדיניות לא כותבת מחדש סגמנט גדול ברקע, גם כשרובו נמחק —
+/// זה נשאר ל-`optimize` מפורש, כמו כל שכתוב של סגמנט גדול (#21).
+#[test]
+fn the_background_policy_leaves_a_delete_heavy_segment_over_the_cap_alone() {
+    let (engine, _dir) = make_engine();
+    let metas = [
+        with_deletes(&engine, BACKGROUND_RECLAIM_MAX_BYTES + 1, 10, 9),
+        with_deletes(&engine, 10, 10, 0),
+    ];
+    assert_eq!(
+        select_deleted_to_reclaim(&metas, BACKGROUND_RECLAIM_MAX_BYTES, u64::MAX),
+        None
+    );
+    assert_eq!(select_smallest_level(&metas, u64::MAX), None);
+}
+
+#[test]
+fn background_reclaim_uses_absolute_savings_and_caps_document_count() {
+    let (engine, _dir) = make_engine();
+    let mib = 1024 * 1024;
+    let large_saving = with_deletes(&engine, 100 * mib, 10, 2);
+    let small_saving = with_deletes(&engine, 100 * mib, 10, 1);
+    let too_many_docs = with_deletes(
+        &engine,
+        100 * mib,
+        BACKGROUND_RECLAIM_MAX_DOCS + 1,
+        BACKGROUND_RECLAIM_MAX_DOCS,
+    );
+    let wanted_id = large_saving.1.id();
+    assert_eq!(
+        select_deleted_to_reclaim(
+            &[large_saving, small_saving, too_many_docs],
+            BACKGROUND_RECLAIM_MAX_BYTES,
+            u64::MAX
+        ),
+        Some(wanted_id)
+    );
+}
+
+#[test]
+fn normal_writer_reclaim_keeps_its_slot_across_commits_and_policy_changes() {
+    let (mut engine, dir) = make_engine();
+    engine.set_economy_indexing(true).unwrap();
+    engine.set_bulk_indexing(true).unwrap();
+    let mut first = None;
+    for index in 0..2u64 {
+        add(&mut engine, index * 2 + 1, "בראשית", "/books/gone.txt");
+        add(
+            &mut engine,
+            index * 2 + 2,
+            "תורה",
+            &format!("/books/kept-{index}.txt"),
+        );
+        engine.commit().unwrap();
+        if index == 0 {
+            first = Some(engine.index.searchable_segment_ids().unwrap()[0]);
+        }
+    }
+    let first = first.unwrap();
+    engine
+        .delete_documents_by_file_path("/books/gone.txt")
+        .unwrap();
+    engine.commit().unwrap();
+
+    let metas = engine.index.searchable_segment_metas().unwrap();
+    let policy = engine.size_aware_merge_policy();
+    assert!(policy.claim_reclaim(&metas, first).unwrap());
+    let second = metas.iter().find(|meta| meta.id() != first).unwrap();
+    let second_id = second.id();
+    // Tantivy omits the in-flight input when it calls the policy again. Replacing the
+    // policy, such as after toggling bulk indexing, does not release its work slot.
+    let new_policy = engine.size_aware_merge_policy();
+    assert!(new_policy
+        .compute_merge_candidates(std::slice::from_ref(second))
+        .is_empty());
+
+    engine
+        .delete_documents_by_file_path("/books/kept-0.txt")
+        .unwrap();
+    engine.commit().unwrap();
+    let old_file = dir.path().join(format!("{}.idx", first.uuid_string()));
+    assert!(old_file.exists());
+    assert_eq!(
+        engine.index.searchable_segment_ids().unwrap(),
+        vec![second_id]
+    );
+    // The pinned metadata simulates a merge that still holds the input even after
+    // a commit removed its last live document.
+    assert!(new_policy
+        .compute_merge_candidates(std::slice::from_ref(second))
+        .is_empty());
+    drop(metas);
+    engine
+        .writer_mut()
+        .unwrap()
+        .garbage_collect_files()
+        .wait()
+        .unwrap();
+    assert!(!old_file.exists());
+    let metas = engine.index.searchable_segment_metas().unwrap();
+    let candidates = new_policy.compute_merge_candidates(&metas);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].0, vec![second_id]);
+}
+
+#[test]
+fn normal_writer_reconfiguration_does_not_start_reclaim_work() {
+    if DEFAULT_WRITER_HEAP_SIZE == ECONOMY_WRITER_HEAP_SIZE {
+        return;
+    }
+    let (mut engine, _dir) = make_engine();
+    engine.set_bulk_indexing(true).unwrap();
+    for id in 1..10 {
+        add(&mut engine, id, "בראשית", "/books/gone.txt");
+    }
+    add(&mut engine, 10, "תורה", "/books/kept.txt");
+    engine.commit().unwrap();
+    collapse_to_one_segment(&mut engine);
+    engine
+        .delete_documents_by_file_path("/books/gone.txt")
+        .unwrap();
+    engine.commit().unwrap();
+    let before = engine.index.searchable_segment_ids().unwrap();
+
+    engine.set_bulk_indexing(false).unwrap();
+    engine.set_economy_indexing(true).unwrap();
+    assert_eq!(engine.index.searchable_segment_ids().unwrap(), before);
+    assert_eq!(count_hits(&engine, "תורה"), 1);
+    assert_eq!(count_hits(&engine, "בראשית"), 0);
 }
 
 #[test]
@@ -3481,6 +3887,17 @@ fn economy_indexing_swaps_writer_without_losing_pending_docs() {
 }
 
 #[test]
+fn economy_indexing_reopens_the_writer_with_an_unchanged_heap_ceiling() {
+    let (mut engine, _dir) = make_engine();
+    // Simulate the mobile heap ceiling in normal mode, too.
+    engine.writer_heap_size = ECONOMY_WRITER_HEAP_SIZE;
+    add(&mut engine, 1, "בראשית ברא", "/books/a.txt");
+    engine.set_economy_indexing(true).unwrap();
+    assert!(engine.economy_indexing);
+    assert_eq!(engine.get_document_count(), 1);
+}
+
+#[test]
 fn add_pdf_book_all_garbage_adds_nothing() {
     let (mut engine, _dir) = make_engine();
     let added = engine
@@ -3521,6 +3938,8 @@ fn exact_search_raw_maqaf_query_becomes_phrase() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -3653,6 +4072,7 @@ fn global_max_expansions_enforced_across_all_branches() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
     };
     // Union of 3 terms exceeds a cap of 2 — the single-word path degrades
@@ -3773,6 +4193,7 @@ fn invalid_branch_pattern_surfaces_error() {
         ResultsOrder::Catalogue,
         None,
         None,
+        None,
     );
     assert!(result.is_err());
 }
@@ -3883,6 +4304,8 @@ fn exact_phrase_snippet_highlights_only_adjacent_occurrence() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(results.len(), 1);
@@ -3969,6 +4392,7 @@ fn phrase_ids(engine: &SearchEngine, slop: u32, max_expansions: u32) -> Vec<u64>
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -3998,6 +4422,7 @@ fn phrase_over_expansion_ceiling_degrades_instead_of_erroring() {
             &["/root".to_string()],
             0,
             5,
+            None,
         )
         .unwrap();
     assert_eq!(status.count, 10);
@@ -4078,7 +4503,10 @@ fn phrase_position_over_budget_truncates_with_flag() {
         .unwrap()
         .wait_merging_threads()
         .unwrap();
-    engine.index_writer = Some(engine.index.writer_with_num_threads(1, 50_000_000).unwrap());
+    {
+        let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+        engine.index_writer.set(writer);
+    }
     disable_auto_merge(&mut engine);
 
     let letters = [
@@ -4119,10 +4547,507 @@ fn phrase_position_over_budget_truncates_with_flag() {
             // results. Passing 8,192 here would correctly stay exact
             // because Tantivy applies that limit per segment.
             100,
+            None,
         )
         .unwrap();
     assert!(status.truncated, "per-position overflow must surface");
     assert_eq!(status.count, 1, "the surviving target phrase still matches");
+    let empty_partial = engine
+        .count_with_status(
+            vec!["מלה.*".into(), "איןמילהכזאת".into()],
+            &["/root".into()],
+            0,
+            100,
+            None,
+        )
+        .unwrap();
+    assert_eq!(empty_partial.count, 0);
+    assert!(
+        empty_partial.truncated,
+        "an empty phrase must retain every position's partial flag"
+    );
+}
+
+const ISSUE_5903_QUERY: &str = "לא נתכונו אצלי אותן הדברים שכתבת";
+
+fn issue_5903_page(
+    engine: &SearchEngine,
+    facets: Vec<String>,
+    prefix_option: Option<&str>,
+    any_order: bool,
+    limit: u32,
+    offset: u32,
+) -> SearchPageResult {
+    let options = if let Some(prefix_option) = prefix_option {
+        ISSUE_5903_QUERY
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, word)| {
+                (
+                    format!("{word}_{i}"),
+                    HashMap::from([
+                        (prefix_option.to_string(), true),
+                        ("כתיב מלא/חסר".to_string(), true),
+                    ]),
+                )
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    engine
+        .search_and_count_advanced(
+            ISSUE_5903_QUERY.into(),
+            String::new(),
+            facets,
+            limit,
+            offset,
+            7,
+            7,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            options,
+            HashMap::new(),
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            SearchScope::WordDistance,
+            SearchScope::WordDistance,
+            None,
+            None,
+            None,
+            Some(any_order),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+}
+
+#[test]
+fn issue_5903_external_prefixes_do_not_consume_scoped_budget() {
+    let (mut engine, _dir) = make_engine();
+    engine
+        .take_writer()
+        .unwrap()
+        .wait_merging_threads()
+        .unwrap();
+    {
+        let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+        engine.index_writer.set(writer);
+    }
+    disable_auto_merge(&mut engine);
+    for (id, text) in [
+        (1, ISSUE_5903_QUERY),
+        (2, "תתתלא נתכוונו אצלי אותן הדברים שכתבת"),
+    ] {
+        engine
+            .add_document_at(
+                id,
+                "title",
+                "ref",
+                "/selected",
+                text,
+                0,
+                false,
+                "/books/selected.txt",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    engine.commit().unwrap();
+    let selected = || vec!["/selected".to_string()];
+    let before = issue_5903_page(&engine, selected(), Some("קידומות"), false, 100, 0);
+    assert_eq!(ids(before.results), [1, 2]);
+    assert!(!before.truncated);
+
+    // 9,000 distinct three-letter prefixes sort before the rare תתת prefix.
+    // They live in another book, so they must not evict a selected-book form.
+    let letters: Vec<char> = "אבגדהוזחטיכלמנסעפצקרשת".chars().collect();
+    let mut outside = Vec::with_capacity(9_000);
+    'prefixes: for a in &letters {
+        for b in &letters {
+            for c in &letters {
+                outside.push(format!("{a}{b}{c}לא"));
+                if outside.len() == 9_000 {
+                    break 'prefixes;
+                }
+            }
+        }
+    }
+    engine
+        .add_document_at(
+            100,
+            "outside",
+            "ref",
+            "/outside",
+            &outside.join(" "),
+            0,
+            false,
+            "/books/outside.txt",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+
+    let started = Instant::now();
+    let after = issue_5903_page(&engine, selected(), Some("קידומות"), false, 100, 0);
+    eprintln!(
+        "issue #5903 scoped cold: {:?}, count={}, truncated={}",
+        started.elapsed(),
+        after.total_count,
+        after.truncated
+    );
+    assert_eq!(ids(after.results), [1, 2]);
+    assert!(!after.truncated);
+    let exact = issue_5903_page(&engine, selected(), None, false, 100, 0);
+    assert_eq!(ids(exact.results), [1]);
+    assert!(!exact.truncated);
+    for any_order in [false, true] {
+        for offset in 0..2 {
+            let page = issue_5903_page(&engine, selected(), Some("קידומות"), any_order, 1, offset);
+            assert_eq!(page.total_count, 2);
+            assert_eq!(page.results.len(), 1);
+            assert_eq!(page.results[0].id, u64::from(offset) + 1);
+            assert!(!page.truncated);
+        }
+    }
+    let unrestricted = issue_5903_page(&engine, vec![], Some("קידומות"), false, 100, 0);
+    assert_eq!(unrestricted.total_count, 1);
+    assert!(
+        unrestricted.truncated,
+        "the unchanged global term budget still applies"
+    );
+}
+
+#[test]
+fn issue_5903_scoped_options_keep_grammar_order_and_gap_semantics() {
+    let (mut engine, _dir) = make_engine();
+    // Grammatical prefixes require a root of at least three letters. Put
+    // the grammatical control on נתכונו; the short לא remains unprefixed.
+    for (id, text) in [
+        (1, "לא ונתכוונו אצלי אותן הדברים שכתבת".to_string()),
+        (2, "תתתלא נתכוונו אצלי אותן הדברים שכתבת".to_string()),
+        (
+            3,
+            format!("לא {}ונתכוונו אצלי אותן הדברים שכתבת", "מלה ".repeat(8)),
+        ),
+        (4, "ונתכוונו לא אצלי אותן הדברים שכתבת".to_string()),
+        (5, ISSUE_5903_QUERY.to_string()),
+        (
+            7,
+            format!("לא {}ונתכוונו אצלי אותן הדברים שכתבת", "מלה ".repeat(41)),
+        ),
+    ] {
+        add_with_facets(&mut engine, id, &text, "/selected", "selected", &[]);
+    }
+    add_with_facets(&mut engine, 6, ISSUE_5903_QUERY, "/outside", "outside", &[]);
+    engine.commit().unwrap();
+    for (option, ordered, unordered) in [
+        ("קידומות דקדוקיות", vec![1, 5], vec![1, 3, 4, 5]),
+        ("קידומות", vec![1, 2, 5], vec![1, 2, 3, 4, 5]),
+    ] {
+        for (any_order, expected) in [(false, ordered), (true, unordered)] {
+            let page = issue_5903_page(
+                &engine,
+                vec!["/selected".into()],
+                Some(option),
+                any_order,
+                100,
+                0,
+            );
+            assert_eq!(
+                ids(page.results),
+                expected,
+                "{option}, any_order={any_order}"
+            );
+            assert!(!page.truncated);
+        }
+    }
+}
+
+#[test]
+fn scoped_term_budget_isolates_canonical_facets_and_keeps_partial_counts() {
+    let (mut engine, _dir) = make_engine();
+    for (id, text, topic, author) in [
+        (1, "אספר", "/outside", "/author/a"),
+        (2, "בספר", "/selected/a", "/author/a"),
+        (3, "גספר", "/selected/b", "/author/b"),
+        (4, "דספר שער", "/selected/b", "/author/a"),
+    ] {
+        add_with_facets(
+            &mut engine,
+            id,
+            text,
+            topic,
+            &format!("book{id}"),
+            &[author],
+        );
+    }
+    engine.commit().unwrap();
+    let page = |facets: &[&str]| {
+        engine
+            .search_and_count(
+                vec![".*ספר".into()],
+                facets.iter().map(|f| (*f).into()).collect(),
+                10,
+                0,
+                0,
+                1,
+                ResultsOrder::Catalogue,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let global = page(&[]);
+    assert_eq!(ids(global.results), [1]);
+    assert!(global.truncated);
+    let a = page(&["/selected/a"]);
+    assert_eq!(ids(a.results), [2]);
+    assert!(!a.truncated);
+    let b = page(&["/selected/b"]);
+    assert_eq!(ids(b.results), [3]);
+    assert!(b.truncated);
+    let mixed = page(&["/selected/b", "/author/a"]);
+    assert_eq!(ids(mixed.results), [4]);
+    assert!(!mixed.truncated);
+    let cached = engine.term_cache.lock().unwrap().len();
+    let canonical = page(&["/author/a", "/selected/b", "/author/a"]);
+    assert_eq!(ids(canonical.results), [4]);
+    assert!(!canonical.truncated);
+    assert_eq!(engine.term_cache.lock().unwrap().len(), cached);
+    let or_authors = page(&["/selected/b", "/author/a", "/author/b"]);
+    assert_eq!(ids(or_authors.results), [3]);
+    assert!(or_authors.truncated);
+    let missing = page(&["/missing"]);
+    assert_eq!(missing.total_count, 0);
+    assert!(!missing.truncated);
+
+    // A real scoped overflow may still hide the only complete combination.
+    // Keep its zero count explicitly partial, rather than claiming no match.
+    let (query, truncated) = engine
+        .build_query_from_patterns(
+            [".*ספר", "שער"]
+                .into_iter()
+                .map(hebrew_query::WordPattern::parse)
+                .collect(),
+            &[],
+            &[],
+            vec!["/selected/b".into()],
+            &Proximity::adjacent(2),
+            1,
+            engine.schema.get_field("text").unwrap(),
+            &SearchScope::SameParagraph,
+            &WordMatch::All,
+            false,
+            None,
+            &std::sync::Arc::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        engine
+            .index_reader
+            .searcher()
+            .search(query.as_ref(), &Count)
+            .unwrap(),
+        0
+    );
+    assert!(truncated);
+
+    engine.delete_document_by_id(3).unwrap();
+    engine.commit().unwrap();
+    let after_delete = engine
+        .search_and_count(
+            vec![".*ספר".into()],
+            vec!["/selected/b".into()],
+            10,
+            0,
+            0,
+            1,
+            ResultsOrder::Catalogue,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ids(after_delete.results), [4]);
+    assert!(!after_delete.truncated);
+}
+
+#[test]
+fn scoped_term_budget_root_scope_skips_document_collection() {
+    #[derive(Clone, Debug)]
+    struct MustNotEnumerate;
+    impl Query for MustNotEnumerate {
+        fn weight(
+            &self,
+            _: tantivy::query::EnableScoring<'_>,
+        ) -> tantivy::Result<Box<dyn tantivy::query::Weight>> {
+            panic!("the proven all-books scope must not create a document scorer");
+        }
+    }
+
+    let (mut engine, _dir) = make_engine();
+    add_with_facets(&mut engine, 1, "ספר", "/one", "one", &["/author/a"]);
+    add_with_facets(&mut engine, 2, "הספר", "/two", "two", &["/author/b"]);
+    engine.commit().unwrap();
+    engine.delete_document_by_id(2).unwrap();
+    engine.commit().unwrap();
+    for facets in [vec!["/".into()], vec!["/one".into(), "/".into()]] {
+        let scope = TermExpansionScope::new(
+            engine.index_reader.searcher(),
+            &facets,
+            Some(&MustNotEnumerate),
+        );
+        assert!(scope
+            .documents()
+            .unwrap()
+            .unwrap()
+            .iter()
+            .all(|segment| matches!(segment, term_automaton::SegmentTermScope::All)));
+        let field = engine.schema.get_field("text").unwrap();
+        let global = engine
+            .materialize_term_set(&[".*ספר".into()], &[], field, 100, 100)
+            .unwrap();
+        let root = engine
+            .materialize_term_set_in_scope(&[".*ספר".into()], &[], field, 100, 100, Some(&scope))
+            .unwrap();
+        assert_eq!(
+            root.terms, global.terms,
+            "all-books scope retains unrestricted deleted-term behavior"
+        );
+        assert_eq!(root.truncated, global.truncated);
+    }
+    let facets = vec!["/".into(), "/author/b".into()];
+    let filter = engine
+        .facet_filter_query(&facets, &std::sync::Arc::default())
+        .unwrap();
+    let scope = TermExpansionScope::new(
+        engine.index_reader.searcher(),
+        &facets,
+        Some(filter.as_ref()),
+    );
+    let selected = engine
+        .materialize_term_set_in_scope(
+            &[".*ספר".into()],
+            &[],
+            engine.schema.get_field("text").unwrap(),
+            100,
+            100,
+            Some(&scope),
+        )
+        .unwrap();
+    assert!(
+        selected.terms.is_empty(),
+        "dimension scope must exclude deleted documents"
+    );
+    assert!(!selected.truncated);
+}
+
+#[test]
+fn scoped_term_budget_keeps_global_postings_cost_across_segments() {
+    let (mut engine, _dir) = make_engine();
+    disable_auto_merge(&mut engine);
+    add_with_facets(&mut engine, 1, "אספר בספר", "/selected", "selected", &[]);
+    engine.commit().unwrap();
+    for id in 2..=6 {
+        add_with_facets(&mut engine, id, "אספר גספר", "/outside", "outside", &[]);
+    }
+    engine.commit().unwrap();
+    assert!(engine.index_reader.searcher().segment_readers().len() > 1);
+    let facets = vec!["/selected".into()];
+    let filter = engine
+        .facet_filter_query(&facets, &std::sync::Arc::default())
+        .unwrap();
+    let scope = TermExpansionScope::new(
+        engine.index_reader.searcher(),
+        &facets,
+        Some(filter.as_ref()),
+    );
+    let field = engine.schema.get_field("text").unwrap();
+    let terms = |budget| {
+        engine
+            .materialize_term_set_in_scope(&[".*ספר".into()], &[], field, 100, budget, Some(&scope))
+            .unwrap()
+    };
+    let limited = terms(4);
+    assert_eq!(
+        limited
+            .terms
+            .iter()
+            .map(|t| t.value().as_str().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        ["אספר"]
+    );
+    assert!(
+        limited.truncated,
+        "the retained term costs six global postings, not one scoped posting"
+    );
+    let complete = terms(8);
+    assert_eq!(
+        complete
+            .terms
+            .iter()
+            .map(|t| t.value().as_str().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        ["אספר", "בספר"]
+    );
+    assert!(!complete.truncated);
+}
+
+#[test]
+fn scoped_term_budget_carries_cancellation_to_word_workers_without_caching() {
+    let (mut engine, _dir) = make_engine();
+    add_with_facets(&mut engine, 1, "ספר", "/selected", "selected", &[]);
+    engine.commit().unwrap();
+    let facets = vec!["/selected".into()];
+    let filter = engine
+        .facet_filter_query(&facets, &std::sync::Arc::default())
+        .unwrap();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    let request = engine.lexical_cancellations.begin(Some(5903));
+    let result = request.scope(|| {
+        let scope = TermExpansionScope::new(
+            engine.index_reader.searcher(),
+            &facets,
+            Some(filter.as_ref()),
+        );
+        engine.cancel_lexical_search(5903);
+        let worker = pool.install(|| {
+            engine.materialize_term_set_in_scope(
+                &[".*ספר".into()],
+                &[],
+                engine.schema.get_field("text").unwrap(),
+                100,
+                100,
+                Some(&scope),
+            )
+        });
+        assert!(LexicalSearchCancelled::is(
+            &worker
+                .err()
+                .expect("worker must observe the captured request")
+        ));
+        assert_eq!(engine.term_cache.lock().unwrap().len(), 0);
+        Ok(())
+    });
+    assert!(LexicalSearchCancelled::is(&result.unwrap_err()));
+    let next = engine
+        .count_with_status(vec![".*ספר".into()], &facets, 0, 100, None)
+        .unwrap();
+    assert_eq!(next.count, 1);
+    assert!(!next.truncated);
 }
 
 // ── Per-pair gap enforcement (GapVerifiedPhraseQuery) ─────────────────
@@ -4374,6 +5299,7 @@ fn index_highlight_paints_typo_matched_term() {
             typo_options("משה"),
             None,
             None,
+            None,
         )
         .unwrap()
         .expect("pattern");
@@ -4400,6 +5326,7 @@ fn index_highlight_partial_word_uses_query_shape_substring() {
             HashMap::new(),
             HashMap::new(),
             options.clone(),
+            None,
             None,
             None,
         )
@@ -4435,6 +5362,7 @@ fn index_highlight_falls_back_to_query_shape_when_nothing_matches() {
             HashMap::new(),
             HashMap::new(),
             typo_options("משה"),
+            None,
             None,
             None,
         )
@@ -4477,6 +5405,7 @@ fn index_highlight_multi_word_paints_each_words_variants() {
             options,
             None,
             None,
+            None,
         )
         .unwrap()
         .expect("pattern");
@@ -4501,7 +5430,7 @@ fn index_fuzzy_highlight_paints_edit_distance_matches() {
     engine.commit().unwrap();
 
     let hl = engine
-        .generate_index_fuzzy_highlight_pattern("משה".to_string(), 1, None)
+        .generate_index_fuzzy_highlight_pattern("משה".to_string(), 1, None, None)
         .unwrap()
         .expect("pattern");
     // The edit-distance-1 match from the index plus the literal token.
@@ -4510,7 +5439,7 @@ fn index_fuzzy_highlight_paints_edit_distance_matches() {
 
     // Distance above the FuzzyTermQuery limit is rejected loudly.
     assert!(engine
-        .generate_index_fuzzy_highlight_pattern("משה".to_string(), 3, None)
+        .generate_index_fuzzy_highlight_pattern("משה".to_string(), 3, None, None,)
         .is_err());
 }
 
@@ -4528,6 +5457,7 @@ fn index_highlight_plain_query_matches_exact_token() {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            None,
             None,
             None,
         )
@@ -4570,6 +5500,7 @@ fn index_highlight_affix_typo_paints_found_variants_among_many_forms() {
             HashMap::new(),
             HashMap::new(),
             options,
+            None,
             None,
             None,
         )
@@ -4621,6 +5552,7 @@ fn index_highlight_one_sided_affix_typo_paints_variant() {
             options,
             None,
             None,
+            None,
         )
         .unwrap()
         .expect("pattern")
@@ -4640,7 +5572,13 @@ fn test_count_by_book_basic() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["שלום".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["שלום".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert_eq!(counts.get("/books/a.txt").copied(), Some(2));
@@ -4655,7 +5593,13 @@ fn test_count_by_book_empty_result() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["ביי".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["ביי".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert!(counts.is_empty());
@@ -4669,7 +5613,13 @@ fn test_count_by_book_no_cross_contamination() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["עולם".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["עולם".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert_eq!(counts.get("/books/a.txt").copied(), Some(1));
@@ -4687,7 +5637,13 @@ fn test_count_by_book_multi_segment() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["שלום".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["שלום".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert_eq!(counts.get("/books/a.txt").copied(), Some(2));
@@ -4723,7 +5679,13 @@ fn test_count_by_book_many_paths_sparse_hits() {
     engine.commit().unwrap();
 
     let counts = engine
-        .count_by_book(vec!["שלום".to_string()], vec!["/root".to_string()], 0, 100)
+        .count_by_book(
+            vec!["שלום".to_string()],
+            vec!["/root".to_string()],
+            0,
+            100,
+            None,
+        )
         .unwrap();
 
     assert!(expected.len() > 1_000);
@@ -4758,7 +5720,13 @@ fn multithread_search_executor_serves_concurrent_and_nested_searches() {
     );
     let by_book = || {
         engine
-            .count_by_book(vec!["שלום".to_string()], vec!["/root".to_string()], 0, 100)
+            .count_by_book(
+                vec!["שלום".to_string()],
+                vec!["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap()
     };
     let expected = by_book();
@@ -4807,6 +5775,8 @@ fn later_pages_and_counts_come_from_the_page_cache() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         let ids: Vec<u64> = page.results.iter().map(|r| r.id).collect();
@@ -4814,7 +5784,7 @@ fn later_pages_and_counts_come_from_the_page_cache() {
     };
     let by_book = |engine: &SearchEngine| {
         engine
-            .count_by_book_exact("שלום".to_string(), vec![], false, false, None)
+            .count_by_book_exact("שלום".to_string(), vec![], false, false, None, None, None)
             .unwrap()
     };
 
@@ -4857,6 +5827,8 @@ fn a_reload_without_changes_keeps_the_page_cache() {
                 ResultsOrder::Catalogue,
                 false,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -4925,6 +5897,8 @@ fn fuzzy_searches_for_different_words_do_not_share_a_cached_page() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap()
             .results
@@ -4959,6 +5933,7 @@ fn index_highlight_pattern_is_cached_per_snapshot() {
                 typo.clone(),
                 None,
                 None,
+                None,
             )
             .unwrap()
             .expect("pattern")
@@ -4988,9 +5963,12 @@ fn cancelled_lexical_request_fails_its_counts_only() {
         );
     }
     engine.commit().unwrap();
-    let by_book =
-        |id: Option<u32>| engine.count_by_book_exact("שלום".to_string(), vec![], false, false, id);
-    let count = |id: Option<u32>| engine.count_exact("שלום".to_string(), vec![], false, false, id);
+    let by_book = |id: Option<u32>| {
+        engine.count_by_book_exact("שלום".to_string(), vec![], false, false, id, None, None)
+    };
+    let count = |id: Option<u32>| {
+        engine.count_exact("שלום".to_string(), vec![], false, false, id, None, None)
+    };
 
     engine.cancel_lexical_search(9);
     for err in [by_book(Some(9)).unwrap_err(), count(Some(9)).unwrap_err()] {
@@ -5112,7 +6090,13 @@ fn test_delete_document_by_id() {
 
     assert_eq!(
         engine
-            .count(vec!["שלום".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["שלום".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         2
     );
@@ -5122,7 +6106,13 @@ fn test_delete_document_by_id() {
 
     assert_eq!(
         engine
-            .count(vec!["שלום".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["שלום".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         1
     );
@@ -5154,19 +6144,37 @@ fn test_upsert_document() {
     // Should have only one doc with id=1
     assert_eq!(
         engine
-            .count(vec!["טקסט".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["טקסט".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         1
     );
     assert_eq!(
         engine
-            .count(vec!["ישן".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["ישן".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         0
     );
     assert_eq!(
         engine
-            .count(vec!["חדש".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["חדש".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         1
     );
@@ -5299,8 +6307,9 @@ fn delete_documents_by_file_path_removes_only_that_book() {
     assert!(engine.count_documents_by_file_path().unwrap().is_empty());
 }
 
-/// The doc store keeps `reference`, `id` and the stored texts, and `segment` only where
-/// `id` does not imply it; results still carry every field, read from the columns.
+/// The doc store keeps `reference`, `id`, the stored texts and source-format ranges
+/// where present, and `segment` only where `id` does not imply it; results still
+/// carry every field, read from the columns.
 #[test]
 fn the_doc_store_keeps_only_what_no_column_answers() {
     let (mut engine, _dir) = make_engine();
@@ -5352,6 +6361,20 @@ fn the_doc_store_keeps_only_what_no_column_answers() {
             if pdf {
                 expected.push("segment");
             }
+            let text = stored
+                .get_first(engine.schema.get_field(TEXT_STORED_FIELD).unwrap())
+                .and_then(|value| value.as_str())
+                .unwrap();
+            if text == "ספר" {
+                // Only the heading has source emphasis. Ordinary text and PDF
+                // pages must not acquire an empty stored metadata field.
+                expected.push(crate::bold_text::SPANS_FIELD);
+                assert_eq!(
+                    crate::bold_text::BoldSpans::from_document(&engine.schema, &stored)
+                        .utf16_ranges(text),
+                    vec![0..3]
+                );
+            }
             expected.sort_unstable();
             assert_eq!(names, expected);
         }
@@ -5366,6 +6389,8 @@ fn the_doc_store_keeps_only_what_no_column_answers() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -5656,7 +6681,13 @@ fn test_rollback() {
     // doc 2 should not be present
     assert_eq!(
         engine
-            .count(vec!["שלום".to_string()], &["/root".to_string()], 0, 100)
+            .count(
+                vec!["שלום".to_string()],
+                &["/root".to_string()],
+                0,
+                100,
+                None,
+            )
             .unwrap(),
         1
     );
@@ -5766,6 +6797,7 @@ fn test_search_fuzzy() {
             0,
             ResultsOrder::Relevance,
             None,
+            None,
         )
         .unwrap();
     let exact_texts: Vec<&str> = exact.iter().map(|r| r.text.as_str()).collect();
@@ -5787,6 +6819,7 @@ fn test_search_fuzzy() {
             0,
             1,
             ResultsOrder::Relevance,
+            None,
             None,
         )
         .unwrap();
@@ -5841,6 +6874,8 @@ fn test_lexical_fuzzy_finds_inflection_exact_does_not() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert!(
@@ -5859,6 +6894,8 @@ fn test_lexical_fuzzy_finds_inflection_exact_does_not() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -5886,6 +6923,8 @@ fn test_lexical_fuzzy_finds_inflection_exact_does_not() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(fuzzy_lex.len(), 1, "lexical fuzzy must find the inflection");
@@ -5899,6 +6938,8 @@ fn test_lexical_fuzzy_finds_inflection_exact_does_not() {
             2,
             false,
             false,
+            None,
+            None,
             None,
         )
         .unwrap();
@@ -5929,7 +6970,7 @@ fn lexical_fuzzy_highlight_terms_hold_every_spelling() {
         } else {
             let automaton = engine.fuzzy_automaton(&tokens[0], distance).unwrap();
             engine
-                .automaton_highlight_terms(&searcher, &[automaton])
+                .automaton_highlight_terms(&searcher, &[automaton], text_f)
                 .unwrap()
         };
         words.insert(tokens[0].clone());
@@ -5945,7 +6986,7 @@ fn lexical_fuzzy_highlight_terms_hold_every_spelling() {
             .any(|t| t.value().as_str().unwrap().contains('"')));
 
         let query = engine
-            .build_lexical_fuzzy_highlight_query(&searcher, &tokens, distance)
+            .build_lexical_fuzzy_highlight_query(&searcher, &tokens, distance, text_f)
             .unwrap();
         let mut terms = std::collections::BTreeSet::new();
         query.query_terms(&mut |term, _| {
@@ -5963,8 +7004,9 @@ fn automaton_highlight_terms_complete_reports_a_capped_walk() {
     let searcher = engine.searcher_for_tests();
 
     let one = [quote_expansion::Literal::new(["שבת"])];
+    let text_f = engine.schema.get_field("text").unwrap();
     let (terms, complete) = engine
-        .automaton_highlight_terms_complete(&searcher, &one)
+        .automaton_highlight_terms_complete(&searcher, &one, text_f)
         .unwrap();
     assert!(complete);
     assert_eq!(
@@ -5975,7 +7017,7 @@ fn automaton_highlight_terms_complete_reports_a_capped_walk() {
     // A share of one term each: every walk stops at its first term.
     let many = vec![quote_expansion::Literal::new(["שבת"]); MAX_HIGHLIGHT_TERMS];
     let (_, complete) = engine
-        .automaton_highlight_terms_complete(&searcher, &many)
+        .automaton_highlight_terms_complete(&searcher, &many, text_f)
         .unwrap();
     assert!(!complete);
 }
@@ -6006,6 +7048,8 @@ fn test_lexical_fuzzy_distance_zero_uses_dictionary_without_edit_distance() {
             false,
             false,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(count, 2);
@@ -6020,6 +7064,8 @@ fn test_lexical_fuzzy_distance_zero_uses_dictionary_without_edit_distance() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -6060,6 +7106,8 @@ fn test_lexical_fuzzy_distance_zero_keeps_quote_free_spelling() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap());
     assert_eq!(got, vec![1, 2]);
@@ -6081,6 +7129,8 @@ fn fuzzy_ids(
             order,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -6107,6 +7157,8 @@ fn test_lexical_fuzzy_relevance_tiers_exact_morphology_fuzzy() {
             2,
             false,
             false,
+            None,
+            None,
             None,
         )
         .unwrap();
@@ -6175,6 +7227,8 @@ fn test_lexical_fuzzy_exact_floor_survives_common_term() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -6230,6 +7284,8 @@ fn fuzzy_count(engine: &SearchEngine, query: &str, max_distance: u8) -> u32 {
             max_distance,
             false,
             false,
+            None,
+            None,
             None,
         )
         .unwrap()
@@ -6358,6 +7414,8 @@ fn test_lexical_fuzzy_multi_word_count_matches_hits() {
                     false,
                     None,
                     None,
+                    None,
+                    None,
                 )
                 .unwrap();
             assert_eq!(
@@ -6393,6 +7451,8 @@ fn test_lexical_fuzzy_multi_word_highlights_each_word_separately() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap()
             .into_iter()
@@ -6406,7 +7466,7 @@ fn test_lexical_fuzzy_multi_word_highlights_each_word_separately() {
         );
 
         let pattern = engine
-            .generate_index_fuzzy_highlight_pattern("הלכתי לישון".to_string(), distance, None)
+            .generate_index_fuzzy_highlight_pattern("הלכתי לישון".to_string(), distance, None, None)
             .unwrap()
             .expect("pattern");
         let matcher = pattern.matcher.expect("matcher");
@@ -6454,6 +7514,8 @@ fn test_lexical_fuzzy_highlights_literal_second_token() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     let hit = results.iter().find(|result| result.id == 1).unwrap();
@@ -6489,6 +7551,8 @@ fn test_lexical_fuzzy_multi_word_allows_expansions_per_token() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -6555,6 +7619,7 @@ fn test_search_and_count() {
             ResultsOrder::Relevance,
             None,
             None,
+            None,
         )
         .unwrap();
 
@@ -6588,6 +7653,7 @@ fn test_search_offset() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap();
     let page2 = engine
@@ -6599,6 +7665,7 @@ fn test_search_offset() {
             0,
             100,
             ResultsOrder::Catalogue,
+            None,
             None,
             None,
         )
@@ -6741,7 +7808,7 @@ fn test_optimize_noop_when_single_segment() {
 fn test_writer_reopens_after_transient_reopen_failure() {
     let (mut engine, _dir) = make_engine();
 
-    engine.index_writer = None;
+    drop(engine.index_writer.take());
     let competing_writer: IndexWriter<TantivyDocument> =
         engine.index.writer(DEFAULT_WRITER_HEAP_SIZE).unwrap();
 
@@ -6781,7 +7848,7 @@ fn test_clear_reopens_after_transient_reopen_failure() {
     add(&mut engine, 1, "שלום", "/books/a.txt");
     engine.commit().unwrap();
 
-    engine.index_writer = None;
+    drop(engine.index_writer.take());
     let competing_writer: IndexWriter<TantivyDocument> =
         engine.index.writer(DEFAULT_WRITER_HEAP_SIZE).unwrap();
 
@@ -6829,6 +7896,8 @@ fn test_search_exact_single_and_phrase() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap());
     assert_eq!(got, vec![1, 2]);
@@ -6843,6 +7912,8 @@ fn test_search_exact_single_and_phrase() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -6866,6 +7937,8 @@ fn test_search_exact_strips_query_nikud() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -6910,6 +7983,8 @@ fn test_stored_text_keeps_punctuation_and_highlight_lands_on_it() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         assert_eq!(ids(results.clone()), vec![1], "no hit for {query}");
@@ -6948,6 +8023,8 @@ fn test_snippet_keeps_punctuation_after_last_word() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         assert_eq!(ids(results.clone()), vec![1], "no hit for {query}");
@@ -6979,6 +8056,8 @@ fn test_snippet_keeps_punctuation_before_later_fragment() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(ids(results.clone()), vec![1]);
@@ -7007,6 +8086,8 @@ fn test_snippet_punctuation_comes_from_the_chosen_fragment() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -7130,6 +8211,7 @@ fn test_single_term_respects_max_expansions() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap());
     assert_eq!(
@@ -7153,6 +8235,7 @@ fn test_single_term_respects_max_expansions() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap());
     assert_eq!(ok, vec![1, 2]);
@@ -7169,7 +8252,13 @@ fn test_single_term_truncation_flag_surfaces() {
 
     // Two terms match `.*ספר`; a cap of 1 stops collection early.
     let (_, truncated) = engine
-        .build_query(vec![".*ספר".to_string()], vec![], 0, 1)
+        .build_query(
+            vec![".*ספר".to_string()],
+            vec![],
+            0,
+            1,
+            &std::sync::Arc::default(),
+        )
         .unwrap();
     assert!(
         truncated,
@@ -7178,7 +8267,13 @@ fn test_single_term_truncation_flag_surfaces() {
 
     // A generous cap collects everything — no degrade, no flag.
     let (_, not_truncated) = engine
-        .build_query(vec![".*ספר".to_string()], vec![], 0, 100)
+        .build_query(
+            vec![".*ספר".to_string()],
+            vec![],
+            0,
+            100,
+            &std::sync::Arc::default(),
+        )
         .unwrap();
     assert!(
         !not_truncated,
@@ -7206,6 +8301,7 @@ fn test_search_and_count_propagates_truncation_flag() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap();
     assert!(
@@ -7222,6 +8318,7 @@ fn test_search_and_count_propagates_truncation_flag() {
             0,
             100,
             ResultsOrder::Catalogue,
+            None,
             None,
             None,
         )
@@ -7241,28 +8338,42 @@ fn test_count_apis_with_status_surface_truncation() {
     engine.commit().unwrap();
 
     let capped = engine
-        .count_with_status(vec![".*ספר".to_string()], &[], 0, 1)
+        .count_with_status(vec![".*ספר".to_string()], &[], 0, 1, None)
         .unwrap();
     assert!(capped.truncated, "a cap of 1 must flag count_with_status");
 
     let books = engine
-        .count_by_book_with_status(vec![".*ספר".to_string()], vec![], 0, 1)
+        .count_by_book_with_status(vec![".*ספר".to_string()], vec![], 0, 1, None)
         .unwrap();
     assert!(books.truncated, "a cap of 1 must flag the per-book counts");
 
     let facets = engine
-        .get_facet_counts_with_status(vec![".*ספר".to_string()], vec![], "/".to_string(), 0, 1)
+        .get_facet_counts_with_status(
+            vec![".*ספר".to_string()],
+            vec![],
+            "/".to_string(),
+            0,
+            1,
+            None,
+        )
         .unwrap();
     assert!(facets.truncated, "a cap of 1 must flag the facet counts");
 
     let uncapped = engine
-        .count_with_status(vec![".*ספר".to_string()], &[], 0, 100)
+        .count_with_status(vec![".*ספר".to_string()], &[], 0, 100, None)
         .unwrap();
     assert!(!uncapped.truncated, "an uncapped count must not flag");
     assert_eq!(uncapped.count, 2);
 
     let facets = engine
-        .get_facet_counts_with_status(vec![".*ספר".to_string()], vec![], "/".to_string(), 0, 100)
+        .get_facet_counts_with_status(
+            vec![".*ספר".to_string()],
+            vec![],
+            "/".to_string(),
+            0,
+            100,
+            None,
+        )
         .unwrap();
     assert!(!facets.truncated, "an uncapped facet count must not flag");
     assert!(
@@ -7275,7 +8386,7 @@ fn test_count_apis_with_status_surface_truncation() {
 
     // The bare API stays backward compatible: same count, flag dropped.
     let bare = engine
-        .count(vec![".*ספר".to_string()], &[], 0, 100)
+        .count(vec![".*ספר".to_string()], &[], 0, 100, None)
         .unwrap();
     assert_eq!(bare, uncapped.count);
 }
@@ -7340,6 +8451,8 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             None,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert!(
@@ -7364,6 +8477,8 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             false,
             SearchScope::WordDistance,
             SearchScope::WordDistance,
+            None,
+            None,
             None,
             None,
             None,
@@ -7393,6 +8508,8 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             false,
             SearchScope::WordDistance,
             SearchScope::WordDistance,
+            None,
+            None,
             None,
             None,
             None,
@@ -7426,6 +8543,8 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             None,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert!(!count.truncated, "under the cap the count must not flag");
@@ -7449,6 +8568,8 @@ fn test_advanced_count_apis_with_status_surface_truncation() {
             false,
             SearchScope::WordDistance,
             SearchScope::WordDistance,
+            None,
+            None,
             None,
             None,
             None,
@@ -7536,6 +8657,7 @@ fn test_search_skips_empty_facets() {
             ResultsOrder::Catalogue,
             None,
             None,
+            None,
         )
         .unwrap());
     assert_eq!(got, vec![1], "empty facet list should not filter anything");
@@ -7555,6 +8677,7 @@ fn test_search_rejects_invalid_facet() {
         0,
         100,
         ResultsOrder::Catalogue,
+        None,
         None,
         None,
     );
@@ -7715,6 +8838,8 @@ fn exact_search_gershayim_token_is_a_single_term() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap())
     };
@@ -7756,6 +8881,8 @@ fn fuzzy_bridges_gershayim_and_clean_editions() {
                 ResultsOrder::Relevance,
                 false,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -7808,6 +8935,8 @@ fn lexical_fuzzy_expands_quote_bearing_token() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap());
     assert!(
@@ -7829,6 +8958,8 @@ fn lexical_fuzzy_expands_quote_bearing_token() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -8086,6 +9217,215 @@ fn advanced_translation_option_expands_from_dictionary() {
     assert!(got.contains(&1) && got.contains(&2), "got {got:?}");
 }
 
+mod acronym_scope_regressions {
+    use super::*;
+
+    fn fixture() -> (SearchEngine, TempDir) {
+        let (mut engine, dir) = make_engine();
+        for (index, text) in [
+            "רמב\"ם",
+            "רבנו משה בן מימון",
+            "רבנו משה בן אותו מימון",
+            "בן משה רבנו מימון",
+            "רבנו משה בן",
+            "עמ\"ש",
+            "על מנת שלא",
+            "על מנת כלל שלא",
+            "שלא על מנת",
+            "על מנת",
+        ]
+        .iter()
+        .enumerate()
+        {
+            add(&mut engine, index as u64 + 1, text, &format!("id:{index}"));
+        }
+        engine.commit().unwrap();
+        let mut dictionary = tempfile::NamedTempFile::new().unwrap();
+        use std::io::Write as _;
+        dictionary
+            .write_all(r#"{"רמב\"ם":["רבנו משה בן מימון"],"עמ\"ש":["על מנת שלא"]}"#.as_bytes())
+            .unwrap();
+        assert!(
+            engine.set_acronyms_dictionary_path(dictionary.path().to_string_lossy().into_owned())
+        );
+        (engine, dir)
+    }
+
+    #[test]
+    fn canonical_expansions_stay_adjacent_while_main_query_keeps_its_scope() {
+        let (engine, _dir) = fixture();
+        for (scope_name, scope) in [
+            ("distance", SearchScope::WordDistance),
+            ("paragraph", SearchScope::SameParagraph),
+            ("section", SearchScope::SameSection),
+        ] {
+            let search = |query: &str, expand: bool| {
+                ids(search_advanced_default(
+                    &engine,
+                    query.into(),
+                    vec!["/root".into()],
+                    100,
+                    0,
+                    0,
+                    HashMap::new(),
+                    HashMap::new(),
+                    HashMap::from([(
+                        format!("{}_0", query.split_whitespace().next().unwrap()),
+                        HashMap::from([("ראשי תיבות".into(), expand)]),
+                    )]),
+                    ResultsOrder::Catalogue,
+                    false,
+                    false,
+                    same_search_scope(&scope),
+                )
+                .unwrap())
+            };
+            for (acronym, expansion, acronym_id, expansion_id, broad_ids) in [
+                ("רמב\"ם", "רבנו משה בן מימון", 1, 2, vec![2, 3, 4]),
+                ("עמ\"ש", "על מנת שלא", 6, 7, vec![7, 8, 9]),
+            ] {
+                assert_eq!(search(acronym, false), vec![acronym_id]);
+                assert_eq!(
+                    search(acronym, true),
+                    vec![acronym_id, expansion_id],
+                    "{acronym} / {scope_name}"
+                );
+                let literal = search(expansion, false);
+                assert_eq!(
+                    literal,
+                    if matches!(scope, SearchScope::WordDistance) {
+                        vec![expansion_id]
+                    } else {
+                        broad_ids
+                    }
+                );
+                let mut expanded = literal;
+                expanded.push(acronym_id);
+                expanded.sort_unstable();
+                assert_eq!(search(expansion, true), expanded, "reverse / {scope_name}");
+            }
+        }
+    }
+
+    #[test]
+    fn canonical_expansions_stay_adjacent_on_exact_and_degraded_paths() {
+        let (engine, _dir) = fixture();
+        let field = engine.schema.get_field("text").unwrap();
+        for (scope_name, scope) in [
+            ("distance", SearchScope::WordDistance),
+            ("paragraph", SearchScope::SameParagraph),
+            ("section", SearchScope::SameSection),
+        ] {
+            for max_expansions in [0, 128] {
+                for acronym in ["רמב\"ם", "עמ\"ש"] {
+                    let options = HashMap::from([(
+                        format!("{acronym}_0"),
+                        HashMap::from([("ראשי תיבות".into(), true)]),
+                    )]);
+                    let alternatives = engine
+                        .acronym_alternatives(
+                            acronym,
+                            &options,
+                            &SearchText::new(false, false),
+                            vec!["/root".into()],
+                            max_expansions,
+                            field,
+                            &scope,
+                            false,
+                            &Arc::default(),
+                        )
+                        .unwrap();
+                    assert_eq!(alternatives.len(), 1);
+                    let (query, truncated, _) = &alternatives[0];
+                    assert!(!truncated);
+                    assert_eq!(
+                        engine
+                            .index_reader
+                            .searcher()
+                            .search(query.as_ref(), &Count)
+                            .unwrap(),
+                        1,
+                        "{acronym} / {scope_name} / max_expansions={max_expansions}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn canonical_expansions_keep_line_boundaries_facets_field_and_ranges() {
+        let (mut engine, _dir) = fixture();
+        for (path, topics, text) in [
+            (
+                "id:selected",
+                "/selected",
+                "<h1>ראשונה</h1>\nרבנו משה\nבן מימון\nרבנו משה בן מימון\n<b>רבנו משה בן מימון</b>\n<h1>שנייה</h1>\nרבנו משה\n<h1>שלישית</h1>\nבן מימון",
+            ),
+            ("id:excluded", "/excluded", "רבנו משה בן מימון"),
+        ] {
+            engine.add_text_book(
+                "ספר".into(), topics.into(), path.into(), text.into(), None,
+                TextStorage::InIndex, None, None,
+            ).unwrap();
+        }
+        engine.commit().unwrap();
+        let options = HashMap::from([(
+            "רמב\"ם_0".into(),
+            HashMap::from([("ראשי תיבות".into(), true)]),
+        )]);
+        for (scope_name, scope) in [
+            ("distance", SearchScope::WordDistance),
+            ("paragraph", SearchScope::SameParagraph),
+            ("section", SearchScope::SameSection),
+        ] {
+            for bold_only in [false, true] {
+                for restrict_lines in [false, true] {
+                    let voc = SearchText::new(false, false).in_bold(Some(bold_only));
+                    let ranges = if restrict_lines {
+                        crate::line_ranges::LineRanges::new(&[BookLineRange {
+                            file_path: "id:selected".into(),
+                            start: 4,
+                            end: Some(5),
+                        }])
+                        .unwrap()
+                    } else {
+                        Arc::default()
+                    };
+                    let alternatives = engine
+                        .acronym_alternatives(
+                            "רמב\"ם",
+                            &options,
+                            &voc,
+                            vec!["/selected".into()],
+                            128,
+                            engine.search_text_field(&voc).unwrap(),
+                            &scope,
+                            true,
+                            &ranges,
+                        )
+                        .unwrap();
+                    let expected = if restrict_lines || bold_only {
+                        1
+                    } else if matches!(scope, SearchScope::WordDistance) {
+                        3
+                    } else {
+                        2
+                    };
+                    assert_eq!(
+                        engine
+                            .index_reader
+                            .searcher()
+                            .search(alternatives[0].0.as_ref(), &Count)
+                            .unwrap(),
+                        expected,
+                        "{scope_name} / bold={bold_only} / ranges={restrict_lines}",
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn advanced_acronym_option_expands_bidirectionally() {
     let (mut engine, _dir) = make_engine();
@@ -8221,6 +9561,8 @@ fn test_search_fuzzy_high_level() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -8253,6 +9595,8 @@ fn test_search_fuzzy_invalid_distance_errors() {
         false,
         None,
         None,
+        None,
+        None,
     );
     assert!(result.is_err(), "distance > 2 should error, not panic");
 
@@ -8262,6 +9606,8 @@ fn test_search_fuzzy_invalid_distance_errors() {
         3,
         false,
         false,
+        None,
+        None,
         None,
     );
     assert!(count.is_err(), "distance > 2 should error, not panic");
@@ -8283,6 +9629,8 @@ fn test_search_fuzzy_highlights_near_match_in_context() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -8315,6 +9663,8 @@ fn test_search_fuzzy_empty_query_returns_no_results() {
                 false,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
         assert!(results.is_empty(), "query {query:?} should match nothing");
@@ -8336,7 +9686,9 @@ fn test_high_level_counts() {
                 vec!["/root".to_string()],
                 false,
                 false,
-                None
+                None,
+                None,
+                None,
             )
             .unwrap(),
         2
@@ -8348,6 +9700,8 @@ fn test_high_level_counts() {
             vec!["/root".to_string()],
             false,
             false,
+            None,
+            None,
             None,
         )
         .unwrap();
@@ -8362,6 +9716,8 @@ fn test_high_level_counts() {
             ResultsOrder::Relevance,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -8413,6 +9769,8 @@ fn vocalized_exact_requires_typed_marks_frees_untyped() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(hits.len(), 1);
@@ -8429,6 +9787,8 @@ fn vocalized_exact_requires_typed_marks_frees_untyped() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -8451,6 +9811,8 @@ fn vocalized_flag_off_keeps_plain_behaviour() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(plain.len(), 2);
@@ -8465,6 +9827,8 @@ fn vocalized_flag_off_keeps_plain_behaviour() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -8485,6 +9849,8 @@ fn plain_search_shows_vocalized_snippets_when_enabled() {
                 ResultsOrder::Catalogue,
                 false,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -8543,6 +9909,8 @@ fn vocalized_snippet_of_a_long_line_keeps_its_own_marks() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     crate::vocalized_snippet::set_enabled(false);
@@ -8569,6 +9937,8 @@ fn vocalized_taamim_flag_splits_classes() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(nikud_only.len(), 1);
@@ -8584,6 +9954,8 @@ fn vocalized_taamim_flag_splits_classes() {
             true,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(with_taam.len(), 1);
@@ -8597,6 +9969,8 @@ fn vocalized_taamim_flag_splits_classes() {
             ResultsOrder::Catalogue,
             true,
             true,
+            None,
+            None,
             None,
             None,
         )
@@ -8618,13 +9992,15 @@ fn vocalized_exact_phrase_matches_and_counts() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(page.total_count, 1);
     assert_eq!(page.results.len(), 1);
 
     let by_book = engine
-        .count_by_book_exact("בָּרָא".to_string(), vec![], true, false, None)
+        .count_by_book_exact("בָּרָא".to_string(), vec![], true, false, None, None, None)
         .unwrap();
     assert_eq!(by_book.get("/books/b.txt"), Some(&1));
 }
@@ -8743,6 +10119,8 @@ fn vocalized_fuzzy_finds_edit_distance_variants() {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert!(!hits.is_empty());
@@ -8757,6 +10135,8 @@ fn vocalized_fuzzy_finds_edit_distance_variants() {
             ResultsOrder::Catalogue,
             true,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -8811,6 +10191,8 @@ fn vocalized_mark_order_is_canonical() {
                 taamim,
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap()
     };
@@ -8835,7 +10217,7 @@ fn vocalized_mark_order_is_canonical() {
         );
         assert_eq!(
             engine
-                .count_exact(query.to_string(), vec![], true, false, None)
+                .count_exact(query.to_string(), vec![], true, false, None, None, None)
                 .unwrap(),
             4,
             "count {query:?}"
@@ -8850,6 +10232,8 @@ fn vocalized_mark_order_is_canonical() {
                 ResultsOrder::Catalogue,
                 true,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -8935,6 +10319,8 @@ fn vocalized_search_ignores_cgj() {
                 ResultsOrder::Catalogue,
                 true,
                 false,
+                None,
+                None,
                 None,
                 None,
             )
@@ -9085,6 +10471,8 @@ fn same_section_negative_scope_excludes_whole_section() {
             None,
             None,
             None,
+            None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -9113,6 +10501,8 @@ fn same_section_negative_scope_excludes_whole_section() {
             false,
             SearchScope::SameSection,
             SearchScope::SameSection,
+            None,
+            None,
             None,
             None,
             None,
@@ -9223,6 +10613,8 @@ fn word_match_results(
             None,
             mode,
             count,
+            None,
+            None,
             None,
             None,
         )
@@ -9423,6 +10815,8 @@ fn any_word_respects_the_negative_query() {
             None,
             None,
             None,
+            None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -9595,6 +10989,8 @@ impl<'a> AdvancedCall<'a> {
                 None,
                 self.any_order,
                 None,
+                None,
+                None,
             )
             .unwrap()
     }
@@ -9625,6 +11021,8 @@ impl<'a> AdvancedCall<'a> {
                 None,
                 self.any_order,
                 None,
+                None,
+                None,
             )
             .unwrap()
     }
@@ -9650,6 +11048,8 @@ impl<'a> AdvancedCall<'a> {
                 None,
                 None,
                 self.any_order,
+                None,
+                None,
                 None,
             )
             .unwrap()
@@ -9679,6 +11079,8 @@ impl<'a> AdvancedCall<'a> {
                 None,
                 None,
                 self.any_order,
+                None,
+                None,
             )
             .unwrap()
             .iter()
@@ -9712,6 +11114,8 @@ impl<'a> AdvancedCall<'a> {
                 None,
                 None,
                 self.any_order,
+                None,
+                None,
                 None,
             )
             .unwrap()
@@ -9902,6 +11306,7 @@ fn any_order_highlights_agree_with_search() {
                     options.clone(),
                     Some(true),
                     None,
+                    None,
                 )
                 .unwrap()
                 .unwrap()
@@ -9973,6 +11378,8 @@ fn word_match_count_matches_search() {
             SearchScope::WordDistance,
             SearchScope::WordDistance,
             Some(WordMatchMode::AnyWord),
+            None,
+            None,
             None,
             None,
             None,
@@ -10071,6 +11478,8 @@ fn duplicate_words_with_different_options_still_count_once() {
             Some(2),
             None,
             None,
+            None,
+            None,
         )
         .unwrap()
         .into_iter()
@@ -10129,6 +11538,8 @@ fn exact_count(engine: &SearchEngine, query: &str, facets: &[&str]) -> u32 {
             facets.iter().map(|s| s.to_string()).collect(),
             false,
             false,
+            None,
+            None,
             None,
         )
         .unwrap()
@@ -10226,6 +11637,8 @@ fn grouping_same_section_collapses_with_count() {
             false,
             Some(ResultGrouping::SameSection),
             None,
+            None,
+            None,
         )
         .unwrap();
     // שתי שורות תואמות באותו סעיף — קבוצה אחת, מונה 2, אחות אחת.
@@ -10248,6 +11661,8 @@ fn grouping_same_section_collapses_with_count() {
             ResultsOrder::Catalogue,
             false,
             false,
+            None,
+            None,
             None,
             None,
         )
@@ -10283,6 +11698,8 @@ fn grouping_identical_text_merges_across_books() {
             false,
             Some(ResultGrouping::IdenticalText),
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(page.total_count, 3);
@@ -10310,6 +11727,8 @@ fn grouping_identical_text_merges_across_books() {
             false,
             false,
             Some(ResultGrouping::IdenticalText),
+            None,
+            None,
             None,
         )
         .unwrap();
@@ -10345,6 +11764,8 @@ fn grouping_merges_across_segments_through_the_shared_accumulator() {
             false,
             Some(ResultGrouping::IdenticalText),
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(page.total_count, 3);
@@ -10379,6 +11800,8 @@ fn grouping_identical_text_skips_short_lines() {
             false,
             false,
             Some(ResultGrouping::IdenticalText),
+            None,
+            None,
             None,
         )
         .unwrap();
@@ -10560,17 +11983,21 @@ fn bounded_groups_keep_the_best_groups_in_any_arrival_order() {
 }
 
 #[test]
-fn accumulate_section_counts_respects_the_budget() {
-    let mut counts: HashMap<u64, usize> = HashMap::new();
+fn section_pre_pass_respects_the_budget() {
     // המילה הראשונה ממלאה את התקציב; סעיף חדש מהמילה השנייה נשמט עם
     // דגל, אבל סעיף שכבר נספר ממשיך להצטבר.
-    let truncated = accumulate_section_counts(&mut counts, (0..3u64).collect(), 3);
-    assert!(!truncated);
-    let truncated = accumulate_section_counts(&mut counts, HashSet::from([1u64, 99]), 3);
+    let words: [Vec<u64>; 3] = [vec![0, 1, 2], vec![1, 99], vec![]];
+    let (allowed, truncated) =
+        crate::section_scope::sections_reaching(&[0, 1, 2], 2, 3, |word, allowed| {
+            Ok(words[word]
+                .iter()
+                .copied()
+                .filter(|&s| allowed.as_ref().is_none_or(|a| a.contains(s)))
+                .collect())
+        })
+        .unwrap();
     assert!(truncated);
-    assert_eq!(counts.len(), 3);
-    assert_eq!(counts[&1], 2);
-    assert!(!counts.contains_key(&99));
+    assert_eq!(allowed.as_slice(), &[1]);
 }
 
 #[test]
@@ -10601,6 +12028,144 @@ fn bounded_groups_add_entry_evicts_worst_group() {
     );
     assert!(!bounded.groups.contains_key(&(1u8, 999_999)));
     assert_eq!(bounded.groups.len(), GROUP_COLLECTOR_MAX_GROUPS);
+}
+
+#[test]
+fn bounded_groups_evict_by_bests_that_improved_before_the_cap() {
+    // Below the cap no eviction heap is kept; once built it ranks each group's current best.
+    let mut bounded = BoundedGroups::new();
+    let cap = GROUP_COLLECTOR_MAX_GROUPS as u64;
+    for i in 0..cap {
+        bounded.add_entry((1u8, i), (10 + i, i, DocAddress::new(0, i as u32), i));
+    }
+    // The worst group improves, so the one before it is now the worst.
+    bounded.add_entry((1u8, cap - 1), (2, 0, DocAddress::new(1, 0), 0));
+    assert!(bounded.worst.is_empty());
+    bounded.add_entry((1u8, cap), (1, 1, DocAddress::new(2, 0), 1));
+    assert!(bounded.truncated);
+    assert!(bounded.groups.contains_key(&(1u8, cap)));
+    assert!(bounded.groups.contains_key(&(1u8, cap - 1)));
+    assert!(!bounded.groups.contains_key(&(1u8, cap - 2)));
+}
+
+/// [`BoundedGroups`] as it was: a sorted index of every best from the first group on.
+#[derive(Default)]
+struct EagerGroups {
+    groups: HashMap<(u8, u64), GroupAcc>,
+    index: std::collections::BTreeSet<(u64, u64, DocAddress, (u8, u64))>,
+    truncated: bool,
+}
+
+impl EagerGroups {
+    fn add_entry(&mut self, key: (u8, u64), entry: GroupEntry) {
+        if let Some(acc) = self.groups.get_mut(&key) {
+            let old = (acc.best.0, acc.best.1, acc.best.2, key);
+            acc.push(entry);
+            let new = (acc.best.0, acc.best.1, acc.best.2, key);
+            if new != old {
+                self.index.remove(&old);
+                self.index.insert(new);
+            }
+            return;
+        }
+        let acc = GroupAcc::new(entry);
+        let best = (acc.best.0, acc.best.1, acc.best.2, key);
+        if self.groups.len() >= GROUP_COLLECTOR_MAX_GROUPS {
+            self.truncated = true;
+            let worst = *self.index.last().unwrap();
+            if best >= worst {
+                return;
+            }
+            self.index.remove(&worst);
+            self.groups.remove(&worst.3);
+        }
+        self.index.insert(best);
+        self.groups.insert(key, acc);
+    }
+}
+
+type GroupSnapshot = ((u8, u64), u32, GroupEntry, Vec<GroupEntry>);
+
+fn project_groups(groups: &HashMap<(u8, u64), GroupAcc>) -> Vec<GroupSnapshot> {
+    let mut all: Vec<_> = groups
+        .iter()
+        .map(|(key, acc)| (*key, acc.count, acc.best, acc.siblings.clone()))
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn bounded_groups_match_an_eagerly_indexed_reference_past_the_cap() {
+    let mut reference = EagerGroups::default();
+    let mut bounded = BoundedGroups::new();
+    let cap = GROUP_COLLECTOR_MAX_GROUPS as u64;
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |m: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % m
+    };
+    let mut max_heap = 0;
+    for i in 0..4 * cap as u32 {
+        // Sort values fall over time, so bests keep improving past the cap; few distinct
+        // values and ids, so ties fall to the address.
+        let key = (1u8, next(cap * 3 / 2));
+        let sort_val = (4 * cap - u64::from(i)) / 4096 + next(4);
+        let entry = (sort_val, next(50), DocAddress::new(i % 7, i / 7), next(50));
+        bounded.add_entry(key, entry);
+        max_heap = max_heap.max(bounded.worst.len());
+        reference.add_entry(key, entry);
+    }
+    assert!(reference.truncated && bounded.truncated);
+    assert_eq!(
+        project_groups(&bounded.groups),
+        project_groups(&reference.groups)
+    );
+    // Stale entries are dropped in place, so the heap never outgrows its first allocation.
+    assert!(max_heap > GROUP_COLLECTOR_MAX_GROUPS, "{max_heap}");
+    assert!(max_heap <= GROUP_COLLECTOR_MAX_GROUPS * 5 / 4, "{max_heap}");
+}
+
+#[test]
+fn bounded_groups_compact_stale_entries_within_the_first_allocation() {
+    let mut reference = EagerGroups::default();
+    let mut bounded = BoundedGroups::new();
+    let cap = GROUP_COLLECTOR_MAX_GROUPS as u64;
+    let mut add = |bounded: &mut BoundedGroups, key: u64, sort_val: u64| {
+        let entry = (sort_val, key, DocAddress::new(0, key as u32), key);
+        bounded.add_entry((1, key), entry);
+        reference.add_entry((1, key), entry);
+    };
+    for i in 0..cap {
+        add(&mut bounded, i, 1_000_000 + i);
+    }
+    // A new group builds the heap, with a quarter of the cap as slack.
+    add(&mut bounded, cap, 0);
+    let first = bounded.worst.capacity();
+    assert!(first >= GROUP_COLLECTOR_MAX_GROUPS * 5 / 4, "{first}");
+    // Improving the worst groups leaves stale entries at the top until the slack fills.
+    let improved = cap / 4 + 1_000;
+    let mut compacted = false;
+    for k in 0..improved {
+        let before = bounded.worst.len();
+        add(&mut bounded, cap - 2 - k, 100 + k);
+        compacted |= bounded.worst.len() <= before;
+        assert_eq!(bounded.worst.capacity(), first);
+    }
+    assert!(compacted);
+    // Evictions skip the stale top; worse groups than the worst are turned away.
+    for k in 0..2_000 {
+        add(&mut bounded, cap + 1 + k, 500_000 + k);
+    }
+    for k in 0..100 {
+        add(&mut bounded, 2 * cap + k, 2_000_000);
+    }
+    assert_eq!(bounded.worst.capacity(), first);
+    assert!(bounded.truncated && reference.truncated);
+    assert_eq!(
+        project_groups(&bounded.groups),
+        project_groups(&reference.groups)
+    );
 }
 
 /// [`SemanticConfigKey`] and the mapping [`SearchEngine::configure_semantic`] performs.
@@ -11145,7 +12710,13 @@ mod semantic_cancellation {
         (3, "ויאמר אלהים יהי אור ויהי אור"),
     ];
     /// Every look a search that is served reaches, in order.
-    const SERVED: [At; 4] = [At::Start, At::Sidecar, At::Hydration, At::Painting];
+    const SERVED: [At; 5] = [
+        At::Start,
+        At::Sidecar,
+        At::Hydration,
+        At::Painting,
+        At::ReturnPage,
+    ];
 
     /// An engine over [`LINES`] with a development session on the stand-in that has
     /// embedded every one of them, and the directories that have to outlive it.
@@ -11236,6 +12807,7 @@ mod semantic_cancellation {
                 false,
                 None,
                 token,
+                None,
             )
         };
 
@@ -11250,18 +12822,25 @@ mod semantic_cancellation {
             assert_eq!(reached, SERVED, "{mode:?}");
             assert_eq!(served.fallback_kind, None, "{mode:?}");
             assert!(!served.results.is_empty(), "{mode:?}");
-            // Asked again, the page is the session's: nothing runs but the last look.
+            // Asked again, the page is the session's: only the painting stage runs.
             let (again, reached) =
                 cancelling_at(None, || search(mode, &SemanticCancellationToken::new()));
-            assert_eq!(reached, [At::Start, At::Painting], "{mode:?}");
+            assert_eq!(
+                reached,
+                [At::Start, At::Painting, At::ReturnPage],
+                "{mode:?}"
+            );
             assert_eq!(page(&again.unwrap()), page(&served), "{mode:?}");
 
             // Cancelled as the token is handed over, the search stops at the sidecar's
             // own look and never reaches hydration: had the token not been handed over,
             // it would have run on to this crate's next look.
-            for (cancel_at, stops_after) in
-                [(At::Sidecar, 2), (At::Hydration, 3), (At::Painting, 4)]
-            {
+            for (cancel_at, stops_after) in [
+                (At::Sidecar, 2),
+                (At::Hydration, 3),
+                (At::Painting, 4),
+                (At::ReturnPage, 5),
+            ] {
                 // Without its session, so that the search runs every look.
                 engine.semantic_sessions.invalidate();
                 let token = SemanticCancellationToken::new();
@@ -11712,6 +13291,7 @@ mod semantic_sessions {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -11767,7 +13347,7 @@ mod semantic_sessions {
     #[test]
     fn cancelled_expired_restart_does_not_publish_a_partial_session() {
         let _serial = serialized();
-        for at in [At::Sidecar, At::Hydration, At::Painting] {
+        for at in [At::Sidecar, At::Hydration, At::Painting, At::ReturnPage] {
             let (engine, _index, _semantic) = sabbath();
             let first = page(&engine, 6, 0);
             engine.semantic_sessions.expire_for_test();
@@ -11806,6 +13386,7 @@ mod semantic_sessions {
             false,
             ranking,
             token,
+            None,
         )
     }
 
@@ -11931,6 +13512,332 @@ mod semantic_sessions {
         assert!(third.has_more);
     }
 
+    fn voted_page(
+        engine: &SearchEngine,
+        limit: u32,
+        offset: u32,
+        votes: &[SemanticVote],
+    ) -> SemanticSearchResponse {
+        engine
+            .search_semantic_voted(
+                "שבת".to_string(),
+                Vec::new(),
+                limit,
+                offset,
+                SemanticLexicalMode::Exact,
+                0,
+                SemanticRetrievalMode::Hybrid,
+                None,
+                false,
+                false,
+                None,
+                votes,
+                &SemanticCancellationToken::new(),
+                None,
+            )
+            .unwrap()
+    }
+
+    fn vote(hit: &SemanticSearchResult, relevant: bool) -> SemanticVote {
+        SemanticVote {
+            file_path: hit.file_path.clone(),
+            id: hit.id,
+            relevant,
+        }
+    }
+
+    #[test]
+    fn named_sessions_isolate_voted_pages_of_identical_queries() {
+        let _serial = serialized();
+        let (engine, _index, _semantic) = sabbath();
+        let page = |id: &str, offset, votes: &[SemanticVote], token: &SemanticCancellationToken| {
+            engine.search_semantic_in_session(
+                "שבת".to_string(),
+                Vec::new(),
+                5,
+                offset,
+                SemanticLexicalMode::Exact,
+                0,
+                SemanticRetrievalMode::Hybrid,
+                None,
+                false,
+                false,
+                None,
+                votes,
+                Some(id.to_string()),
+                ResultsOrder::Relevance,
+                token,
+                None,
+                true,
+            )
+        };
+        let token = SemanticCancellationToken::new();
+        let a_first = page("a", 0, &[], &token).unwrap();
+        let liked = [vote(&a_first.results[0], true)];
+        let b_first = page("b", 0, &liked, &token).unwrap();
+        assert_ne!(bits(&b_first), bits(&a_first));
+
+        let a_second = page("a", 5, &[], &token).unwrap();
+        let (_, reached) = cancelling_at(Some(At::ReturnPage), || {
+            let cancelled = page("b", 5, &liked, &SemanticCancellationToken::new());
+            assert_eq!(cancelled.err(), Some(SemanticError::cancelled()));
+        });
+        assert_eq!(reached.last(), Some(&At::ReturnPage));
+        let b_second = page("b", 5, &[], &token).unwrap();
+        assert!(!a_second.session_restarted);
+        assert!(!b_second.session_restarted);
+        assert_eq!(b_second.timings.unwrap().expansions, 1);
+        for (first, second) in [(&a_first, &a_second), (&b_first, &b_second)] {
+            let shown: HashSet<_> = lines(first).into_iter().collect();
+            assert!(lines(second).iter().all(|line| !shown.contains(line)));
+        }
+        let replay = page("b", 0, &liked, &token).unwrap();
+        assert_eq!(bits(&replay), bits(&b_first));
+        assert_eq!(replay.timings.unwrap().expansions, 0);
+        assert_eq!(bits(&page("a", 5, &[], &token).unwrap()), bits(&a_second));
+        assert!(page("new", 5, &[], &token).unwrap().session_restarted);
+    }
+
+    /// New marks rank again only the results not yet shown, once: the pages shown stand,
+    /// a page asked again with the same marks is the same page, and nothing is shown twice.
+    #[test]
+    fn marks_rank_again_only_what_was_not_shown() {
+        let _serial = serialized();
+        let (engine, _index, _semantic) = sabbath();
+        let first = page(&engine, 5, 0);
+        let liked = [vote(&first.results[0], true)];
+        let second = voted_page(&engine, 5, 5, &liked);
+        assert_eq!(expansions(&engine), 2, "new marks rank again");
+        assert_eq!(bits(&voted_page(&engine, 5, 5, &liked)), bits(&second));
+        assert_eq!(bits(&voted_page(&engine, 5, 0, &liked)), bits(&first));
+        assert_eq!(expansions(&engine), 2, "the same marks rank nothing again");
+
+        let mut both = liked.to_vec();
+        both.insert(0, vote(&first.results[1], false));
+        let third = voted_page(&engine, 5, 10, &both);
+        assert_eq!(
+            third.timings.unwrap().expansions,
+            2,
+            "try the previous depth first, then widen for the third page"
+        );
+        assert_eq!(expansions(&engine), 4);
+        assert_eq!(bits(&voted_page(&engine, 5, 5, &both)), bits(&second));
+        assert_eq!(bits(&page(&engine, 5, 0)), bits(&first));
+
+        let shown: Vec<_> = [&first, &second, &third]
+            .iter()
+            .flat_map(|response| lines(response))
+            .collect();
+        let unique: HashSet<_> = shown.iter().cloned().collect();
+        assert_eq!(unique.len(), shown.len(), "a result shown twice: {shown:?}");
+    }
+
+    #[test]
+    fn a_revote_discards_unshown_results_below_the_new_threshold() {
+        let _serial = serialized();
+        let books = [
+            (BASE, "/base", (3..9).map(|n| "שבת ".repeat(n)).collect()),
+            (OTHER, "/other", vec!["חנוכה ".repeat(8)]),
+        ];
+        let (engine, _index, _semantic) = engine_over(&books, &[BASE, OTHER]);
+        let (fresh, _fresh_index, _fresh_semantic) = engine_over(&books, &[BASE, OTHER]);
+        let search = |engine: &SearchEngine, offset, votes: &[SemanticVote]| {
+            let ranking = SemanticRankingOptions {
+                semantic_threshold: 0.9,
+                alpha_override: Some(0.5),
+                ..SemanticRankingOptions::defaults()
+            };
+            engine
+                .search_semantic_voted(
+                    "שבת מזכרת".into(),
+                    Vec::new(),
+                    1,
+                    offset,
+                    SemanticLexicalMode::Exact,
+                    0,
+                    SemanticRetrievalMode::Hybrid,
+                    None,
+                    false,
+                    false,
+                    Some(ranking),
+                    votes,
+                    &SemanticCancellationToken::new(),
+                    None,
+                )
+                .unwrap()
+        };
+        let first = search(&engine, 0, &[]);
+        assert_eq!(first.lexical_total_count, 0);
+        assert!(first.has_more);
+        let votes = [SemanticVote {
+            file_path: OTHER.into(),
+            id: 7,
+            relevant: true,
+        }];
+        assert!(search(&fresh, 0, &votes).results.is_empty());
+        let continued = search(&engine, 1, &votes);
+        assert_eq!(continued.total_count, 0);
+        assert!(continued.results.is_empty());
+        assert!(!continued.has_more);
+        assert_eq!(bits(&search(&engine, 0, &votes)), bits(&first));
+    }
+
+    #[test]
+    fn adding_a_vote_reuses_the_embedding_even_if_its_mark_changes() {
+        let _serial = serialized();
+        let (engine, _index, _semantic) = sabbath();
+        let first = page(&engine, 5, 0);
+        let liked = vote(&first.results[0], true);
+        let other = vote(&first.results[1], true);
+        voted_page(&engine, 5, 5, std::slice::from_ref(&liked));
+        let embedding = || {
+            let cache = engine.vote_embeddings.lock().unwrap();
+            cache
+                .iter()
+                .find_map(|((_, (path, id)), vector)| {
+                    (path == &liked.file_path && *id == liked.id).then(|| Arc::clone(vector))
+                })
+                .unwrap()
+        };
+        let first_embedding = embedding();
+        let flipped = SemanticVote {
+            relevant: false,
+            ..liked.clone()
+        };
+        let normalized = [flipped.clone(), other.clone()];
+        let page = voted_page(&engine, 5, 10, &[liked.clone(), flipped, other]);
+        assert_eq!(engine.vote_embeddings.lock().unwrap().len(), 2);
+        assert!(Arc::ptr_eq(&first_embedding, &embedding()));
+        let before = expansions(&engine);
+        assert_eq!(bits(&voted_page(&engine, 5, 10, &normalized)), bits(&page));
+        assert_eq!(expansions(&engine), before, "a duplicate's last mark wins");
+    }
+
+    #[test]
+    fn lexical_only_ignores_votes_without_embedding_or_refreshing_the_window() {
+        let _serial = serialized();
+        let (engine, _index, _semantic) = sabbath();
+        let search = |offset, votes: &[SemanticVote]| {
+            engine
+                .search_semantic_voted(
+                    "שבת".into(),
+                    Vec::new(),
+                    5,
+                    offset,
+                    SemanticLexicalMode::Exact,
+                    0,
+                    SemanticRetrievalMode::LexicalOnly,
+                    None,
+                    false,
+                    false,
+                    None,
+                    votes,
+                    &SemanticCancellationToken::new(),
+                    None,
+                )
+                .unwrap()
+        };
+        let first = search(0, &[]);
+        let marks = [vote(&first.results[0], true)];
+        let continued = search(5, &marks);
+        assert_eq!(continued.results.len(), 5);
+        assert_eq!(continued.timings.unwrap().expansions, 0);
+        assert_eq!(bits(&search(0, &marks)), bits(&first));
+        assert_eq!(expansions(&engine), 1);
+        assert!(engine.vote_embeddings.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn batched_votes_match_the_book_as_well_as_the_line_id() {
+        let (mut engine, _index) = make_engine();
+        for (path, text) in [(BASE, "הספר הראשון"), (OTHER, "הספר השני")] {
+            engine
+                .add_document_at(
+                    5, "title", "ref", "/book", text, 0, false, path, None, None, None,
+                )
+                .unwrap();
+        }
+        engine.commit().unwrap();
+        let lines = HashSet::from([(OTHER.to_owned(), 5), (UNRELATED.to_owned(), 5)]);
+        let texts = engine
+            .vote_passages(
+                &engine.index_reader.searcher(),
+                &lines,
+                &SearchCancellation::new(),
+            )
+            .unwrap();
+        assert_eq!(texts, [((OTHER.to_owned(), 5), "הספר השני".to_owned())]);
+    }
+
+    /// A mark moves the query toward its passage: two engines that agree on the first page
+    /// and rank the rest again at the same depth part where the passages marked differ.
+    #[test]
+    fn the_passage_marked_decides_the_next_page() {
+        let _serial = serialized();
+        let next_after = |marked: usize| {
+            let (engine, _index, _semantic) = sabbath();
+            let first = page(&engine, 5, 0);
+            let next = voted_page(&engine, 5, 5, &[vote(&first.results[marked], true)]);
+            (bits(&first), lines(&next))
+        };
+        let (first, after_top) = next_after(0);
+        let (same_first, after_last) = next_after(4);
+        assert_eq!(first, same_first);
+        assert_ne!(after_top, after_last);
+    }
+
+    /// Marks carried into a search rank its first page: it starts a session of its own, the
+    /// same marks again keep that session, and a page without them is the query's own again.
+    #[test]
+    fn marks_carried_into_a_search_rank_its_first_page() {
+        let _serial = serialized();
+        let (engine, _index, _semantic) = sabbath();
+        let plain = page(&engine, 5, 0);
+        let carried = [vote(&plain.results[4], true)];
+        let steered = voted_page(&engine, 5, 0, &carried);
+        assert_eq!(
+            expansions(&engine),
+            2,
+            "other marks start a session of their own"
+        );
+        assert_ne!(lines(&steered), lines(&plain));
+        assert_eq!(bits(&voted_page(&engine, 5, 0, &carried)), bits(&steered));
+        assert_eq!(expansions(&engine), 2, "the same marks keep it");
+        assert_eq!(bits(&page(&engine, 5, 0)), bits(&plain));
+    }
+
+    /// A mark on a line the library does not have moves nothing.
+    #[test]
+    fn a_mark_on_a_missing_line_is_ignored() {
+        let _serial = serialized();
+        let (engine, _index, _semantic) = sabbath();
+        let plain = page(&engine, 5, 0);
+        let missing = [SemanticVote {
+            file_path: "no such book".to_string(),
+            id: 1,
+            relevant: true,
+        }];
+        assert_eq!(lines(&voted_page(&engine, 5, 0, &missing)), lines(&plain));
+    }
+
+    /// The query moves toward the mean of the relevant passages and away from the mean of
+    /// the others, at the weights given, and stays a unit vector.
+    #[test]
+    fn the_moved_query_is_the_rocchio_sum_at_unit_length() {
+        assert_eq!(moved_query(&[1.0, 0.0], &[], &[]), None);
+        let moved = moved_query(&[1.0, 0.0], &[&[0.0, 2.0]], &[&[0.0, -1.0]]).unwrap();
+        let expected = [1.0, VOTE_RELEVANT_WEIGHT + VOTE_IRRELEVANT_WEIGHT];
+        let norm = (expected[0] * expected[0] + expected[1] * expected[1]).sqrt();
+        for (got, want) in moved.iter().zip(expected) {
+            assert!((got - want / norm).abs() < 1e-6, "{moved:?}");
+        }
+        let two = moved_query(&[1.0, 0.0], &[&[0.0, 1.0], &[0.0, -1.0]], &[]).unwrap();
+        assert!(
+            (two[0] - 1.0).abs() < 1e-6 && two[1].abs() < 1e-6,
+            "{two:?}"
+        );
+    }
+
     /// The counts keep their meaning: the lexical count is the corpus-wide count, and the
     /// candidate counts are a window's, the same on every page that window serves.
     #[test]
@@ -11940,7 +13847,15 @@ mod semantic_sessions {
         let first = page(&engine, 5, 0);
         let second = page(&engine, 5, 5);
         let lexical = engine
-            .count_exact_with_status("שבת".to_string(), Vec::new(), false, false, None)
+            .count_exact_with_status(
+                "שבת".to_string(),
+                Vec::new(),
+                false,
+                false,
+                None,
+                None,
+                None,
+            )
             .unwrap();
         for response in [&first, &second] {
             assert_eq!(response.lexical_total_count, lexical.count);
@@ -12094,6 +14009,7 @@ mod semantic_sessions {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -12142,6 +14058,8 @@ mod semantic_sessions {
             assert!(response.semantic_available, "{query}");
         }
     }
+
+    include!("semantic_issue106_tests.rs");
 }
 
 /// A verification that an install overtook — it read bytes the install has since
@@ -12232,6 +14150,8 @@ mod semantic_verification {
     const BOOK: &str = "/books/genesis.txt";
     const PROBE: &str = "ויאמר אלהים יהי אור ויהי אור";
 
+    include!("semantic_line_range_tests.rs");
+
     /// An index of one book, and a base package built from it: what a release is made of.
     struct Built {
         engine: SearchEngine,
@@ -12248,6 +14168,154 @@ mod semantic_verification {
         open(dir, built(dir))
     }
 
+    #[test]
+    fn semantic_embed_keeps_each_roles_vectors_order_and_model_metadata() {
+        let dir = TempDir::new().unwrap();
+        let engine = opened(&dir);
+        let session = engine.semantic_engine().unwrap();
+        let info = session.coordinator.vector_set_info().unwrap();
+        let texts = [PROBE, "  בראשית ברא אלהים את השמים ואת הארץ  ", PROBE];
+        let cancel = SemanticCancellationToken::new();
+        let mut by_role = Vec::new();
+        for as_passage in [false, true] {
+            let expected = if as_passage {
+                session.coordinator.embed_passages(&texts, &cancel.flag)
+            } else {
+                session.coordinator.embed_queries(&texts, &cancel.flag)
+            }
+            .unwrap();
+            let batch = engine
+                .semantic_embed(
+                    texts.iter().map(|s| s.to_string()).collect(),
+                    as_passage,
+                    &cancel,
+                )
+                .unwrap();
+            assert_eq!(
+                batch.vectors, expected,
+                "exact existing recipe for role {as_passage}"
+            );
+            assert_eq!(batch.vectors.len(), texts.len());
+            assert_eq!(batch.as_passage, as_passage);
+            assert_eq!(batch.model_family_id, info.identity.model.family_id);
+            assert_eq!(batch.embedding_dim, info.identity.model.embedding_dim);
+            assert_eq!(batch.generation, info.generation);
+            assert_eq!(batch.vectors_library_version, info.library_version);
+            assert_eq!(
+                batch.max_tokens as usize,
+                if as_passage {
+                    info.identity.model.max_tokens
+                } else {
+                    info.identity
+                        .model
+                        .query_max_tokens
+                        .unwrap_or(info.identity.model.max_tokens)
+                }
+            );
+            for (text, vector) in texts.iter().zip(&batch.vectors) {
+                assert_eq!(vector.len(), batch.embedding_dim as usize);
+                assert!(vector.iter().all(|value| value.is_finite()));
+                assert!((vector.iter().map(|v| v * v).sum::<f32>().sqrt() - 1.0).abs() < 1e-5);
+                let single = engine
+                    .semantic_embed(vec![text.to_string()], as_passage, &cancel)
+                    .unwrap();
+                assert_eq!(
+                    &single.vectors[0], vector,
+                    "batch and single preserve input order"
+                );
+            }
+            by_role.push(batch.vectors);
+        }
+        assert_ne!(
+            by_role[0], by_role[1],
+            "the query and passage role prefixes differ"
+        );
+    }
+
+    #[test]
+    fn semantic_embed_cancellation_discards_an_encoded_prefix_of_the_batch() {
+        use crate::search_cancellation::{cancelling_at, SearchCheckpoint as At};
+        let dir = TempDir::new().unwrap();
+        let engine = opened(&dir);
+        for as_passage in [false, true] {
+            let token = SemanticCancellationToken::new();
+            let (result, reached) = cancelling_at(Some(At::Embedded), || {
+                engine.semantic_embed(vec![PROBE.to_string(); 3], as_passage, &token)
+            });
+            assert_eq!(result.unwrap_err().kind, SemanticErrorKind::Cancelled);
+            assert_eq!(
+                reached,
+                [At::Start, At::Embedded],
+                "stop after text one, before text two"
+            );
+            let fresh = engine
+                .semantic_embed(
+                    vec![PROBE.to_string(); 3],
+                    as_passage,
+                    &SemanticCancellationToken::new(),
+                )
+                .unwrap();
+            assert_eq!(
+                fresh.vectors.len(),
+                3,
+                "cancellation does not poison a later batch"
+            );
+        }
+    }
+
+    #[test]
+    fn semantic_embed_rejects_a_replaced_snapshot_even_with_the_same_generation() {
+        let dir = TempDir::new().unwrap();
+        let mut engine = opened(&dir);
+        let held = engine.semantic_engine().unwrap();
+        let info = held.coordinator.vector_set_info().unwrap();
+        let check = |engine: &SearchEngine| {
+            engine.check_embedding_snapshot(&held, info.generation, &info.identity_digest)
+        };
+        assert!(check(&engine).is_ok());
+        assert_eq!(
+            engine
+                .check_embedding_snapshot(&held, info.generation + 1, &info.identity_digest)
+                .unwrap_err()
+                .kind,
+            SemanticErrorKind::VectorsBusy,
+        );
+        engine.disable_semantic();
+        assert_eq!(
+            check(&engine).unwrap_err().kind,
+            SemanticErrorKind::VectorsBusy
+        );
+        engine
+            .open_semantic_artifact(SemanticArtifactInput {
+                vectors_dir: held
+                    .vectors_dir
+                    .as_ref()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                model_path: held.model_path.to_string_lossy().into_owned(),
+                model_identity_json: serde_json::to_string(&info.identity.model).unwrap(),
+                onnx_runtime_path: None,
+                scan_threads: None,
+            })
+            .unwrap();
+        assert_eq!(
+            check(&engine).unwrap_err().kind,
+            SemanticErrorKind::VectorsBusy
+        );
+        let fresh = engine
+            .semantic_embed(
+                vec![PROBE.to_string()],
+                false,
+                &SemanticCancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            fresh.generation, info.generation,
+            "a generation number alone cannot identify a model session"
+        );
+    }
+
     /// `built` installed into `dir`'s vector set, and the set open.
     fn open(dir: &TempDir, built: Built) -> SearchEngine {
         let vectors = dir.path().join("vectors");
@@ -12261,6 +14329,7 @@ mod semantic_verification {
             &InstallExpectation {
                 identity: built.identity.clone(),
                 published_manifest_sha256: Some(built.manifest_sha256.clone()),
+                update_from_identity_digest: None,
             },
             &CancellationToken::new(),
         )
@@ -12467,6 +14536,7 @@ mod semantic_verification {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap()
     }
@@ -12849,6 +14919,7 @@ mod semantic_verification {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .unwrap()
     }
@@ -12881,6 +14952,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap();
             assert!(
@@ -13454,6 +15526,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -13508,6 +15581,7 @@ mod semantic_verification {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
     }
 
@@ -13551,6 +15625,159 @@ mod semantic_verification {
             )
             .unwrap();
         engine.commit().unwrap();
+    }
+
+    #[test]
+    fn planning_copied_text_does_not_wait_for_the_global_pool() {
+        use crate::semantic_resolver::tests::{in_pool_test_process, with_global_pool_busy};
+        use crate::semantic_resolver::LiveResolver;
+        use otzaria_semantic_search::distribution::package::PackageKind;
+        use otzaria_semantic_search::semantic::chunk_key::{ChunkKey, LineRef};
+        use otzaria_semantic_search::semantic::chunker::Chunker;
+        use otzaria_semantic_search::semantic::oxv::codec::Codec;
+        use otzaria_semantic_search::semantic::oxv::writer::{SegmentBuilder, SegmentSpec};
+        use otzaria_semantic_search::semantic::resolve::CandidateResolver;
+        use otzaria_semantic_search::semantic::segment_set::ReleaseManifest;
+        use otzaria_semantic_search::semantic::versioning::{EmbeddingWorker, VectorProvenance};
+        if !in_pool_test_process() {
+            return;
+        }
+        let dir = TempDir::new().unwrap();
+        let Built {
+            mut engine,
+            mut identity,
+            ..
+        } = built(&dir);
+        add_copy(&mut engine, OTHER, 1);
+
+        // More than one 65,536-slot scan batch is essential: a smaller fixture runs
+        // inline and cannot expose global-pool starvation. Two-dimensional vectors
+        // keep this a small fixture without indexing or embedding 65,537 text lines.
+        identity.model.embedding_dim = 2;
+        identity.store.store_format_version = 2;
+        let codec = Codec::i8_sym_vec(2).unwrap();
+        let segment = dir.path().join("pool-test.oxv");
+        let mut builder = SegmentBuilder::new(
+            SegmentSpec {
+                kind: PackageKind::Base,
+                identity_digest: identity.identity_digest(),
+                from_library_version: 0,
+                to_library_version: 30,
+                library_release_tag: "v30".into(),
+            },
+            codec.clone(),
+        );
+        let chunker = Chunker::new(production_chunking()).unwrap();
+        let text = chunker
+            .embedded_text(
+                &[LineRef {
+                    text: PROBE,
+                    section: 0,
+                }],
+                0,
+            )
+            .unwrap();
+        let mut keys = vec![(ChunkKey::of(&text), 1)];
+        keys.extend((0..65_536).map(|i| (ChunkKey::of(&format!("padding-{i}")), i + 2)));
+        builder.add_book(BOOK, &keys, &[], &[]).unwrap();
+        let mut sink = builder.write(&segment).unwrap();
+        for _ in &keys {
+            sink.push_f32(&[1.0, 0.0]).unwrap();
+        }
+        let written = sink.finish().unwrap();
+        let manifest = ReleaseManifest::for_segment(
+            &written,
+            &identity,
+            codec.params_sha256(),
+            VectorProvenance {
+                passage_package: identity.model.query_packages[0].clone(),
+                worker: EmbeddingWorker {
+                    backend: "pool-test".into(),
+                    device: "cpu".into(),
+                },
+            },
+            "2026-12-10T00:00:00Z".into(),
+        );
+        let vectors = dir.path().join("vectors");
+        install_package(
+            &vectors,
+            &InstallSource {
+                segment: &segment,
+                manifest_json: &manifest.to_json(),
+            },
+            &InstallExpectation {
+                identity,
+                published_manifest_sha256: None,
+                update_from_identity_digest: None,
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
+        let generation = otzaria_semantic_search::semantic::segment_set::info(&vectors)
+            .unwrap()
+            .unwrap()
+            .generation;
+        let view = crate::semantic_moves::SetView::open(&vectors, generation)
+            .unwrap()
+            .unwrap();
+        let mut resolver = LiveResolver::new(
+            engine.index_reader.searcher(),
+            engine.chunk_key_field,
+            &engine.semantic_resolver,
+        )
+        .unwrap();
+        let filters = SidecarSearchFilters {
+            book_paths: Some(vec![OTHER.into()]),
+            facets: None,
+            include_pdf: None,
+            line_ranges: None,
+        };
+        let planned = with_global_pool_busy(|| {
+            resolver
+                .plan(&filters, &view, &CancellationToken::new())
+                .unwrap()
+        });
+        assert!(planned.is_some(), "the copied text has a complete plan");
+        assert_eq!(
+            engine.semantic_resolver.lock().unwrap().lookups,
+            1,
+            "the copy forces the plan to scan the vector keys"
+        );
+        assert_eq!(
+            resolver
+                .unreached(Some(&filters), generation, &CancellationToken::new())
+                .unwrap()
+                .len(),
+            1,
+            "the copy adds the vector recorded in the unselected source book"
+        );
+
+        // Heading/line-range searches take another path through batch key recomputation
+        // and the same full-vector lookup. Keep that path independent of lexical workers too.
+        let range_filters = SidecarSearchFilters {
+            line_ranges: Some(vec![
+                otzaria_semantic_search::semantic::types::BookLineRange {
+                    file_path: OTHER.into(),
+                    start: 1,
+                    end: Some(2),
+                },
+            ]),
+            ..filters
+        };
+        with_global_pool_busy(|| {
+            resolver
+                .plan(&range_filters, &view, &CancellationToken::new())
+                .unwrap();
+        });
+        let slots = resolver
+            .selected_slots(Some(&range_filters), generation, &CancellationToken::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            slots.len(),
+            1,
+            "the selected copied line still resolves to its vector"
+        );
     }
 
     /// An unfiltered search plans the whole library once a generation, and after a commit
@@ -13663,11 +15890,13 @@ mod semantic_verification {
             book_paths: None,
             facets: None,
             include_pdf: None,
+            line_ranges: None,
         };
         let filtered = SidecarSearchFilters {
             book_paths: None,
             facets: Some(vec!["/root".into()]),
             include_pdf: None,
+            line_ranges: None,
         };
         let previous = crate::semantic_resolver::WINDOW_ARRIVAL_CAP.with(|cap| cap.replace(1));
         let unfiltered = resolver.plan(&unfiltered, &view, &cancel);
@@ -13736,6 +15965,7 @@ mod semantic_verification {
             book_paths: None,
             facets: None,
             include_pdf: None,
+            line_ranges: None,
         };
         let previous =
             crate::semantic_resolver::WINDOW_ARRIVAL_CAP.with(|cap| cap.replace(windows + 1));
@@ -13796,6 +16026,7 @@ mod semantic_verification {
                 book_paths: None,
                 facets: Some(vec!["/".into()]),
                 include_pdf: None,
+                line_ranges: None,
             };
             let previous = crate::semantic_resolver::WINDOW_ARRIVAL_CAP.with(|cap| cap.replace(1));
             let plan = resolver.plan(&filters, &view, &CancellationToken::new());
@@ -13852,6 +16083,7 @@ mod semantic_verification {
                 book_paths: None,
                 facets: Some(vec!["/".into()]),
                 include_pdf: None,
+                line_ranges: None,
             };
             let mut resolver = LiveResolver::new(
                 engine.index_reader.searcher(),
@@ -13924,6 +16156,7 @@ mod semantic_verification {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         );
         let walked = walks(&engine);
         assert!(walked > 0, "the plan walked the changed book");
@@ -13940,6 +16173,7 @@ mod semantic_verification {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         );
         crate::semantic_resolver::WINDOW_ARRIVAL_CAP.with(|cap| cap.set(previous));
         let response = response.unwrap();
@@ -14043,6 +16277,7 @@ mod semantic_verification {
             book_paths: None,
             facets: None,
             include_pdf: None,
+            line_ranges: None,
         };
         assert_eq!(
             resolver.plan(&filters, &view, &cancel).err(),
@@ -14081,6 +16316,7 @@ mod semantic_verification {
             book_paths: None,
             facets: Some(vec![facet.to_string()]),
             include_pdf: None,
+            line_ranges: None,
         };
         let (root, other) = (filter("/root"), filter("/other"));
         assert!(resolver.plan(&root, &view, &cancel).unwrap().is_some());
@@ -14149,6 +16385,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap();
             assert!(
@@ -14182,6 +16419,7 @@ mod semantic_verification {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
         };
         crate::semantic_resolver::FAIL_PLANS.with(|fail| fail.set(true));
@@ -14243,6 +16481,7 @@ mod semantic_verification {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         );
         crate::semantic_resolver::FAIL_PLANS.with(|fail| fail.set(false));
         let response = response.unwrap();
@@ -14276,6 +16515,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -14332,6 +16572,7 @@ mod semantic_verification {
                     false,
                     None,
                     &SemanticCancellationToken::new(),
+                    None,
                 )
                 .unwrap()
         };
@@ -14397,6 +16638,7 @@ mod semantic_verification {
                     .unwrap(),
                 published_manifest_sha256: Some(built.manifest_sha256.clone()),
                 model_identity_json: serde_json::to_string(&built.model).unwrap(),
+                update_from_identity_digest: None,
             },
             &SemanticCancellationToken::new(),
         );
@@ -14460,6 +16702,7 @@ fn pdf_layout_markers_work_on_both_exact_and_degraded_phrase_paths() {
         .map(hebrew_query::WordPattern::parse)
         .collect();
     let field = engine.schema.get_field("text").unwrap();
+    let expansion_scope = TermExpansionScope::new(engine.index_reader.searcher(), &[], None);
     for max_expansions in [1, 64] {
         let (query, truncated) = engine
             .phrase_query_with_degrade(
@@ -14469,6 +16712,8 @@ fn pdf_layout_markers_work_on_both_exact_and_degraded_phrase_paths() {
                 max_expansions,
                 true,
                 None,
+                &expansion_scope,
+                &std::sync::Arc::default(),
             )
             .unwrap();
         assert!(!truncated);
@@ -14543,4 +16788,586 @@ fn document_local_pdf_phrase_snippets_use_layout_gaps_without_crossing_pages() {
             results[0].text
         );
     }
+}
+
+#[test]
+fn scoped_degraded_cross_line_keeps_unselected_continuation() {
+    use tantivy::collector::Count;
+    // Cover both a continuation in the same segment and in another segment.
+    for separate_segment in [false, true] {
+        let (mut engine, _dir) = make_engine();
+        {
+            let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+            engine.index_writer.set(writer);
+        }
+        for (id, topic, text, edge) in [
+            (1u64, "/selected", "אחת", ">אחת"),
+            (2, "/other", "שתים", "<שתים"),
+            (10, "/other", "שלש", "<שלש"),
+        ] {
+            let mut doc = tantivy::TantivyDocument::default();
+            doc.add_u64(engine.schema.get_field("id").unwrap(), id);
+            doc.add_text(engine.schema.get_field("text").unwrap(), text);
+            doc.add_facet(
+                engine.schema.get_field("topics").unwrap(),
+                tantivy::schema::Facet::from_text(topic).unwrap(),
+            );
+            doc.add_text(
+                engine
+                    .schema
+                    .get_field(cross_line::LINE_EDGE_FIELD)
+                    .unwrap(),
+                edge,
+            );
+            doc.add_u64(
+                engine
+                    .schema
+                    .get_field(cross_line::LINE_FIRST_FIELD)
+                    .unwrap(),
+                1,
+            );
+            doc.add_u64(
+                engine
+                    .schema
+                    .get_field(cross_line::LINE_LAST_FIELD)
+                    .unwrap(),
+                1,
+            );
+            engine.writer_mut().unwrap().add_document(doc).unwrap();
+            if separate_segment && id == 1 {
+                engine.commit().unwrap();
+            }
+        }
+        engine.commit().unwrap();
+        let facets = vec!["/selected".to_string()];
+        let filter = engine
+            .facet_filter_query(&facets, &std::sync::Arc::default())
+            .unwrap();
+        let scope = TermExpansionScope::new(
+            engine.index_reader.searcher(),
+            &facets,
+            Some(filter.as_ref()),
+        );
+        let field = engine.schema.get_field("text").unwrap();
+        // Prime a narrower cache entry; cross-line materialization must not reuse it.
+        let cached = engine
+            .materialize_term_set_in_scope(
+                &["שתים".into()],
+                &[],
+                field,
+                PHRASE_POSITION_MAX_EXPANSIONS,
+                PHRASE_POSITION_POSTINGS_BUDGET,
+                Some(&scope),
+            )
+            .unwrap();
+        assert!(cached.terms.is_empty());
+        // A non-neighbour outside the facet is still excluded by the expanded scope.
+        let expanded_scope = scope.including_next_line();
+        let unrelated = engine
+            .materialize_term_set_in_scope(
+                &["שלש".into()],
+                &[],
+                field,
+                PHRASE_POSITION_MAX_EXPANSIONS,
+                PHRASE_POSITION_POSTINGS_BUDGET,
+                Some(&expanded_scope),
+            )
+            .unwrap();
+        assert!(unrelated.terms.is_empty());
+        let patterns = [
+            hebrew_query::WordPattern::parse("אחת"),
+            hebrew_query::WordPattern::parse("שתים"),
+        ];
+        let proximity = Proximity::adjacent(2);
+        let (exact, _) = engine
+            .phrase_query_with_degrade(
+                &patterns,
+                &proximity,
+                field,
+                100,
+                true,
+                Some(filter.as_ref()),
+                &scope,
+                &std::sync::Arc::default(),
+            )
+            .unwrap();
+        // Zero forces the production degrade branch even for this tiny corpus.
+        let (degraded, truncated) = engine
+            .phrase_query_with_degrade(
+                &patterns,
+                &proximity,
+                field,
+                0,
+                true,
+                Some(filter.as_ref()),
+                &scope,
+                &std::sync::Arc::default(),
+            )
+            .unwrap();
+        let searcher = engine.index_reader.searcher();
+        assert_eq!(searcher.search(exact.as_ref(), &Count).unwrap(), 1);
+        assert_eq!(searcher.search(degraded.as_ref(), &Count).unwrap(), 1);
+        assert!(!truncated);
+    }
+}
+
+#[test]
+fn cross_line_scope_adapts_without_losing_duplicate_ids_or_deleted_docs() {
+    use tantivy::schema::Facet;
+    for count in [1u64, 4_100] {
+        let (mut engine, _dir) = make_engine();
+        {
+            let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+            engine.index_writer.set(writer);
+        }
+        let id_field = engine.schema.get_field("id").unwrap();
+        let topics = engine.schema.get_field("topics").unwrap();
+        let add = |engine: &mut SearchEngine, id, path: &str| {
+            let mut doc = tantivy::TantivyDocument::default();
+            doc.add_u64(id_field, id);
+            doc.add_facet(topics, Facet::from_text(path).unwrap());
+            engine.writer_mut().unwrap().add_document(doc).unwrap();
+        };
+        for id in 1..=count {
+            add(&mut engine, id, "/selected");
+        }
+        engine.commit().unwrap();
+        // Overlapping ids in another segment must all be included, and a deleted
+        // continuation must never be admitted even if its id matches.
+        add(&mut engine, 2, "/other");
+        add(&mut engine, count + 1, "/other");
+        add(&mut engine, count + 2, "/other");
+        add(&mut engine, 999_999, "/other");
+        engine.commit().unwrap();
+        engine
+            .writer_mut()
+            .unwrap()
+            .delete_query(Box::new(crate::id_lookup::IdSetQuery::new([count + 1])))
+            .unwrap();
+        engine.commit().unwrap();
+        let facets = vec!["/selected".to_string()];
+        let filter = engine
+            .facet_filter_query(&facets, &std::sync::Arc::default())
+            .unwrap();
+        let searcher = engine.index_reader.searcher();
+        let scope = TermExpansionScope::new(searcher.clone(), &facets, Some(filter.as_ref()))
+            .including_next_line();
+        let scopes = scope.documents().unwrap().unwrap();
+        let mut actual = Vec::new();
+        for (reader, scope) in searcher.segment_readers().iter().zip(scopes) {
+            let ids = reader.fast_fields().u64("id").unwrap();
+            match scope {
+                term_automaton::SegmentTermScope::All => {
+                    for doc in 0..reader.max_doc() {
+                        if !reader.is_deleted(doc) {
+                            actual.push(ids.first(doc).unwrap());
+                        }
+                    }
+                }
+                term_automaton::SegmentTermScope::Documents(docs) => {
+                    for &doc in docs {
+                        assert!(!reader.is_deleted(doc));
+                        actual.push(ids.first(doc).unwrap());
+                    }
+                }
+            }
+        }
+        let mut expected: Vec<u64> = (1..=count).collect();
+        // The deleted successor is gone, including every duplicate of its id.
+        expected.retain(|&id| id != count + 1);
+        if count > 1 {
+            expected.push(2);
+        }
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "selection size {count}");
+    }
+}
+
+/// Manual scalability check: no wall-clock assertion; prints the amount of work
+/// and elapsed time so it can be compared on the same machine across versions.
+#[test]
+#[ignore = "manual cross-line scope scaling measurement"]
+fn measure_cross_line_scope_on_many_segments() {
+    use tantivy::schema::Facet;
+    let (mut engine, _dir) = make_engine();
+    {
+        let writer = engine.index.writer_with_num_threads(1, 50_000_000).unwrap();
+        engine.index_writer.set(writer);
+    }
+    engine
+        .writer_mut()
+        .unwrap()
+        .set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
+    let id_field = engine.schema.get_field("id").unwrap();
+    let topics = engine.schema.get_field("topics").unwrap();
+    for segment in 0..12u64 {
+        for i in 0..10_000u64 {
+            let mut doc = tantivy::TantivyDocument::default();
+            doc.add_u64(id_field, segment * 10_000 + i);
+            doc.add_facet(
+                topics,
+                Facet::from_text(if i % 4 == 0 { "/other" } else { "/selected" }).unwrap(),
+            );
+            engine.writer_mut().unwrap().add_document(doc).unwrap();
+        }
+        engine.commit().unwrap();
+    }
+    let facets = vec!["/selected".to_string()];
+    let filter = engine
+        .facet_filter_query(&facets, &std::sync::Arc::default())
+        .unwrap();
+    let searcher = engine.index_reader.searcher();
+    let segment_count = searcher.segment_readers().len();
+    let scope =
+        TermExpansionScope::new(searcher, &facets, Some(filter.as_ref())).including_next_line();
+    let start = std::time::Instant::now();
+    let scopes = scope.documents().unwrap().unwrap();
+    let admitted: usize = scopes
+        .iter()
+        .map(|s| match s {
+            term_automaton::SegmentTermScope::All => panic!("fixture must be partial"),
+            term_automaton::SegmentTermScope::Documents(docs) => docs.len(),
+        })
+        .sum();
+    assert_eq!(admitted, 119_999);
+    let new_elapsed = start.elapsed();
+    let old_scope = TermExpansionScope::new(
+        engine.index_reader.searcher(),
+        &facets,
+        Some(filter.as_ref()),
+    );
+    let mut old: Vec<_> = old_scope
+        .documents()
+        .unwrap()
+        .unwrap()
+        .iter()
+        .map(|scope| match scope {
+            term_automaton::SegmentTermScope::All => term_automaton::SegmentTermScope::All,
+            term_automaton::SegmentTermScope::Documents(docs) => {
+                term_automaton::SegmentTermScope::Documents(docs.clone())
+            }
+        })
+        .collect();
+    let readers = engine.index_reader.searcher();
+    let old_start = std::time::Instant::now();
+    let mut successors = Vec::new();
+    for (reader, scope) in readers.segment_readers().iter().zip(&old) {
+        let ids = reader.fast_fields().u64("id").unwrap();
+        if let term_automaton::SegmentTermScope::Documents(docs) = scope {
+            successors.extend(
+                docs.iter()
+                    .filter_map(|&doc| ids.first(doc).and_then(|id| id.checked_add(1))),
+            );
+        }
+    }
+    successors.sort_unstable();
+    successors.dedup();
+    for (reader, scope) in readers.segment_readers().iter().zip(&mut old) {
+        if let term_automaton::SegmentTermScope::Documents(docs) = scope {
+            for ids in successors.chunks(4096) {
+                docs.extend(crate::id_lookup::docs_with_ids(reader, ids).unwrap());
+            }
+            docs.sort_unstable();
+            docs.dedup();
+        }
+    }
+    let old_elapsed = old_start.elapsed();
+    let old_count: usize = old
+        .iter()
+        .map(|s| match s {
+            term_automaton::SegmentTermScope::Documents(docs) => docs.len(),
+            _ => panic!("fixture must be partial"),
+        })
+        .sum();
+    assert_eq!(old_count, admitted);
+    for (new, previous) in scopes.iter().zip(&old) {
+        match (new, previous) {
+            (
+                term_automaton::SegmentTermScope::Documents(new),
+                term_automaton::SegmentTermScope::Documents(previous),
+            ) => assert_eq!(new, previous),
+            _ => panic!("fixture must be partial"),
+        }
+    }
+    eprintln!(
+        "old expansion excluding facet collection: {:?}",
+        old_elapsed
+    );
+    eprintln!(
+        "scope: 120000 documents, {segment_count} segments, {admitted} admitted, {:?}",
+        new_elapsed
+    );
+}
+
+#[test]
+fn scoped_degraded_cross_line_respects_heading_range_in_materialization() {
+    use tantivy::collector::Count;
+    let (mut engine, _dir) = make_engine();
+    engine
+        .add_text_book_placed(
+            "ספר".into(),
+            "/א".into(),
+            "id:7".into(),
+            0,
+            5,
+            "אחת\nשתים".into(),
+            None,
+            TextStorage::InIndex,
+            None,
+        )
+        .unwrap();
+    engine.commit().unwrap();
+    let facets = vec!["/".to_string()];
+    let field = engine.schema.get_field("text").unwrap();
+    let patterns = [
+        hebrew_query::WordPattern::parse("אחת"),
+        hebrew_query::WordPattern::parse("שתים"),
+    ];
+    for (end, expected) in [(1, 0), (2, 1), (1, 0), (2, 1)] {
+        let ranges = crate::line_ranges::LineRanges::new(&[BookLineRange {
+            file_path: "id:7".into(),
+            start: 0,
+            end: Some(end),
+        }])
+        .unwrap();
+        let filter = engine.facet_filter_query(&facets, &ranges).unwrap();
+        let scope = TermExpansionScope::new(
+            engine.index_reader.searcher(),
+            &facets,
+            Some(filter.as_ref()),
+        )
+        .with_ranges(&ranges);
+        let expanded = scope.including_next_line();
+        let terms = engine
+            .materialize_term_set_in_scope(
+                &["שתים".into()],
+                &[],
+                field,
+                PHRASE_POSITION_MAX_EXPANSIONS,
+                PHRASE_POSITION_POSTINGS_BUDGET,
+                Some(&expanded),
+            )
+            .unwrap();
+        assert_eq!(
+            terms.terms.len(),
+            expected,
+            "successor vocabulary for end {end}"
+        );
+        let (query, truncated) = engine
+            .phrase_query_with_degrade(
+                &patterns,
+                &Proximity::adjacent(2),
+                field,
+                0,
+                true,
+                Some(filter.as_ref()),
+                &scope,
+                &ranges,
+            )
+            .unwrap();
+        assert!(!truncated);
+        assert_eq!(
+            engine
+                .index_reader
+                .searcher()
+                .search(query.as_ref(), &Count)
+                .unwrap(),
+            expected,
+            "degraded match for end {end}"
+        );
+    }
+}
+
+mod acronym_scope_additional_regressions {
+    use super::*;
+    fn dictionary(engine: &mut SearchEngine, json: &str) {
+        use std::io::Write;
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(json.as_bytes()).unwrap();
+        assert!(engine.set_acronyms_dictionary_path(file.path().to_string_lossy().into_owned()));
+    }
+    fn opts(word: &str) -> HashMap<String, HashMap<String, bool>> {
+        HashMap::from([(
+            format!("{word}_0"),
+            HashMap::from([("ראשי תיבות".into(), true)]),
+        )])
+    }
+    #[test]
+    fn repeated_word_expansion_does_not_reuse_one_token() {
+        let (mut engine, _dir) = make_engine();
+        for (i, text) in ["אמן אמן", "אמן", "אמן תיבה אמן", "אמן אמן אמן"]
+            .iter()
+            .enumerate()
+        {
+            add(&mut engine, i as u64 + 1, text, &format!("id:{i}"));
+        }
+        engine.commit().unwrap();
+        dictionary(
+            &mut engine,
+            &serde_json::json!({"אא": ["אמן אמן"]}).to_string(),
+        );
+        let field = engine.schema.get_field("text").unwrap();
+        for scope in [SearchScope::SameParagraph, SearchScope::SameSection] {
+            for max in [0, 128] {
+                let alts = engine
+                    .acronym_alternatives(
+                        "אא",
+                        &opts("אא"),
+                        &SearchText::new(false, false),
+                        vec![],
+                        max,
+                        field,
+                        &scope,
+                        true,
+                        &Arc::default(),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    engine
+                        .index_reader
+                        .searcher()
+                        .search(alts[0].0.as_ref(), &Count)
+                        .unwrap(),
+                    2
+                );
+            }
+        }
+    }
+    #[test]
+    fn partial_any_order_and_spacing_do_not_relax_expansion() {
+        let (mut engine, _dir) = make_engine();
+        for (i, text) in [
+            "עמש",
+            "על מנת שלא",
+            "על תיבה מנת שלא",
+            "שלא מנת על",
+            "על מנת",
+        ]
+        .iter()
+        .enumerate()
+        {
+            add(&mut engine, i as u64 + 1, text, &format!("id:{i}"));
+        }
+        engine.commit().unwrap();
+        dictionary(
+            &mut engine,
+            &serde_json::json!({"עמש": ["על מנת שלא"]}).to_string(),
+        );
+        for scope in [
+            SearchScope::WordDistance,
+            SearchScope::SameParagraph,
+            SearchScope::SameSection,
+        ] {
+            for mode in [WordMatch::All, WordMatch::AtLeast(1), WordMatch::Most] {
+                let (q, _, _, truncated, _) = engine
+                    .build_advanced_query(
+                        "עמש",
+                        40,
+                        &HashMap::new(),
+                        true,
+                        &HashMap::new(),
+                        &opts("עמש"),
+                        vec![],
+                        &SearchText::new(false, false),
+                        &scope,
+                        &mode,
+                        true,
+                        &Arc::default(),
+                    )
+                    .unwrap();
+                assert!(!truncated);
+                assert_eq!(
+                    engine
+                        .index_reader
+                        .searcher()
+                        .search(q.as_ref(), &Count)
+                        .unwrap(),
+                    2
+                );
+            }
+        }
+    }
+    #[test]
+    fn negative_section_scope_excludes_only_sections_with_canonical_phrase() {
+        let (mut engine, _dir) = make_engine();
+        engine.add_text_book("ספר".into(), "/root".into(), "id:negative".into(), "<h1>ראשון</h1>\nמטרה רבנו משה בן מימון\nמטרה המשך\n<h1>שני</h1>\nמטרה רבנו משה בן אותו מימון\nמטרה בן משה רבנו מימון".into(), None, TextStorage::InIndex, None, None).unwrap();
+        engine.commit().unwrap();
+        dictionary(
+            &mut engine,
+            &serde_json::json!({"רמב\"ם": ["רבנו משה בן מימון"]}).to_string(),
+        );
+        let field = engine.schema.get_field("text").unwrap();
+        for (scope, expected) in [
+            (SearchScope::WordDistance, 3),
+            (SearchScope::SameParagraph, 3),
+            (SearchScope::SameSection, 2),
+        ] {
+            let positive = Box::new(TermQuery::new(
+                Term::from_field_text(field, "מטרה"),
+                IndexRecordOption::Basic,
+            ));
+            let (q, truncated) = engine
+                .apply_advanced_negative_query(
+                    positive,
+                    false,
+                    "רמב\"ם",
+                    0,
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &opts("רמב\"ם"),
+                    &SearchText::new(false, false),
+                    &scope,
+                    false,
+                    &Arc::default(),
+                )
+                .unwrap();
+            assert!(!truncated);
+            assert_eq!(
+                engine
+                    .index_reader
+                    .searcher()
+                    .search(q.as_ref(), &Count)
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn phrase_without_notes_keeps_heap_use_independent_of_unmatched_tokens() {
+    let (engine, _dir) = make_engine();
+    let searcher = engine.index_reader.searcher();
+    let phrase = PhraseHighlight {
+        per_word_terms: vec![
+            HashSet::from(["first".into()]),
+            HashSet::from(["last".into()]),
+        ],
+        proximity: Proximity::Ordered(vec![u32::MAX]),
+        analyzer: DISPLAY_ANALYZER,
+        cross_line: false,
+        alternatives: Vec::new(),
+        allow_term_fallback: false,
+    };
+    let text = format!("first {}last", "unmatched ".repeat(20_000));
+    let (ranges, bytes) = crate::allocation_counter::allocated(|| {
+        SearchEngine::phrase_occurrences(&searcher, &text, &phrase, &[]).unwrap()
+    });
+    assert_eq!(ranges.len(), 2);
+    eprintln!("phrase heap bytes for 20,000 unmatched tokens: {bytes}");
+    assert!(
+        bytes < 32 * 1024,
+        "ordinary phrase cloned its unmatched tokens: {bytes} bytes"
+    );
+}
+
+#[test]
+fn crop_uses_source_extent_when_position_order_differs_from_offsets() {
+    let text = "first middle last";
+    let ranges = [(13, 17), (0, 5)];
+    let (cropped, shifted) = crop_around_first_occurrence(text, &ranges, 2, 17).unwrap();
+    assert_eq!(cropped, text);
+    assert_eq!(shifted, ranges);
+    assert!(crop_around_first_occurrence(text, &ranges, 2, 16).is_none());
 }

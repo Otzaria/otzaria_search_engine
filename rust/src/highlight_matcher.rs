@@ -19,6 +19,7 @@ pub(crate) struct PreparedHighlightMatcher {
     independent_words: Vec<[Arc<Regex>; 3]>,
     proximity: Proximity,
     boundary_eligible: Vec<bool>,
+    pdf_word_slots: Vec<usize>,
     groups: Vec<Self>,
     cross_line: bool,
 }
@@ -111,6 +112,7 @@ impl PreparedHighlightMatcher {
             independent_words,
             proximity,
             boundary_eligible,
+            pdf_word_slots: (0..word_count).collect(),
             groups: Vec::new(),
             cross_line: true,
         })
@@ -126,6 +128,7 @@ impl PreparedHighlightMatcher {
                 .iter()
                 .flat_map(|group| group.boundary_eligible.iter().copied())
                 .collect(),
+            pdf_word_slots: Vec::new(),
             groups,
             cross_line,
         }
@@ -135,18 +138,34 @@ impl PreparedHighlightMatcher {
         self.cross_line
     }
 
+    pub(crate) fn with_pdf_word_keys(mut self, words: Vec<String>) -> Self {
+        let mut slots = HashMap::new();
+        self.pdf_word_slots = words
+            .into_iter()
+            .map(|word| {
+                let next = slots.len();
+                *slots.entry(word).or_insert(next)
+            })
+            .collect();
+        self
+    }
+
     fn find_group_matches(
         &self,
         data: &str,
         require_boundaries: &[bool],
         require_all: bool,
+        allowed: Option<&[std::ops::Range<usize>]>,
     ) -> Vec<Match> {
         let mut offset = 0;
         let mut matches = Vec::new();
         for group in &self.groups {
             let end = offset + group.boundary_eligible.len();
-            let found =
-                group.find_matches(data, require_boundaries.get(offset..end).unwrap_or(&[]));
+            let found = group.find_matches_in_ranges(
+                data,
+                require_boundaries.get(offset..end).unwrap_or(&[]),
+                allowed,
+            );
             if require_all && found.is_empty() {
                 return Vec::new();
             }
@@ -183,14 +202,32 @@ impl PreparedHighlightMatcher {
     }
 
     pub(crate) fn find_matches(&self, data: &str, require_boundaries: &[bool]) -> Vec<Match> {
+        self.find_matches_in_ranges(data, require_boundaries, None)
+    }
+
+    pub(crate) fn find_matches_in_bold(
+        &self,
+        data: &str,
+        require_boundaries: &[bool],
+    ) -> Vec<Match> {
+        let ranges = crate::bold_text::source_utf16_ranges(data);
+        self.find_matches_in_ranges(data, require_boundaries, Some(&ranges))
+    }
+
+    pub(crate) fn find_matches_in_ranges(
+        &self,
+        data: &str,
+        require_boundaries: &[bool],
+        allowed: Option<&[std::ops::Range<usize>]>,
+    ) -> Vec<Match> {
         if !self.groups.is_empty() {
-            return self.find_group_matches(data, require_boundaries, true);
+            return self.find_group_matches(data, require_boundaries, true, allowed);
         }
         if self.words.is_empty() || data.is_empty() {
             return Vec::new();
         }
         if self.words.len() == 1 {
-            return self.find_word_matches(data, require_boundaries);
+            return self.find_word_matches_in_ranges(data, require_boundaries, allowed);
         }
         let text = MappedText::strip_markup(data);
         let mut tokenizer = HebrewTokenizer {
@@ -221,6 +258,15 @@ impl PreparedHighlightMatcher {
                     row.resize(position + 1, None);
                 }
             }
+            if allowed.is_some_and(|ranges| {
+                !crate::bold_text::contains(
+                    ranges,
+                    text.starts[token.offset_from],
+                    text.ends[token.offset_to - 1],
+                )
+            }) {
+                continue;
+            }
             text.normalized_token(
                 token.offset_from,
                 token.offset_to,
@@ -247,16 +293,111 @@ impl PreparedHighlightMatcher {
     }
 
     pub(crate) fn find_word_matches(&self, data: &str, require_boundaries: &[bool]) -> Vec<Match> {
+        self.find_word_matches_in_ranges(data, require_boundaries, None)
+    }
+
+    pub(crate) fn find_word_matches_in_bold(
+        &self,
+        data: &str,
+        require_boundaries: &[bool],
+    ) -> Vec<Match> {
+        let ranges = crate::bold_text::source_utf16_ranges(data);
+        self.find_word_matches_in_ranges(data, require_boundaries, Some(&ranges))
+    }
+
+    pub(crate) fn find_word_matches_in_ranges(
+        &self,
+        data: &str,
+        require_boundaries: &[bool],
+        allowed: Option<&[std::ops::Range<usize>]>,
+    ) -> Vec<Match> {
         if !self.groups.is_empty() {
-            return self.find_group_matches(data, require_boundaries, false);
+            return self.find_group_matches(data, require_boundaries, false, allowed);
         }
         let text = MappedText::strip_markup(data);
+        let mut ranges = Vec::new();
+        self.visit_word_ranges_in_scope(&text, require_boundaries, allowed, |_, range| {
+            ranges.push(range)
+        });
+        Self::word_matches(ranges)
+    }
+
+    pub(crate) fn find_pdf_word_matches(
+        &self,
+        data: &str,
+        require_boundaries: &[bool],
+        min_words: impl FnOnce(usize) -> usize,
+    ) -> Vec<Match> {
+        let mut text = MappedText::default();
+        let mut line_ends = Vec::new();
+        let mut end = 0;
+        for c in data.chars() {
+            let start = end;
+            end += c.len_utf16();
+            if c == '\n' {
+                line_ends.push(end);
+            }
+            text.push(c, start, end);
+        }
+        line_ends.push(end);
+
+        let Some(word_count) = self.pdf_word_slots.iter().max().map(|slot| slot + 1) else {
+            return Vec::new();
+        };
+        let required = min_words(word_count);
+        let mut page_words = vec![false; word_count];
+        let mut line_words = vec![false; word_count];
+        let mut page = Vec::new();
+        let mut matching_lines = Vec::new();
+        let mut line = 0;
+        let mut first = 0;
+        self.visit_word_ranges(&text, require_boundaries, |word, range| {
+            if range.start >= line_ends[line] {
+                if line_words.iter().filter(|&&seen| seen).count() >= required {
+                    matching_lines.extend_from_slice(&page[first..]);
+                }
+                first = page.len();
+                line += line_ends[line..].partition_point(|&end| end <= range.start);
+                line_words.fill(false);
+            }
+            let slot = self.pdf_word_slots[word];
+            line_words[slot] = true;
+            page_words[slot] = true;
+            page.push(range);
+        });
+        if line_words.iter().filter(|&&seen| seen).count() >= required {
+            matching_lines.extend_from_slice(&page[first..]);
+        }
+        if !matching_lines.is_empty() {
+            Self::word_matches(matching_lines)
+        } else if page_words.iter().filter(|&&seen| seen).count() >= required {
+            Self::word_matches(page)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn visit_word_ranges(
+        &self,
+        text: &MappedText,
+        require_boundaries: &[bool],
+        visit: impl FnMut(usize, Range),
+    ) {
+        self.visit_word_ranges_in_scope(text, require_boundaries, None, visit);
+    }
+
+    fn visit_word_ranges_in_scope(
+        &self,
+        text: &MappedText,
+        require_boundaries: &[bool],
+        allowed: Option<&[std::ops::Range<usize>]>,
+        mut visit: impl FnMut(usize, Range),
+    ) {
         let mut tokenizer = HebrewTokenizer {
             emit_quote_free: true,
             keep_marks: false,
         };
         let mut stream = tokenizer.token_stream(&text.text);
-        let mut ranges = Vec::new();
         let mut mapped = MappedText::default();
         let mut plans: Vec<(&Regex, usize, CaptureLocations)> = self
             .independent_words
@@ -269,13 +410,22 @@ impl PreparedHighlightMatcher {
             .collect();
         while stream.advance() {
             let token = stream.token();
+            if allowed.is_some_and(|ranges| {
+                !crate::bold_text::contains(
+                    ranges,
+                    text.starts[token.offset_from],
+                    text.ends[token.offset_to - 1],
+                )
+            }) {
+                continue;
+            }
             text.normalized_token(
                 token.offset_from,
                 token.offset_to,
                 !token.text.contains(['\'', '"']),
                 &mut mapped,
             );
-            for (regex, edge, locs) in &mut plans {
+            for (word, (regex, edge, locs)) in plans.iter_mut().enumerate() {
                 let haystack = mapped.text.as_str();
                 let mut at = 0;
                 let mut last_end = None;
@@ -297,10 +447,13 @@ impl PreparedHighlightMatcher {
                     if start == end {
                         break;
                     }
-                    ranges.push(Range {
-                        start: mapped.starts[start],
-                        end: mapped.ends[end - 1],
-                    });
+                    visit(
+                        word,
+                        Range {
+                            start: mapped.starts[start],
+                            end: mapped.ends[end - 1],
+                        },
+                    );
                     if *edge != Edge::ANY {
                         break;
                     }
@@ -309,6 +462,9 @@ impl PreparedHighlightMatcher {
                 }
             }
         }
+    }
+
+    fn word_matches(mut ranges: Vec<Range>) -> Vec<Match> {
         ranges.sort_by_key(|r| (r.start, r.end));
         let mut matches = Vec::new();
         let mut previous_end = 0;
@@ -820,6 +976,46 @@ mod tests {
         assert!(matcher("מילה", &[], 0)
             .find_matches("מי<br>לה", &[])
             .is_empty());
+    }
+
+    #[test]
+    fn bold_candidates_preserve_gaps_and_select_the_later_real_occurrence() {
+        let plan = matcher("אור עולם", &[], 0);
+        let data = "😀 אור רגיל <b>אור</b> <b>עולם</b>";
+        let found = plan.find_matches_in_bold(data, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].start, "😀 אור רגיל <b>".encode_utf16().count());
+        assert_eq!(found[0].word_ranges.len(), 2);
+        assert!(plan
+            .find_matches_in_bold("<b>אור</b> טקסט <b>עולם</b>", &[])
+            .is_empty());
+        assert_eq!(
+            matcher("אור עולם", &[], 1)
+                .find_matches_in_bold("<b>אור</b> טקסט <b>עולם</b>", &[])
+                .len(),
+            1
+        );
+        assert!(matcher("אור", &[], 0)
+            .find_matches_in_bold("<b>או</b>ר", &[])
+            .is_empty());
+        assert_eq!(
+            matcher("אור", &[], 0)
+                .find_matches_in_bold("<b>או</b><b>ר</b>", &[])
+                .len(),
+            1
+        );
+        assert_eq!(
+            matcher("אור", &[], 0)
+                .find_word_matches_in_bold("אור <h3>אור</h3>", &[])
+                .len(),
+            1
+        );
+        assert_eq!(
+            matcher("אור", &[], 0)
+                .find_matches_in_bold("<b>אור</b>ָ", &[])
+                .len(),
+            1
+        );
     }
 
     #[test]

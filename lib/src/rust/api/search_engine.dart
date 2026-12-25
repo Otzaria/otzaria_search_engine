@@ -6,12 +6,23 @@
 import '../frb_generated.dart';
 import 'library_indexing.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+import 'search_lexicons.dart';
 
-// These functions are ignored because they are not marked as `pub`: `accumulate_section_counts`, `acronym_alternatives`, `add_entry`, `add_pdf_pages`, `add_stored_text`, `add_text_book_impl`, `add`, `advanced_highlight_plan_for_scope`, `advanced_highlight_plan`, `all_fields`, `apply_advanced_negative_query`, `automaton_highlight_terms_complete`, `automaton_highlight_terms`, `automaton_terms_in_field`, `automaton_terms`, `book_fingerprint`, `book_number`, `bounded_display_snippet`, `bounded_plain_snippet`, `bounded_snippet_source`, `build_advanced_query_ranked`, `build_advanced_query`, `build_automaton_highlight_query`, `build_exact_query_vocalized`, `build_exact_query_with`, `build_exact_query`, `build_fuzzy_count_query`, `build_fuzzy_highlight_query`, `build_fuzzy_highlight`, `build_fuzzy_query_from_terms`, `build_fuzzy_query_vocalized`, `build_fuzzy_query`, `build_fuzzy_search_query`, `build_grouped_results_with_generator`, `build_grouped_results`, `build_lexical_fuzzy_highlight_query`, `build_lexical_fuzzy_query`, `build_query_from_patterns`, `build_query`, `build_results_with_generator`, `build_results`, `build_smart_exact_query`, `build_smart_fuzzy_alternatives`, `build_smart_fuzzy_query`, `build_vocalized_exact_patterns`, `cancelled`, `check_index_compatibility_path`, `check_legacy_tantivy_metadata`, `check_sidecar_metadata`, `chunk_key_recipe`, `clear`, `collect_garbage_after_optimize`, `collect_grouped`, `collect_ranked`, `combine_fingerprint`, `compatibility`, `compute_index_fuzzy_highlight_pattern`, `compute_index_highlight_pattern`, `compute_index_smart_highlight_pattern`, `content_fingerprint`, `convert_highlight_matches`, `count_on`, `count_smart_exact`, `count_smart_fuzzy`, `crop_around_first_occurrence`, `cross_line_next_lines`, `cross_line_snippet_html`, `current_schema`, `default`, `display_notes`, `document_at`, `enqueue`, `ensure_current_index_metadata`, `ensure_write_access`, `ensure_writer`, `exact_highlight_plan`, `exact_phrase_boost`, `exact_phrase`, `exact_rank_clauses`, `facet_filter_query`, `feed_field`, `feed_metadata`, `feed`, `feed`, `fetch_merged_sibling`, `finalize_grouped`, `finish`, `finish`, `first`, `flush`, `from_api`, `from_library_row`, `from_read_only_index`, `fuzzy_automaton`, `fuzzy_highlight_plan`, `get`, `glued_punctuation`, `group_cache_key`, `group_sort`, `id_base`, `index_metadata_path`, `index_metadata`, `index_schema_of_version`, `index_schema`, `index_token_texts_with`, `index_token_texts`, `indexed_texts`, `inferred_legacy_schema_version`, `init_engine_logger`, `insert_capped`, `insert_group`, `lenient`, `lexical_fuzzy_phrase_query`, `lexical_fuzzy_phrase_terms`, `lexical_phrase_per_word_terms`, `library_preparation_policy`, `library_storage_or_fallback`, `line_count`, `line_dedup_hash`, `line_source_book`, `live_chunk_key_field`, `make_snippet_generator`, `materialize_term_set`, `metadata_fingerprint`, `min_words`, `new_index_settings`, `new`, `new`, `new`, `new`, `new`, `new`, `none`, `normal_fast_preparation`, `of`, `of`, `open_or_create_index`, `open_semantic_artifact_impl`, `open_with`, `open_writer_no_merge`, `open_writer`, `optimize_committed_segments`, `order_epoch`, `order_sort`, `order_tables`, `paint_ranges`, `pdf_pages_from_bytes`, `phrase_exceeds_max_expansions`, `phrase_filtered_snippet`, `phrase_occurrences`, `phrase_per_word_terms`, `phrase_query_with_degrade`, `preparation_directory`, `prepare_text_book_buffer`, `prepare_text_book_fast`, `prepare_text_book_reader`, `prepare_text_book`, `push_limited_unique`, `push`, `put`, `quoted_phrase_token_groups`, `quoteless_variant`, `ranked_page`, `ranked_term_query`, `read_index_metadata`, `read`, `readable_schema_version`, `refresh_book_order`, `refuse_library_storage`, `register_hebrew_tokenizers_with`, `require_library_book_id`, `resolve_highlight`, `resolve_hit_texts`, `resolve`, `restore_writer`, `result_chunks`, `run_count_by_book`, `run_count`, `run_facet_counts`, `run_search_and_count`, `run_search_stream_with_counts`, `run_search_stream`, `run_search`, `schema_of_version`, `scoped_words_query`, `search_and_count_smart_exact`, `search_and_count_smart_fuzzy`, `search_executor_threads`, `search_text_field`, `segment_disk_bytes`, `select_level_to_compact`, `select_segments_to_compact`, `select_smallest_level`, `semantic_closed_status`, `semantic_disabled_diff`, `semantic_disabled_status`, `semantic_lexical_fallback_response`, `semantic_not_in_build`, `set_chunk_key`, `set_economy_indexing_with_reload`, `set_search_executor`, `single_input`, `single_regex_term_query`, `size_levels`, `sized_segment_metas`, `slice`, `smart_exact_highlight_plan`, `smart_fuzzy_highlight_plan`, `snippet_html`, `sorted_by_size`, `stamp_book`, `stored_schema_mismatch`, `stored_text_fields`, `surface_stream_error`, `take_from_level`, `take_hits`, `take_writer`, `term_list_phrase_query`, `terms_query_from_word_sets`, `text_index_analyzer`, `to_api`, `translation_alternatives`, `unavailable`, `update_reference_trail`, `user_regex_checked`, `user_regex_line_outcome`, `user_regex_line_search`, `user_regex_stream_into`, `user_regex_term_query`, `user_regex_term_stream`, `user_regex`, `variants`, `vocalized_variant_branches`, `whole_query_quoted`, `with_cross_line`, `with_field`, `write_index_metadata`, `write_inputs_with`, `write_inputs`, `writer_mut`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BookCountCollector`, `BookCountSegmentCollector`, `BookFingerprintCollector`, `BookFingerprintSegmentCollector`, `BookOrderState`, `BoundedGroups`, `CachedOrderTables`, `CachedTermSet`, `CallbackSink`, `Fnv`, `GroupAcc`, `GroupCache`, `GroupCollector`, `GroupKeyColumn`, `GroupSegmentCollector`, `GroupSort`, `GroupedHits`, `GroupedPage`, `GroupedRep`, `HighlightPlan`, `HitRendering`, `HitText`, `Ids`, `IndexMetadata`, `IndexedText`, `LineDedupHasher`, `PageCounts`, `PdfPageText`, `PhraseHighlight`, `PreparedTextBook`, `RankedPage`, `SharedGroupedAcc`, `SiblingFields`, `SingleBookFingerprintCollector`, `SingleBookFingerprintSegmentCollector`, `SizeAwareMergePolicy`, `StampFields`, `Stamping`, `Stamps`, `TermCacheKey`, `TextBookMeta`, `WordMatch`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `collect`, `collect`, `collect`, `collect`, `compute_merge_candidates`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `for_segment`, `for_segment`, `for_segment`, `for_segment`, `from`, `from`, `harvest`, `harvest`, `harvest`, `harvest`, `hash`, `hash`, `hash`, `merge_fruits`, `merge_fruits`, `merge_fruits`, `merge_fruits`, `requires_scoring`, `requires_scoring`, `requires_scoring`, `requires_scoring`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`, `default`, `open_read_only`, `refresh_line_source`, `refresh_reader`
-// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
+// These functions are ignored because they are not marked as `pub`: `acquire`, `acronym_alternatives`, `add_entry`, `add_pdf_pages`, `add_stored_text`, `add_text_book_impl`, `add`, `admit_indexing_preparation`, `advanced_highlight_plan_for_scope`, `advanced_highlight_plan`, `all_fields`, `apply_advanced_negative_query`, `automaton_highlight_terms_complete`, `automaton_highlight_terms`, `automaton_terms_in_field`, `automaton_terms`, `bold_indexer`, `bold_snippet_html`, `book_fingerprint`, `book_number`, `bounded_display_snippet`, `bounded_plain_snippet`, `bounded_snippet_source`, `build_advanced_query_ranked`, `build_advanced_query`, `build_automaton_highlight_query`, `build_exact_query_vocalized`, `build_exact_query_with`, `build_exact_query`, `build_fuzzy_count_query`, `build_fuzzy_highlight_query`, `build_fuzzy_highlight`, `build_fuzzy_query_from_terms`, `build_fuzzy_query_vocalized`, `build_fuzzy_query`, `build_fuzzy_search_query`, `build_grouped_results_with_generator`, `build_grouped_results`, `build_lexical_fuzzy_highlight_query`, `build_lexical_fuzzy_query`, `build_query_from_patterns`, `build_query`, `build_results_batch`, `build_results_with_generator`, `build_results`, `build_smart_exact_query`, `build_smart_fuzzy_alternatives`, `build_smart_fuzzy_query`, `build_vocalized_exact_patterns`, `cached_page`, `can_reclaim_segment`, `cancelled`, `check_index_compatibility_path`, `check_legacy_tantivy_metadata`, `check_sidecar_metadata`, `checked_source_bold_ranges`, `chunk_key_recipe`, `claim_reclaim`, `clear`, `collect_garbage_after_optimize`, `collect_grouped`, `collect_page`, `collect_ranked`, `combine_fingerprint`, `compatibility`, `compute_index_fuzzy_highlight_pattern`, `compute_index_highlight_pattern`, `compute_index_smart_highlight_pattern`, `content_fingerprint`, `convert_highlight_matches`, `count_on`, `count_smart_exact`, `count_smart_fuzzy`, `crop_around_first_occurrence`, `cross_line_next_lines`, `cross_line_snippet_html`, `current_schema`, `default`, `display_notes`, `document_at`, `documents`, `enqueue`, `ensure_current_index_metadata`, `ensure_write_access`, `ensure_writer`, `estimated_deleted_bytes`, `exact_highlight_plan`, `exact_phrase_boost`, `exact_phrase`, `exact_rank_clauses`, `facet_filter_query`, `feed_field`, `feed_metadata`, `feed`, `feed`, `fetch_merged_sibling`, `finalize_grouped`, `finish`, `finish`, `first`, `flush`, `from_api`, `from_library_row`, `from_read_only_index`, `fuzzy_automaton`, `fuzzy_highlight_plan`, `get_mut`, `get`, `glued_punctuation`, `group_cache_key`, `group_sort`, `has_pdf_layout_markers`, `highlight_pattern_stats`, `id_base`, `in_bold`, `including_next_line`, `index_metadata_path`, `index_metadata`, `index_schema_of_version`, `index_schema`, `index_token_texts_with`, `index_token_texts`, `indexed_texts`, `inferred_legacy_schema_version`, `init_engine_logger`, `insert_capped`, `insert_group`, `is_current`, `is_delete_heavy`, `is_none`, `is_some`, `known_text`, `layout_line_starts`, `layout_lines_as_spaces`, `lenient`, `lexical_fuzzy_phrase_query`, `lexical_fuzzy_phrase_terms`, `lexical_phrase_per_word_terms`, `library_preparation_policy`, `library_storage_or_fallback`, `line_count`, `line_dedup_hash`, `line_source_book`, `live_chunk_key_field`, `make_snippet_generator`, `materialize_term_set_in_scope`, `materialize_term_set`, `metadata_fingerprint`, `min_words`, `new_index_settings`, `new`, `new`, `new`, `new`, `new`, `new`, `new`, `new`, `new`, `none`, `normal_fast_preparation`, `note_indexer`, `of`, `of`, `of`, `open_or_create_index`, `open_semantic_artifact_impl`, `open_with`, `open_writer_no_merge`, `open_writer`, `optimize_committed_segments`, `or`, `order_epoch`, `order_sort`, `order_tables`, `page_counts`, `paging_fingerprint`, `paint_ranges`, `pdf_page_snippet_html`, `pdf_pages_fingerprint`, `pdf_pages_from_bytes`, `phrase_exceeds_max_expansions`, `phrase_filtered_snippet`, `phrase_occurrences_in_layout`, `phrase_occurrences_in_scope`, `phrase_occurrences_with_layout`, `phrase_occurrences`, `phrase_per_word_terms`, `phrase_query_with_degrade`, `phrase_query_with_extension`, `plain`, `preparation_directory`, `prepare_highlights`, `prepare_text_book_buffer`, `prepare_text_book_fast`, `prepare_text_book_reader`, `prepare_text_book`, `prune_paging_identities`, `push_limited_unique`, `push_worst`, `push`, `put`, `query_word_ranges`, `quoted_phrase_token_groups`, `quoteless_variant`, `ranked_page`, `ranked_term_query`, `read_index_metadata`, `read`, `read`, `readable_schema_version`, `refresh_book_order`, `refuse_library_storage`, `register_hebrew_tokenizers_with`, `require_library_book_id`, `resolve_highlight`, `resolve_hit_texts_into`, `resolve_hit_texts`, `resolve`, `restore_writer`, `result_chunks`, `result_for_document`, `retain_current_snapshot`, `retain_snapshot`, `retire_snapshot`, `retire`, `run_count_by_book`, `run_count`, `run_facet_counts`, `run_search_and_count`, `run_search_stream_with_counts`, `run_search_stream`, `run_search`, `scan_analyzer_name`, `schema_of_version`, `scoped_words_query`, `search_and_count_smart_exact`, `search_and_count_smart_fuzzy`, `search_executor_threads`, `search_semantic_in_session_inner`, `search_semantic_in_session`, `search_text_field`, `segment_disk_bytes`, `select_deleted_to_reclaim`, `select_level_to_compact`, `select_segments_to_compact`, `select_smallest_level`, `semantic_closed_status`, `semantic_disabled_diff`, `semantic_disabled_status`, `semantic_lexical_error`, `semantic_lexical_fallback_response`, `semantic_not_in_build`, `semantic_notes`, `semantic_texts`, `set_chunk_key`, `set_economy_indexing_with_reload`, `set_search_executor`, `set`, `single_input`, `single_regex_term_query`, `size_aware_merge_policy`, `size_levels`, `sized_segment_metas`, `slice`, `smart_exact_highlight_plan`, `smart_fuzzy_highlight_plan`, `snippet_html`, `snippet_pieces`, `sorted_by_size`, `stamp_book`, `stored_schema_mismatch`, `stored_text_fields`, `surface_stream_error`, `take_from_level`, `take_hits`, `take_writer`, `take`, `take`, `term_bytes`, `term_expansion_scope`, `term_list_phrase_query`, `terms_query_from_word_sets`, `text_index_analyzer`, `to_api`, `translation_alternatives`, `unavailable`, `update_reference_trail`, `user_regex_checked`, `user_regex_line_outcome`, `user_regex_line_search`, `user_regex_stream_into`, `user_regex_term_query`, `user_regex_term_stream`, `user_regex`, `variants`, `vocalized_variant_branches`, `whole_query_quoted`, `with_cross_line`, `with_exact_phrase_boost`, `with_field`, `with_pdf_layout`, `with_ranges`, `word_end_after`, `word_start_before`, `write_index_metadata`, `write_inputs_with`, `write_inputs`, `write`, `writer_merge_policy`, `writer_mut`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveReclaim`, `BookCountCollector`, `BookCountSegmentCollector`, `BookFingerprintCollector`, `BookFingerprintSegmentCollector`, `BookOrderState`, `BoundedGroups`, `CachedGroups`, `CachedOrderTables`, `CachedTermSet`, `CallbackSink`, `Fnv`, `GroupAcc`, `GroupCache`, `GroupCollector`, `GroupKeyColumn`, `GroupSegmentCollector`, `GroupSort`, `GroupedHits`, `GroupedPage`, `GroupedRep`, `HighlightPlan`, `HitRendering`, `HitText`, `Ids`, `IndexMetadata`, `IndexedText`, `LineDedupHasher`, `NextLine`, `PageCounts`, `PageMiss`, `PdfPageText`, `PhraseExtension`, `PhraseHighlight`, `PreparedTextBook`, `RankedPage`, `SearchText`, `SemanticPagingIdentity`, `SemanticPagingLease`, `SemanticPagingSlot`, `SharedGroupedAcc`, `SiblingFields`, `SingleBookFingerprintCollector`, `SingleBookFingerprintSegmentCollector`, `SizeAwareMergePolicy`, `SnippetGenerator`, `StampFields`, `Stamping`, `Stamps`, `StoredTextFields`, `TermCacheKey`, `TermExpansionScope`, `TextBookMeta`, `WordMatch`, `WriterSlot`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `collect`, `collect`, `collect`, `collect`, `compute_merge_candidates`, `deref`, `deref`, `deref`, `drop`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `for_segment`, `for_segment`, `for_segment`, `for_segment`, `from`, `from`, `harvest`, `harvest`, `harvest`, `harvest`, `hash`, `hash`, `hash`, `hash`, `merge_fruits`, `merge_fruits`, `merge_fruits`, `merge_fruits`, `partial_cmp`, `requires_scoring`, `requires_scoring`, `requires_scoring`, `requires_scoring`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`, `default`, `default`, `default`, `open_read_only`, `refresh_line_source`, `refresh_reader`, `search_semantic_voted`, `search_semantic_with_pagination_session`, `search_semantic`, `semantic_nearest`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`, `default`, `default`
+
+/// Source-bold UTF-16 ranges for each original book line. Markup state is carried
+/// across lines only within this call. Compute once for a content revision; after
+/// display transformations, map ranges through that transformation's source offsets
+/// before supplying them to a scoped matcher. This does not modify any search state.
+Future<List<List<HighlightRange>>> sourceBoldRangesForLines({
+  required List<String> lines,
+}) => RustLib.instance.api.crateApiSearchEngineSourceBoldRangesForLines(
+  lines: lines,
+);
 
 /// Deliberately **not** `#[frb(sync)]` — this reads the index metadata file, and a
 /// synchronous binding blocks the calling Dart isolate on disk I/O.
@@ -326,9 +337,32 @@ abstract class HighlightMatcher implements RustOpaqueInterface {
     required List<bool> requireTokenBoundaries,
   });
 
+  /// The same phrase matcher restricted to source-bold tokens in the original
+  /// HTML. Original positions and UTF-16 offsets are retained.
+  List<HighlightMatch> findMatchesInBold({
+    required String data,
+    required List<bool> requireTokenBoundaries,
+    List<HighlightRange>? sourceRanges,
+  });
+
+  /// On a plain-text PDF page, paints words on complete matching layout lines.
+  /// When the word threshold is met only across lines, paints the page's matches.
+  List<HighlightMatch> findPdfWordMatches({
+    required String data,
+    required List<bool> requireTokenBoundaries,
+    WordMatchMode? wordMatchMode,
+    int? wordMatchCount,
+  });
+
   List<HighlightMatch> findWordMatches({
     required String data,
     required List<bool> requireTokenBoundaries,
+  });
+
+  List<HighlightMatch> findWordMatchesInBold({
+    required String data,
+    required List<bool> requireTokenBoundaries,
+    List<HighlightRange>? sourceRanges,
   });
 }
 
@@ -388,9 +422,9 @@ abstract class SearchEngine implements RustOpaqueInterface {
   ///
   /// Takes the engine by shared reference, so searches are not held up while the batch
   /// prepares; it needs an open writer ([`Self::open_index_writer`]). `cancel` stops the
-  /// batch before its next book. One result per input book, in order. An `Err` means
-  /// the writer failed: books of this batch may be in it, as after a failed
-  /// `add_text_book_bytes`.
+  /// batch before its next book. One result per input book, in order. Insufficient
+  /// memory can reject the batch before preparation. On a later writer error,
+  /// books of this batch may be in the writer, as after a failed `add_text_book_bytes`.
   Future<List<LibraryBookResult>> addLibraryBooks({
     required List<LibraryBookInput> books,
     required IndexingCancellationToken cancel,
@@ -537,6 +571,10 @@ abstract class SearchEngine implements RustOpaqueInterface {
   Future<void> closeIndexWriter();
 
   /// Flush pending writes to disk and refresh the reader.
+  ///
+  /// Takes the engine by shared reference: searches running meanwhile read the snapshot
+  /// from before the commit, and the first search after it returns sees every change.
+  /// Two commits, or a commit and `add_library_books`, wait for each other on the writer.
   Future<void> commit();
 
   /// Merge the set at `vectors_dir` into one segment, when `policy` (or, with `None`, the
@@ -609,6 +647,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Advanced-query hit count. Drops the single-word truncation flag — see
@@ -633,6 +672,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::count_advanced`] but also reports single-word truncation.
@@ -656,6 +697,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Per-book hit counts. Drops the truncation flag — see [`Self::count`];
@@ -665,6 +708,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Advanced-query per-book counts. Drops the truncation flag — see
@@ -689,6 +733,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::count_by_book_advanced`] but also reports truncation.
@@ -712,6 +758,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Exact-mode per-book counts. Drops the truncation flag — see
@@ -722,6 +770,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::count_by_book_exact`] but also reports whether the
@@ -732,6 +782,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Fuzzy-mode per-book counts. Drops the truncation flag — see
@@ -743,6 +795,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::count_by_book_fuzzy`] but also reports whether the
@@ -754,6 +808,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Lines a `/…/` query matches per `filePath`. A cancelled call is an error.
@@ -761,6 +817,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String raw,
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::count_by_book`] but also reports single-word truncation.
@@ -769,6 +827,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Number of live (committed, non-deleted) documents per distinct
@@ -790,6 +849,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::count_exact`] but also reports whether the vocalized
@@ -800,6 +861,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Fuzzy-mode hit count. Drops the truncation flag: the mark-free path
@@ -813,6 +876,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::count_fuzzy`] but also reports whether the vocalized
@@ -824,6 +889,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Lines a `/…/` query matches. A cancelled call is an error.
@@ -831,6 +898,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String raw,
     required List<String> facets,
     required UserRegexCancellationToken cancellation,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::count`] but also reports whether single-word collection
@@ -840,6 +909,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required List<String> facets,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Delete a document by its numeric id. Does not commit.
@@ -869,6 +939,12 @@ abstract class SearchEngine implements RustOpaqueInterface {
   /// opened artifact is only closed; its files are untouched.
   Future<void> disableSemantic();
 
+  /// Ends the session of a result list the caller will not page again, so that it lets go
+  /// of what it holds; a page of it still running is not kept either. Its next page, if
+  /// asked anyway, restarts it. Await this before searching again under the same id: a
+  /// search that starts before the end is treated as one that was running.
+  Future<void> endSemanticSession({required String paginationSessionId});
+
   /// Fuzzy-mode counterpart of [`Self::generate_index_highlight_pattern`]:
   /// paints the index terms within `max_distance` edits of each query token,
   /// plus the dictionary morphological forms when a magic dictionary is
@@ -878,6 +954,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String query,
     required int maxDistance,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Builds display-highlight patterns from the index terms this query
@@ -902,6 +979,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required Map<String, Map<String, bool>> searchOptions,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Display matching for smart lexical results: literal quotations stay grouped,
@@ -911,6 +989,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required SemanticLexicalMode lexicalMode,
     required int maxDistance,
     int? cancelRequestId,
+    bool? boldOnly,
   });
 
   /// Content fingerprint per distinct `filePath`, read columnar from the
@@ -973,6 +1052,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String facetPrefix,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Advanced-query facet counts. Drops the truncation flag — see
@@ -998,6 +1078,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     WordMatchMode? wordMatchMode,
     int? wordMatchCount,
     bool? anyOrder,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::get_facet_counts_advanced`] but also reports truncation.
@@ -1021,6 +1103,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     WordMatchMode? wordMatchMode,
     int? wordMatchCount,
     bool? anyOrder,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Exact-mode facet counts. Drops the truncation flag — see
@@ -1032,6 +1116,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String facetPrefix,
     required bool matchNikud,
     required bool matchTaamim,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::get_facet_counts_exact`] but also reports whether the
@@ -1042,6 +1128,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String facetPrefix,
     required bool matchNikud,
     required bool matchTaamim,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Fuzzy-mode facet counts. Drops the truncation flag — see
@@ -1054,6 +1142,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int maxDistance,
     required bool matchNikud,
     required bool matchTaamim,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::get_facet_counts_fuzzy`] but also reports whether the
@@ -1065,6 +1155,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int maxDistance,
     required bool matchNikud,
     required bool matchTaamim,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Per-child facet counts under `facet_prefix` of a `/…/` query (see
@@ -1075,6 +1167,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required List<String> facets,
     required String facetPrefix,
     required UserRegexCancellationToken cancellation,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::get_facet_counts`] but also reports single-word truncation.
@@ -1084,6 +1178,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required String facetPrefix,
     required int slop,
     required int maxExpansions,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Distinct `filePath` values present in the index — i.e. which books have
@@ -1102,6 +1197,14 @@ abstract class SearchEngine implements RustOpaqueInterface {
 
   /// האם מילון תרגום ארמי-עברי טעון כרגע.
   Future<bool> hasTranslationDictionary();
+
+  /// Swaps in the dictionaries [`prepare_search_lexicons`] parsed, so the engine is locked
+  /// for the swap only. Each one given replaces the installed one, or clears it if it failed
+  /// to load; the replaced ones are freed with `prepared`, off the engine lock. Installing
+  /// the same `prepared` again changes nothing.
+  Future<SearchLexiconsStatus> installSearchLexicons({
+    required PreparedSearchLexicons prepared,
+  });
 
   /// Install a release of the library's vectors into the set at `vectors_dir`, creating
   /// the set when there is none: a base replaces whatever the set holds, and a delta
@@ -1203,8 +1306,9 @@ abstract class SearchEngine implements RustOpaqueInterface {
   /// first (only committed segments take part in manual merges); then the
   /// searchable segments are brought toward `MAX_SEGMENTS_AFTER_OPTIMIZE`
   /// by merging similarly sized small segments. The target may be exceeded
-  /// when its only alternative is rewriting a much larger healthy segment.
-  /// Segments with a high deleted-doc share are compacted independently.
+  /// when available memory is low or its only alternative is rewriting a much
+  /// larger healthy segment. Segments with a high deleted-doc share are compacted
+  /// independently when they fit the merge budget. Bulk indexing skips the merge budget.
   Future<void> optimize();
 
   /// משחרר מטמוני חיפוש וטקסט שאפשר לבנות מחדש בלחץ זיכרון.
@@ -1234,14 +1338,25 @@ abstract class SearchEngine implements RustOpaqueInterface {
   /// `&self` for the same reason as [`Self::semantic_index_books`].
   Future<SemanticResetResult> resetSemanticIndex();
 
+  /// Give up the fallback only if this engine's open artifact serves `CURRENT` at `vectors_dir`.
+  /// The generation comparison, checksum verification and retirement share the set's lock.
+  /// A different `CURRENT` leaves the fallback intact and returns `retired` `false`.
+  /// With no matching artifact session this returns `NotConfigured`. Cancellation before
+  /// removing the fallback leaves it intact. An open session's result pages stay valid.
+  Future<SemanticGenerationRetireReport>
+  retirePreviousOpenedSemanticGeneration({
+    required String vectorsDir,
+    required SemanticCancellationToken cancellation,
+  });
+
   /// Give up the generation the set at `vectors_dir` keeps as a fallback beside the live
   /// one, and remove what only it kept. After a base that is a whole second set on disk,
   /// kept until the next install; call this once the live generation has opened without
   /// falling back ([`SemanticVectorsInfo::recovered_from_previous`] `false`), such as after
   /// an install and a successful [`Self::open_semantic_artifact`].
   ///
-  /// Under the set's lock, as an install: the live generation is opened first, and only
-  /// then is the fallback's pointer removed and the garbage collected. A crash at any point
+  /// Under the set's lock, the live generation is opened and its block checksums verified
+  /// before the fallback's pointer is removed and the garbage collected. A crash at any point
   /// leaves the live generation as it was, so the set opens. With no fallback it changes
   /// nothing and reports `retired` `false`. An open session on the live generation keeps
   /// serving, and its open result pages stay valid; one that serves the fallback moves onto
@@ -1277,6 +1392,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required ResultsOrder order,
     HighlightConfig? highlight,
     int? cancelRequestId,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<SearchResult>> searchAdvanced({
@@ -1303,6 +1419,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Advanced-query result stream. Drops the single-word truncation flag —
@@ -1334,6 +1452,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::search_advanced_stream`] but the first event also carries
@@ -1365,6 +1485,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Search and return total hit count alongside paged results in one call.
@@ -1379,6 +1501,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required ResultsOrder order,
     HighlightConfig? highlight,
     int? cancelRequestId,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SearchPageResult> searchAndCountAdvanced({
@@ -1405,6 +1528,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     int? wordMatchCount,
     bool? anyOrder,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SearchPageResult> searchAndCountExact({
@@ -1417,6 +1542,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchTaamim,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<SearchPageResult> searchAndCountFuzzy({
@@ -1430,6 +1557,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchTaamim,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<SearchResult>> searchExact({
@@ -1442,6 +1571,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchTaamim,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<List<SearchResult>> searchExactStream({
@@ -1455,6 +1586,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int chunkSize,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::search_exact_stream`] but the first event also carries
@@ -1472,6 +1605,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int chunkSize,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Future<List<SearchResult>> searchFuzzy({
@@ -1485,6 +1620,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchTaamim,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   Stream<List<SearchResult>> searchFuzzyStream({
@@ -1499,6 +1636,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int chunkSize,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Like [`Self::search_fuzzy_stream`] but the first event also carries
@@ -1517,6 +1656,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int chunkSize,
     ResultGrouping? grouping,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Fuzzy (Levenshtein) search on pre-tokenized plain-text terms.
@@ -1532,45 +1673,17 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required int maxDistance,
     required ResultsOrder order,
     HighlightConfig? highlight,
+    List<BookLineRange>? lineRanges,
   });
 
-  /// Search through the sidecar. Tantivy supplies scored lexical candidates, beside the
-  /// sidecar's semantic half rather than before it; the sidecar's coordinator alone performs
-  /// hybrid fusion/grouping. Semantic-only items are hydrated from Tantivy before crossing
-  /// FFI. The same for an artifact opened with [`Self::open_semantic_artifact`] and a
-  /// development session.
-  ///
-  /// Pages continue one another: a search's results are kept in the order shown, so each
-  /// line and group appears once and a page asked again is the same page; a commit, a
-  /// library or semantic change, ten idle minutes or eviction start afresh. A continuation
-  /// whose session was lost returns the first page with `session_restarted`, so the caller
-  /// replaces its displayed results. A changed page size also starts a new session.
-  /// `has_more` says whether a page follows; the counts describe the last candidate window.
-  ///
-  /// Quoted words are looked up verbatim, with adjacency inside each quoted phrase.
-  /// A single quotation covering the whole query uses `Exact`; words outside a quotation
-  /// keep the requested lexical mode. An acronym's gershayim (רמב"ם) quotes nothing.
-  ///
-  /// A semantic path that cannot serve is not an error here: the response falls
-  /// back to lexical results and says why, in `fallback_reason` and, as a value
-  /// to branch on, `fallback_kind`. What fails the call is the lexical half
-  /// failing, which is an `Internal` [`SemanticError`].
-  ///
-  /// `ranking` replaces, for this search, every parameter hybrid ranking runs on (see
-  /// [`SemanticRankingOptions`], whose defaults are unmeasured). `None` ranks by
-  /// [`SemanticRankingOptions::defaults`]. An option outside its range is refused before the
-  /// search runs, as `InvalidInput` naming it, whether or not a session is open to rank by
-  /// it: a build without semantic support ignores the options.
-  ///
-  /// `cancellation` abandons the search: once it is cancelled, the next look at it
-  /// ends the search with a `Cancelled` [`SemanticError`], never with lexical results
-  /// in its place. The search looks before its lexical phase, hands the token to the
-  /// sidecar, which looks throughout the semantic half (before and after it embeds the
-  /// query, every 1,024 records of the vector scan, before and after fusion), and looks
-  /// again before it hydrates the sidecar's results and before it paints the page; a
-  /// lexical fallback is looked at before it runs and once its page is ready. Required,
-  /// since flutter_rust_bridge 2.13 cannot pass an optional borrowed opaque type: an
-  /// application with nothing to cancel passes a fresh token, which changes nothing.
+  /// Semantic paging with an explicit display order. `None` retains relevance ordering.
+  /// Catalogue/generation collect the entire bounded candidate session before the first
+  /// page is shown, then order its representatives by the same book-order table as lexical
+  /// search. This does not turn semantic candidates into all matches in the corpus:
+  /// `counts_are_exact` stays false and a reached candidate cap is reported explicitly.
+  /// Unmapped books follow mapped books; generation ties use catalogue order, then line.
+  /// A changed order mapping or marks restart an ordered continuation rather than moving
+  /// already displayed results. Relevance sessions retain their incremental vote behavior.
   Future<SemanticSearchResponse> searchSemantic({
     required String query,
     required List<String> facets,
@@ -1583,7 +1696,37 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     SemanticRankingOptions? ranking,
+    List<SemanticVote>? votes,
+    String? paginationSessionId,
+    ResultsOrder? order,
     required SemanticCancellationToken cancellation,
+    List<BookLineRange>? lineRanges,
+  });
+
+  /// [`Self::search_semantic_ordered`], where `lexical_count: false` lets a `SemanticOnly`
+  /// search skip its corpus-wide lexical count, which it otherwise waits for beside the
+  /// semantic half. The response then has `lexical_count_skipped` set, and
+  /// `lexical_total_count` 0. Other modes count as part of their lexical half regardless.
+  /// A later page of the same list that asks for the count runs it once, so from that page
+  /// on `lexical_total_count` and `lexical_count_skipped` change.
+  Future<SemanticSearchResponse> searchSemanticWithLexicalCount({
+    required String query,
+    required List<String> facets,
+    required int limit,
+    required int offset,
+    required SemanticLexicalMode lexicalMode,
+    required int fuzzyMaxDistance,
+    required SemanticRetrievalMode retrievalMode,
+    SemanticGroupingMode? grouping,
+    required bool matchNikud,
+    required bool matchTaamim,
+    SemanticRankingOptions? ranking,
+    List<SemanticVote>? votes,
+    String? paginationSessionId,
+    ResultsOrder? order,
+    required SemanticCancellationToken cancellation,
+    List<BookLineRange>? lineRanges,
+    required bool lexicalCount,
   });
 
   /// Smart lexical matching without a model or a ranked semantic candidate window.
@@ -1599,6 +1742,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required bool matchNikud,
     required bool matchTaamim,
     int? cancelRequestId,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// מזהה אטום של התוכן, המיון, המילונים ומקורות הטקסט לחיפוש הנוכחי.
@@ -1627,6 +1772,7 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required ResultsOrder order,
     HighlightConfig? highlight,
     required int chunkSize,
+    List<BookLineRange>? lineRanges,
   });
 
   /// Results of a `/…/` query in the order asked for (a cross-space pattern is always in
@@ -1641,6 +1787,8 @@ abstract class SearchEngine implements RustOpaqueInterface {
     required ResultsOrder order,
     required int chunkSize,
     required UserRegexCancellationToken cancellation,
+    bool? boldOnly,
+    List<BookLineRange>? lineRanges,
   });
 
   /// How much of the open index the set at `vectors_dir` covers: the live lines the
@@ -1670,6 +1818,23 @@ abstract class SearchEngine implements RustOpaqueInterface {
   /// [`Self::semantic_coverage`]'s.
   Future<SemanticCoveredBooks> semanticCoveredBooks({
     required String vectorsDir,
+    required SemanticCancellationToken cancellation,
+  });
+
+  /// Encode 1 to [`MAX_EMBED_TEXTS`] texts with the installed vector set's model.
+  /// `as_passage = false` uses exactly the query normalization, role prefix, token
+  /// cap and cache of `semantic_nearest`; `true` uses its passage encoder instead.
+  /// Texts must be non-blank and at most [`MAX_EMBED_TEXT_LENGTH`] UTF-16 units.
+  /// Their order and raw contents are preserved; preprocessing belongs to the recipe.
+  ///
+  /// Returns no partial batch on failure or cancellation. The runtime validates each
+  /// vector's width, finiteness and norm before normalizing it. A replaced session or
+  /// vector generation is `VectorsBusy`, so old vectors never acquire new metadata.
+  /// No model is downloaded and no library text is read by this call. An installed
+  /// vector set must already be open; a self-built session is `NotConfigured`.
+  Future<SemanticEmbeddingBatch> semanticEmbed({
+    required List<String> texts,
+    required bool asPassage,
     required SemanticCancellationToken cancellation,
   });
 
@@ -1706,12 +1871,38 @@ abstract class SearchEngine implements RustOpaqueInterface {
   /// artifact it is refused as read-only, since nothing there is re-indexed.
   Future<SemanticIndexDiff> semanticIndexDiff();
 
+  /// The live lines nearest each of several points in an installed vector set.
+  ///
+  /// Each point is embedded as `search_semantic` embeds a query (or, `as_passage`, as a
+  /// stored line). The scan groups points to bound working memory. It resolves each
+  /// vector to the live lines in books admitted by `facets` and `book_paths`, under the
+  /// search screen's window and alias penalties. Results carry line metadata.
+  ///
+  /// Fails `NotConfigured` with no session open, or with one built on this device, which
+  /// has no vector set; `InvalidInput` for a point that is neither one text nor one vector
+  /// of the set's width, or a limit out of range. Returns `VectorsBusy` if an install or
+  /// compaction prevents a consistent read. Cancelling returns `Cancelled`.
+  Future<SemanticNearestResponse> semanticNearest({
+    required SemanticNearestInput input,
+    required SemanticCancellationToken cancellation,
+  });
+
   /// Marks the clause of each target's line nearest `query`, one per target in order; a line
   /// that cannot be marked is not an error. Cancelled, it ends with a `Cancelled` error.
   Future<List<SemanticPassageHighlight>> semanticPassageHighlights({
     required String query,
     required List<SemanticHighlightTarget> targets,
     required SemanticCancellationToken cancellation,
+  });
+
+  /// How long each of `texts` is as a query to the open vector set's model, with the cap a
+  /// query is cut at: for a caller that cuts a long passage into windows that each fit.
+  /// Up to [`MAX_QUERY_TOKEN_TEXTS`] texts.
+  ///
+  /// Fails `NotConfigured` with no session open, and as the session's model fails when its
+  /// backend has no tokenizer to count with.
+  Future<SemanticQueryTokens> semanticQueryTokens({
+    required List<String> texts,
   });
 
   /// Deliberately **not** `#[frb(sync)]`. Reading the status takes the
@@ -1751,11 +1942,10 @@ abstract class SearchEngine implements RustOpaqueInterface {
   /// default; incremental indexing keeps normal merging.
   Future<void> setBulkIndexing({required bool enabled});
 
-  /// Economy mode uses one preparation and one writer thread, small spilling buffers
-  /// and a 50MB writer. Normal mode limits CPU concurrency for foreground work and
-  /// adapts preparation workers to available CPUs and platform. At most four workers
-  /// reserve 384 MiB of source/document buffers, excluding normalized text, SQLite
-  /// and the writer; this is not a process RSS limit. Bulk merge policy is independent.
+  /// Economy mode uses one preparation, writer and merge thread, small spilling buffers
+  /// and a writer budget of up to 50MB. Normal mode adapts preparation workers to the
+  /// available CPUs, platform and memory. At most four workers reserve 384 MiB of
+  /// source/document buffers; each read book also charges its transient copies and SQLite.
   /// Live writer changes commit pending documents before replacement.
   Future<void> setEconomyIndexing({required bool enabled});
 
@@ -1774,6 +1964,10 @@ abstract class SearchEngine implements RustOpaqueInterface {
   /// `false` אם חסר/פגום — ואז האפשרות לא מרחיבה דבר (אין שגיאה כלפי
   /// האפליקציה, שיכולה לקרוא לזה ללא תנאי באתחול).
   Future<bool> setTranslationDictionaryPath({required String path});
+
+  /// האם האינדקס נבנה עם נתוני עיצוב המקור. אינדקס 10/11 דורש בנייה מחדש
+  /// לבקשת המשתמש; פתיחה או הוספת ספרים אינן משדרגות אותו באופן חלקי.
+  Future<bool> supportsBoldTextSearch();
 
   /// Delete then re-insert a single line, by the id [`Self::add_document`] composes for
   /// it. Does not commit.
@@ -1854,6 +2048,13 @@ abstract class UserRegexMatcher implements RustOpaqueInterface {
   /// Every match in `data` (one line of the book, HTML as shown), in UTF-16 units, with
   /// one word range per word of a `WordSequence`.
   List<HighlightMatch> findMatches({required String data});
+
+  /// Restricts this call to source emphasis while retaining full-line anchors
+  /// and original HTML UTF-16 offsets.
+  List<HighlightMatch> findMatchesInBold({
+    required String data,
+    List<HighlightRange>? sourceRanges,
+  });
 }
 
 /// State of the attached database `slug`'s line source.
@@ -1916,6 +2117,27 @@ class BookCountResult {
           runtimeType == other.runtimeType &&
           counts == other.counts &&
           truncated == other.truncated;
+}
+
+/// טווח שורות בספר בעל זהות יציבה; ההתחלה כלולה והסוף אינו כלול.
+class BookLineRange {
+  final String filePath;
+  final int start;
+  final int? end;
+
+  const BookLineRange({required this.filePath, required this.start, this.end});
+
+  @override
+  int get hashCode => filePath.hashCode ^ start.hashCode ^ end.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BookLineRange &&
+          runtimeType == other.runtimeType &&
+          filePath == other.filePath &&
+          start == other.start &&
+          end == other.end;
 }
 
 /// One book's place for [`SearchEngine::set_book_order`]: by `catalogue_order`, and by
@@ -3334,6 +3556,57 @@ class SemanticCoveredBooks {
           recoveredFromPrevious == other.recoveredFromPrevious;
 }
 
+/// One atomic batch of freshly encoded text vectors, in input order. These are the
+/// runtime's finite, L2-normalized float32 vectors, not decoded/quantized stored vectors.
+/// The metadata belongs to the same open model and vector generation as the whole batch.
+class SemanticEmbeddingBatch {
+  final List<Float32List> vectors;
+
+  /// `false`: the query recipe/cache; `true`: the stored-passage recipe/runtime.
+  final bool asPassage;
+  final String modelFamilyId;
+  final int embeddingDim;
+
+  /// The role's sequence cap, including its prefix and special tokens. Longer texts
+  /// are truncated by the encoder; this API does not split them into windows.
+  final int maxTokens;
+  final BigInt generation;
+  final int vectorsLibraryVersion;
+
+  const SemanticEmbeddingBatch({
+    required this.vectors,
+    required this.asPassage,
+    required this.modelFamilyId,
+    required this.embeddingDim,
+    required this.maxTokens,
+    required this.generation,
+    required this.vectorsLibraryVersion,
+  });
+
+  @override
+  int get hashCode =>
+      vectors.hashCode ^
+      asPassage.hashCode ^
+      modelFamilyId.hashCode ^
+      embeddingDim.hashCode ^
+      maxTokens.hashCode ^
+      generation.hashCode ^
+      vectorsLibraryVersion.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticEmbeddingBatch &&
+          runtimeType == other.runtimeType &&
+          vectors == other.vectors &&
+          asPassage == other.asPassage &&
+          modelFamilyId == other.modelFamilyId &&
+          embeddingDim == other.embeddingDim &&
+          maxTokens == other.maxTokens &&
+          generation == other.generation &&
+          vectorsLibraryVersion == other.vectorsLibraryVersion;
+}
+
 /// A semantic call that failed. Dart receives it as a thrown `SemanticError`, an
 /// `FrbException`, where these calls used to throw `AnyhowException`: flutter_rust_bridge
 /// throws the error type of a `Result` as an exception class of its own.
@@ -3664,6 +3937,264 @@ class SemanticIndexingSummary {
 
 enum SemanticLexicalMode { exact, fuzzy }
 
+/// Lines of one book, from `from_segment` to `to_segment`, both included.
+class SemanticLineSpan {
+  final String filePath;
+  final BigInt fromSegment;
+  final BigInt toSegment;
+
+  const SemanticLineSpan({
+    required this.filePath,
+    required this.fromSegment,
+    required this.toSegment,
+  });
+
+  @override
+  int get hashCode =>
+      filePath.hashCode ^ fromSegment.hashCode ^ toSegment.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticLineSpan &&
+          runtimeType == other.runtimeType &&
+          filePath == other.filePath &&
+          fromSegment == other.fromSegment &&
+          toSegment == other.toSegment;
+}
+
+/// One live line [`SearchEngine::semantic_nearest`] found.
+class SemanticNearestHit {
+  /// The book's index key, as [`SemanticSearchResult::file_path`].
+  final String filePath;
+
+  /// The line's document id, for [`SearchEngine::get_document_by_id`].
+  final BigInt id;
+  final String title;
+  final String reference;
+
+  /// The line's ordinal in its book.
+  final BigInt segment;
+  final bool isPdf;
+
+  /// As [`SemanticSearchResult::matched_window`].
+  final int matchedWindow;
+
+  /// The line's similarity to the point that found it best, under the search screen's
+  /// window and alias penalties.
+  final double score;
+
+  /// Which point that is, by its index in [`SemanticNearestInput::points`].
+  final int point;
+
+  /// With `rescore`: the line's score for each point, in their order, under the same
+  /// penalties; NaN where the set no longer holds the line's vector. Empty otherwise.
+  final Float32List pointScores;
+
+  const SemanticNearestHit({
+    required this.filePath,
+    required this.id,
+    required this.title,
+    required this.reference,
+    required this.segment,
+    required this.isPdf,
+    required this.matchedWindow,
+    required this.score,
+    required this.point,
+    required this.pointScores,
+  });
+
+  @override
+  int get hashCode =>
+      filePath.hashCode ^
+      id.hashCode ^
+      title.hashCode ^
+      reference.hashCode ^
+      segment.hashCode ^
+      isPdf.hashCode ^
+      matchedWindow.hashCode ^
+      score.hashCode ^
+      point.hashCode ^
+      pointScores.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticNearestHit &&
+          runtimeType == other.runtimeType &&
+          filePath == other.filePath &&
+          id == other.id &&
+          title == other.title &&
+          reference == other.reference &&
+          segment == other.segment &&
+          isPdf == other.isPdf &&
+          matchedWindow == other.matchedWindow &&
+          score == other.score &&
+          point == other.point &&
+          pointScores == other.pointScores;
+}
+
+/// What [`SearchEngine::semantic_nearest`] searches for.
+class SemanticNearestInput {
+  /// 1 to [`MAX_NEAREST_POINTS`].
+  final List<SemanticPoint> points;
+
+  /// How many vectors each point's scan returns, 1 to [`MAX_NEAREST_TOP_K`]. A vector can
+  /// resolve to several lines, and lines are dropped by `exclude` and `min_score` after.
+  final int topK;
+
+  /// As `search_semantic`'s facets: empty for the whole library.
+  final List<String> facets;
+
+  /// Exact index keys to admit before selecting candidates, in addition to `facets`.
+  /// `None` does not restrict books. An explicitly empty list is invalid.
+  final List<String>? bookPaths;
+
+  /// Lines never returned, such as the passage the points were taken from.
+  final List<SemanticLineSpan> exclude;
+
+  /// Lines scoring under it are dropped.
+  final double? minScore;
+  final SemanticPool pool;
+
+  /// [`SemanticPool::Best`] only: the most vectors pooled before they are resolved, 1 to
+  /// [`MAX_NEAREST_CANDIDATES`]. The best-scored are kept.
+  final int maxCandidates;
+
+  /// [`SemanticPool::Best`] only: score every line against every point, in
+  /// [`SemanticNearestHit::point_scores`].
+  final bool rescore;
+
+  const SemanticNearestInput({
+    required this.points,
+    required this.topK,
+    required this.facets,
+    this.bookPaths,
+    required this.exclude,
+    this.minScore,
+    required this.pool,
+    required this.maxCandidates,
+    required this.rescore,
+  });
+
+  @override
+  int get hashCode =>
+      points.hashCode ^
+      topK.hashCode ^
+      facets.hashCode ^
+      bookPaths.hashCode ^
+      exclude.hashCode ^
+      minScore.hashCode ^
+      pool.hashCode ^
+      maxCandidates.hashCode ^
+      rescore.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticNearestInput &&
+          runtimeType == other.runtimeType &&
+          points == other.points &&
+          topK == other.topK &&
+          facets == other.facets &&
+          bookPaths == other.bookPaths &&
+          exclude == other.exclude &&
+          minScore == other.minScore &&
+          pool == other.pool &&
+          maxCandidates == other.maxCandidates &&
+          rescore == other.rescore;
+}
+
+/// One point's lines, for [`SemanticPool::PerPoint`].
+class SemanticNearestList {
+  final List<SemanticNearestHit> hits;
+
+  const SemanticNearestList({required this.hits});
+
+  @override
+  int get hashCode => hits.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticNearestList &&
+          runtimeType == other.runtimeType &&
+          hits == other.hits;
+}
+
+/// What [`SearchEngine::semantic_nearest`] found, and what it read.
+class SemanticNearestResponse {
+  /// [`SemanticPool::Best`]: every line found, best first. Empty for `PerPoint`.
+  final List<SemanticNearestHit> hits;
+
+  /// [`SemanticPool::PerPoint`]: one list per point, each best first. Empty for `Best`.
+  final List<SemanticNearestList> perPoint;
+
+  /// The vector set's generation the scan read.
+  final BigInt generation;
+
+  /// The library version the set stands at.
+  final int vectorsLibraryVersion;
+
+  /// Vectors found that no live line of the admitted books holds any more.
+  final int unresolved;
+
+  /// Lines resolved but gone from the index by the time they were read.
+  final int staleDropped;
+
+  /// [`SemanticPool::Best`] pooled more vectors than `max_candidates` and kept the best.
+  final bool truncated;
+  final BigInt embedMs;
+  final BigInt scanMs;
+  final BigInt resolveMs;
+  final BigInt rescoreMs;
+
+  const SemanticNearestResponse({
+    required this.hits,
+    required this.perPoint,
+    required this.generation,
+    required this.vectorsLibraryVersion,
+    required this.unresolved,
+    required this.staleDropped,
+    required this.truncated,
+    required this.embedMs,
+    required this.scanMs,
+    required this.resolveMs,
+    required this.rescoreMs,
+  });
+
+  @override
+  int get hashCode =>
+      hits.hashCode ^
+      perPoint.hashCode ^
+      generation.hashCode ^
+      vectorsLibraryVersion.hashCode ^
+      unresolved.hashCode ^
+      staleDropped.hashCode ^
+      truncated.hashCode ^
+      embedMs.hashCode ^
+      scanMs.hashCode ^
+      resolveMs.hashCode ^
+      rescoreMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticNearestResponse &&
+          runtimeType == other.runtimeType &&
+          hits == other.hits &&
+          perPoint == other.perPoint &&
+          generation == other.generation &&
+          vectorsLibraryVersion == other.vectorsLibraryVersion &&
+          unresolved == other.unresolved &&
+          staleDropped == other.staleDropped &&
+          truncated == other.truncated &&
+          embedMs == other.embedMs &&
+          scanMs == other.scanMs &&
+          resolveMs == other.resolveMs &&
+          rescoreMs == other.rescoreMs;
+}
+
 /// A target's line centred on its clause nearest the query, escaped, the clause in `<mark>`; empty
 /// when nothing is marked. Separate from the result, whose own snippet stays as it was.
 class SemanticPassageHighlight {
@@ -3701,6 +4232,75 @@ class SemanticPassageHighlight {
           snippetHtml == other.snippetHtml &&
           isHighlighted == other.isHighlighted &&
           spanScore == other.spanScore;
+}
+
+/// A point a [`SearchEngine::semantic_nearest`] search starts from: a text, or a vector of
+/// the set's width. Exactly one of `text` and `vector` is set.
+class SemanticPoint {
+  /// A text to embed. Embedded as `search_semantic` embeds a query, unless `as_passage`.
+  final String? text;
+
+  /// Embed `text` as a stored line is embedded, to compare a passage with passages.
+  final bool asPassage;
+
+  /// A vector of the set's width, such as a centroid the caller computed. Scaled to unit
+  /// length before the scan, so its scores are cosines like a text's.
+  final Float32List? vector;
+
+  const SemanticPoint({this.text, required this.asPassage, this.vector});
+
+  @override
+  int get hashCode => text.hashCode ^ asPassage.hashCode ^ vector.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticPoint &&
+          runtimeType == other.runtimeType &&
+          text == other.text &&
+          asPassage == other.asPassage &&
+          vector == other.vector;
+}
+
+/// How [`SearchEngine::semantic_nearest`] returns what its points found.
+enum SemanticPool {
+  /// One list: every line any point found, once, at its best score over the points.
+  best,
+
+  /// One list per point, in the order the points were given.
+  perPoint,
+}
+
+/// How long texts are as queries, as [`SearchEngine::semantic_query_tokens`] counts them.
+class SemanticQueryTokens {
+  /// Each text's count as the query sequence the model sees: normalized and marked as a
+  /// query, role prefix and special tokens included. 0 for a text with nothing to embed.
+  final Uint32List counts;
+
+  /// The cap a query is cut at. A text whose count is at most this is embedded whole.
+  final int queryMaxTokens;
+
+  /// What an empty query counts: the role prefix and the special tokens.
+  final int overheadTokens;
+
+  const SemanticQueryTokens({
+    required this.counts,
+    required this.queryMaxTokens,
+    required this.overheadTokens,
+  });
+
+  @override
+  int get hashCode =>
+      counts.hashCode ^ queryMaxTokens.hashCode ^ overheadTokens.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticQueryTokens &&
+          runtimeType == other.runtimeType &&
+          counts == other.counts &&
+          queryMaxTokens == other.queryMaxTokens &&
+          overheadTokens == other.overheadTokens;
 }
 
 /// The lexical weight `alpha` for each kind of query the sidecar tells apart, by the words
@@ -4019,6 +4619,13 @@ class SemanticSearchResponse {
   /// first page of a fresh search: replace the displayed list instead of appending.
   final bool sessionRestarted;
 
+  /// Where the time went, by stage; `None` when the search never reached the semantic sidecar.
+  final SemanticTimings? timings;
+
+  /// A `SemanticOnly` search was asked not to count lexical matches: `lexical_total_count`
+  /// and `truncated` are not a count then. See [`SearchEngine::search_semantic_with_lexical_count`].
+  final bool lexicalCountSkipped;
+
   const SemanticSearchResponse({
     required this.results,
     required this.totalCount,
@@ -4035,6 +4642,8 @@ class SemanticSearchResponse {
     required this.truncated,
     this.hasMore = false,
     this.sessionRestarted = false,
+    this.timings,
+    this.lexicalCountSkipped = false,
   });
 
   @override
@@ -4053,7 +4662,9 @@ class SemanticSearchResponse {
       candidateWindowTruncated.hashCode ^
       truncated.hashCode ^
       hasMore.hashCode ^
-      sessionRestarted.hashCode;
+      sessionRestarted.hashCode ^
+      timings.hashCode ^
+      lexicalCountSkipped.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4074,7 +4685,9 @@ class SemanticSearchResponse {
           candidateWindowTruncated == other.candidateWindowTruncated &&
           truncated == other.truncated &&
           hasMore == other.hasMore &&
-          sessionRestarted == other.sessionRestarted;
+          sessionRestarted == other.sessionRestarted &&
+          timings == other.timings &&
+          lexicalCountSkipped == other.lexicalCountSkipped;
 }
 
 class SemanticSearchResult {
@@ -4366,16 +4979,85 @@ class SemanticStatus {
           needsCompaction == other.needsCompaction;
 }
 
+/// Where a semantic search's time went, in milliseconds, summed over its expansions.
+/// The sidecar reports `embed`, `scan` and `resolve` for the stages it measures. These fields
+/// sum the reported measurements and are absent when none were reported. They are part of
+/// `semantic`, which runs beside `lexical`.
+/// `total` also holds the wait for the session; a page served from it has no expansion.
+class SemanticTimings {
+  final int expansions;
+
+  /// The lexical phase, on its own thread beside planning and the semantic half.
+  final double lexicalMs;
+
+  /// Planning, embedding, scanning and resolving.
+  final double semanticMs;
+  final double? embedMs;
+  final double? scanMs;
+  final double? resolveMs;
+  final double fuseMs;
+  final double hydrateMs;
+
+  /// Cutting the page, reading its texts and painting it.
+  final double pageMs;
+  final double totalMs;
+
+  const SemanticTimings({
+    required this.expansions,
+    required this.lexicalMs,
+    required this.semanticMs,
+    this.embedMs,
+    this.scanMs,
+    this.resolveMs,
+    required this.fuseMs,
+    required this.hydrateMs,
+    required this.pageMs,
+    required this.totalMs,
+  });
+
+  @override
+  int get hashCode =>
+      expansions.hashCode ^
+      lexicalMs.hashCode ^
+      semanticMs.hashCode ^
+      embedMs.hashCode ^
+      scanMs.hashCode ^
+      resolveMs.hashCode ^
+      fuseMs.hashCode ^
+      hydrateMs.hashCode ^
+      pageMs.hashCode ^
+      totalMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticTimings &&
+          runtimeType == other.runtimeType &&
+          expansions == other.expansions &&
+          lexicalMs == other.lexicalMs &&
+          semanticMs == other.semanticMs &&
+          embedMs == other.embedMs &&
+          scanMs == other.scanMs &&
+          resolveMs == other.resolveMs &&
+          fuseMs == other.fuseMs &&
+          hydrateMs == other.hydrateMs &&
+          pageMs == other.pageMs &&
+          totalMs == other.totalMs;
+}
+
 /// What a vector set's directory holds, as [`SearchEngine::semantic_vectors_info`] reads it.
 class SemanticVectorsInfo {
   /// Whether anything is installed there; every other field is empty when not.
   final bool present;
 
-  /// The set's identity as 64 hex digits: what a release must name to be installed.
+  /// The set's identity as 64 hex digits.
   final String identityDigest;
 
   /// The model family bound into the installed set's identity, empty when absent.
   final String modelFamilyId;
+
+  /// The active vector set's chunking recipe, absent when there is no set.
+  final BigInt? chunkingIdentity;
   final int libraryVersion;
   final String libraryReleaseTag;
   final BigInt generation;
@@ -4392,6 +5074,7 @@ class SemanticVectorsInfo {
     required this.present,
     required this.identityDigest,
     required this.modelFamilyId,
+    this.chunkingIdentity,
     required this.libraryVersion,
     required this.libraryReleaseTag,
     required this.generation,
@@ -4408,6 +5091,7 @@ class SemanticVectorsInfo {
       present.hashCode ^
       identityDigest.hashCode ^
       modelFamilyId.hashCode ^
+      chunkingIdentity.hashCode ^
       libraryVersion.hashCode ^
       libraryReleaseTag.hashCode ^
       generation.hashCode ^
@@ -4426,6 +5110,7 @@ class SemanticVectorsInfo {
           present == other.present &&
           identityDigest == other.identityDigest &&
           modelFamilyId == other.modelFamilyId &&
+          chunkingIdentity == other.chunkingIdentity &&
           libraryVersion == other.libraryVersion &&
           libraryReleaseTag == other.libraryReleaseTag &&
           generation == other.generation &&
@@ -4462,12 +5147,18 @@ class SemanticVectorsInstallInput {
   /// installed.
   final String modelIdentityJson;
 
+  /// The installed identity digest for update-only mode. The set must have a readable
+  /// CURRENT with this digest and a lower library version than the release when the
+  /// set lock is acquired. None permits the usual base replacement and repair.
+  final String? updateFromIdentityDigest;
+
   const SemanticVectorsInstallInput({
     required this.vectorsDir,
     required this.segmentPath,
     required this.manifestJson,
     this.publishedManifestSha256,
     required this.modelIdentityJson,
+    this.updateFromIdentityDigest,
   });
 
   @override
@@ -4476,7 +5167,8 @@ class SemanticVectorsInstallInput {
       segmentPath.hashCode ^
       manifestJson.hashCode ^
       publishedManifestSha256.hashCode ^
-      modelIdentityJson.hashCode;
+      modelIdentityJson.hashCode ^
+      updateFromIdentityDigest.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4487,7 +5179,8 @@ class SemanticVectorsInstallInput {
           segmentPath == other.segmentPath &&
           manifestJson == other.manifestJson &&
           publishedManifestSha256 == other.publishedManifestSha256 &&
-          modelIdentityJson == other.modelIdentityJson;
+          modelIdentityJson == other.modelIdentityJson &&
+          updateFromIdentityDigest == other.updateFromIdentityDigest;
 }
 
 /// What [`SearchEngine::install_semantic_vectors`] did.
@@ -4608,6 +5301,32 @@ class SemanticVectorsVerification {
           segments == other.segments &&
           bytesChecked == other.bytesChecked &&
           elapsedMs == other.elapsedMs;
+}
+
+/// A user's mark on a line, as [`SemanticSearchResult`] names it: relevant or not.
+/// [`SearchEngine::search_semantic_voted`] ranks by it the results not yet shown.
+class SemanticVote {
+  final String filePath;
+  final BigInt id;
+  final bool relevant;
+
+  const SemanticVote({
+    required this.filePath,
+    required this.id,
+    required this.relevant,
+  });
+
+  @override
+  int get hashCode => filePath.hashCode ^ id.hashCode ^ relevant.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SemanticVote &&
+          runtimeType == other.runtimeType &&
+          filePath == other.filePath &&
+          id == other.id &&
+          relevant == other.relevant;
 }
 
 /// Whether a result's text is the line its document was indexed from.

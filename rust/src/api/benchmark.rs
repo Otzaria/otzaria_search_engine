@@ -283,6 +283,7 @@ impl RegexBenchmarker {
                 ResultsOrder::Relevance,
                 None,
                 None,
+                None,
             )?;
         }
 
@@ -300,6 +301,7 @@ impl RegexBenchmarker {
                 slop,
                 max_expansions,
                 ResultsOrder::Relevance,
+                None,
                 None,
                 None,
             )?;

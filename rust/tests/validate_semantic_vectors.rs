@@ -571,6 +571,7 @@ fn candidate_recipe_exports_embeds_installs_opens_and_resolves_notes_and_tails()
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert!(

@@ -40,6 +40,10 @@ pub(crate) struct QuoteTransparent<A> {
 }
 
 impl<A> QuoteTransparent<A> {
+    pub(crate) fn inner(&self) -> &Arc<A> {
+        &self.inner
+    }
+
     pub(crate) fn new(inner: A) -> Self {
         Self {
             inner: Arc::new(inner),

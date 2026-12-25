@@ -1,0 +1,58 @@
+[
+  {
+    "head_prefix": "d67d98c",
+    "run_id": 46847512664,
+    "url": "https://github.com/Otzaria/otzaria_search_engine/actions/runs/46847512664",
+    "scope_and_outcome": "Incomplete: source-byte guard stopped before children; no measurements.",
+    "measured_round_credit": 0
+  },
+  {
+    "head_prefix": "5e771cd",
+    "run_id": 46848732454,
+    "url": "https://github.com/Otzaria/otzaria_search_engine/actions/runs/46848732454",
+    "scope_and_outcome": "Incomplete: successful build root left an owned process; strict lifecycle rejected it.",
+    "measured_round_credit": 0
+  },
+  {
+    "head_prefix": "fd088cc",
+    "run_id": 46853078613,
+    "url": "https://github.com/Otzaria/otzaria_search_engine/actions/runs/46853078613",
+    "scope_and_outcome": "Incomplete: initial index ran, but a disproved singleton assumption rejected the phase before measurement admission.",
+    "measured_round_credit": 0
+  },
+  {
+    "head_prefix": "242d168",
+    "run_id": 46856240140,
+    "url": "https://github.com/Otzaria/otzaria_search_engine/actions/runs/46856240140",
+    "scope_and_outcome": "Diagnostic only: real natural roots/children established that all owned members must be retained.",
+    "measured_round_credit": 0
+  },
+  {
+    "head_prefix": "7882377",
+    "run_id": 46858240893,
+    "url": "https://github.com/Otzaria/otzaria_search_engine/actions/runs/46858240893",
+    "scope_and_outcome": "Incomplete: unattributed Access Denied during build; zero measured rounds.",
+    "measured_round_credit": 0
+  },
+  {
+    "head_prefix": "e15454b",
+    "run_id": 46860501424,
+    "url": "https://github.com/Otzaria/otzaria_search_engine/actions/runs/46860501424",
+    "scope_and_outcome": "Diagnostic failed: actual image-query error identified; immediate waits did not establish exit.",
+    "measured_round_credit": 0
+  },
+  {
+    "head_prefix": "52b8ce0",
+    "run_id": 46862575911,
+    "url": "https://github.com/Otzaria/otzaria_search_engine/actions/runs/46862575911",
+    "scope_and_outcome": "Diagnostic inconclusive: 48 natural child exits, but no image-query recovery event.",
+    "measured_round_credit": 0
+  },
+  {
+    "head_prefix": "c981e04",
+    "run_id": 46865430422,
+    "url": "https://github.com/Otzaria/otzaria_search_engine/actions/runs/46865430422",
+    "scope_and_outcome": "Diagnostic only: injected real-handle positive-exit and still-live rejection controls passed; no benchmark credit.",
+    "measured_round_credit": 0
+  }
+]

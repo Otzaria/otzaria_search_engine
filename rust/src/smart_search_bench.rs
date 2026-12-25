@@ -291,7 +291,13 @@ fn run_once(
                 Mode::LexFuzzy(d) => Some(d),
                 _ => None,
             };
-            let phase = engine.bench_semantic_lexical_phase(query, &[], window, distance)?;
+            let phase = engine.bench_semantic_lexical_phase(
+                query,
+                &[],
+                window,
+                distance,
+                &std::sync::Arc::default(),
+            )?;
             Ok(Outcome {
                 hits: phase.candidates as u64,
                 total: Some(phase.total_count as u64),
@@ -315,6 +321,8 @@ fn run_once(
                 false,
                 None,
                 None,
+                None,
+                None,
             )?;
             Ok(page_outcome(results.len()))
         }
@@ -330,6 +338,8 @@ fn run_once(
                 false,
                 None,
                 None,
+                None,
+                None,
             )?;
             Ok(page_outcome(results.len()))
         }
@@ -340,6 +350,8 @@ fn run_once(
                 d,
                 false,
                 false,
+                None,
+                None,
                 None,
             )?;
             Ok(Outcome {
@@ -541,6 +553,41 @@ fn open_engine(config: &Config) -> Result<SearchEngine> {
     Ok(engine)
 }
 
+/// `<OTZ_OUT stem>_<name>_manifest.json`: the build, machine, index and options of a run.
+fn write_manifest(config: &Config, engine: &SearchEngine, name: &str, options: serde_json::Value) {
+    use crate::perf_manifest::{
+        file_identity, index_identity, manifest, vectors_identity, Hashing,
+    };
+    let semantic = SemanticInputs::from_env();
+    let record = manifest(
+        &format!("smart_search_bench::{name}"),
+        index_identity(&config.index),
+        serde_json::json!({
+            "library_db": config.library_db.as_deref().map(|p| file_identity(p, Hashing::Metadata)),
+            "lexical_db": config.lexical_db.as_deref().map(|p| file_identity(p, Hashing::Metadata)),
+            "vectors": semantic.as_ref().map(|s| vectors_identity(&s.vectors, Some(&s.model_identity))),
+            "model": semantic.as_ref().map(|s| file_identity(&s.model, Hashing::Metadata)),
+        }),
+        serde_json::json!({
+            "documents": engine.get_document_count(),
+            "search_snapshot": engine.search_snapshot(),
+            "book_order_revision": engine.book_order_revision(),
+            "magic_dictionary": engine.has_magic_dictionary(),
+            "read_only": true,
+        }),
+        serde_json::json!({"runs": config.runs, "pages": config.pages, "limit": config.limit,
+            "order": "relevance", "facets": [], "run": options}),
+    );
+    let path = config.sibling(&format!("{name}_manifest.json"));
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(
+        &path,
+        serde_json::to_string_pretty(&record).unwrap_or_default(),
+    );
+}
+
 #[test]
 #[ignore = "needs OTZ_INDEX and a real library"]
 fn lexical_baseline() -> Result<()> {
@@ -556,6 +603,13 @@ fn lexical_baseline() -> Result<()> {
         None => println!("semantic inputs not set; vector modes skipped"),
     }
     let engine = open_engine(&config)?;
+    write_manifest(
+        &config,
+        &engine,
+        "lexical",
+        serde_json::json!({"modes": MODES.iter().map(|m| m.label()).collect::<Vec<_>>(),
+            "only": std::env::var("OTZ_ONLY").ok(), "extra": std::env::var("OTZ_EXTRA").ok()}),
+    );
     let started = Instant::now();
     let mut rows = Vec::new();
     // `OTZ_EXTRA` (`|`-separated): more queries, as the group "extra".
@@ -715,7 +769,9 @@ pub(crate) fn open_vectors(engine: &SearchEngine, inputs: &SemanticInputs) -> Re
                     .onnx_runtime
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned()),
-                scan_threads: None,
+                scan_threads: std::env::var("OTZ_SCAN_THREADS")
+                    .ok()
+                    .and_then(|n| n.trim().parse().ok()),
             })
             .map_err(|error| anyhow::anyhow!("{error:?}"))
     });
@@ -745,13 +801,16 @@ const PAGE_STEPS: &[(&str, u32)] = &[
 /// Before the runs, the cold path: opening the set, planning, the first search;
 /// `OTZ_COLD_ONLY` stops after it. `OTZ_DUMP` names a file for every result of the first run.
 /// `OTZ_FORGET_KEYS` starts every session without the keys earlier ones recomputed.
+/// `OTZ_SCAN_THREADS` sets the sidecar's scan threads, `OTZ_FACETS` (comma-separated) filters
+/// every search; ONNX threads follow `OTZARIA_ONNX_THREADS`. Each step also records the
+/// process CPU it took and the peak RSS after it.
 #[cfg(feature = "semantic-integration")]
 #[test]
 #[ignore = "needs OTZ_INDEX and a real vector set"]
 fn semantic_pages() -> Result<()> {
     use crate::api::search_engine::{
         SemanticCancellationToken, SemanticLexicalMode, SemanticRankingOptions,
-        SemanticRetrievalMode, SemanticTimings, LAST_SEMANTIC_TIMINGS,
+        SemanticRetrievalMode, SemanticTimings,
     };
     let groups: Option<Vec<String>> = std::env::var("OTZ_GROUPS").ok().map(|groups| {
         groups
@@ -774,12 +833,30 @@ fn semantic_pages() -> Result<()> {
         println!("OTZ_VECTORS, OTZ_MODEL and OTZ_MODEL_IDENTITY are not set; nothing to measure");
         return Ok(());
     };
+    let facets: Vec<String> = std::env::var("OTZ_FACETS")
+        .map(|v| {
+            v.split(',')
+                .map(|f| f.trim().to_string())
+                .filter(|f| !f.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
     let engine = open_engine(&config)?;
     let open_ms = open_vectors(&engine, &inputs)?;
+    write_manifest(
+        &config,
+        &engine,
+        "semantic_pages",
+        serde_json::json!({"retrieval": "Hybrid", "lexical_modes": ["exact", "fuzzy0"],
+            "facets": facets, "groups": groups, "share": std::env::var("OTZ_SHARE").ok(),
+            "scan_threads": std::env::var("OTZ_SCAN_THREADS").ok(),
+            "forget_keys": std::env::var_os("OTZ_FORGET_KEYS").is_some(),
+            "steps": PAGE_STEPS.iter().map(|(s, p)| serde_json::json!([s, p])).collect::<Vec<_>>()}),
+    );
     let search = |query: &str, page: u32, lexical_mode: SemanticLexicalMode| {
         let response = engine.search_semantic(
             query.to_string(),
-            Vec::new(),
+            facets.clone(),
             config.limit,
             (page - 1) * config.limit,
             lexical_mode,
@@ -790,8 +867,14 @@ fn semantic_pages() -> Result<()> {
             false,
             ranking.clone(),
             &SemanticCancellationToken::new(),
+            None,
         );
-        (response, LAST_SEMANTIC_TIMINGS.get())
+        let timings = response
+            .as_ref()
+            .ok()
+            .and_then(|response| response.timings)
+            .unwrap_or_default();
+        (response, timings)
     };
 
     let plan_ms = engine.plan_semantic_for_bench()?;
@@ -800,18 +883,21 @@ fn semantic_pages() -> Result<()> {
     let cold = cold.map_err(|error| anyhow::anyhow!("{error:?}"))?;
     engine.invalidate_semantic_sessions_for_bench();
     let (_, warm) = search(cold_query, 1, SemanticLexicalMode::Exact);
+    let stage_ms = |value: Option<f64>| value.map(|value| format!("{value:.0}"));
+    let display_ms = |value| stage_ms(value).unwrap_or_else(|| "n/a".to_owned());
+    let csv_ms = |value| stage_ms(value).unwrap_or_default();
     let cold_line = format!(
         "cold: open {open_ms:.0} ms, plan {plan_ms:.0} ms, first search {:.0} ms (lex {:.0} \
-         emb {:.0} scan {:.0} res {:.0}; same search warm {:.0} ms, scan {:.0} res {:.0}), \
+         emb {} scan {} res {}; same search warm {:.0} ms, scan {} res {}), \
          n={} {:?}  {cold_query}",
         timings.total_ms,
         timings.lexical_ms,
-        timings.embed_ms,
-        timings.scan_ms,
-        timings.resolve_ms,
+        display_ms(timings.embed_ms),
+        display_ms(timings.scan_ms),
+        display_ms(timings.resolve_ms),
         warm.total_ms,
-        warm.scan_ms,
-        warm.resolve_ms,
+        display_ms(warm.scan_ms),
+        display_ms(warm.resolve_ms),
         cold.results.len(),
         cold.executed_mode
     );
@@ -823,7 +909,7 @@ fn semantic_pages() -> Result<()> {
     let forget_keys = std::env::var_os("OTZ_FORGET_KEYS").is_some();
 
     let mut out = String::from(
-        "group,query,lexical,step,run,total_ms,expansions,lexical_ms,semantic_ms,embed_ms,scan_ms,resolve_ms,fuse_ms,hydrate_ms,page_ms,results,has_more,executed,total_count,lexical_total\n",
+        "group,query,lexical,step,run,total_ms,expansions,lexical_ms,semantic_ms,embed_ms,scan_ms,resolve_ms,fuse_ms,hydrate_ms,page_ms,results,has_more,executed,total_count,lexical_total,cpu_ms,peak_rss_mb\n",
     );
     // Step label, lexical mode: every timing, for the summary.
     let mut pooled: BTreeMap<(String, String), Vec<SemanticTimings>> = BTreeMap::new();
@@ -844,7 +930,15 @@ fn semantic_pages() -> Result<()> {
                         engine.forget_semantic_keys_for_bench();
                     }
                     for &(step, page) in PAGE_STEPS {
+                        let before = crate::perf_manifest::process_usage();
                         let (response, timings) = search(query, page, lexical_mode);
+                        let after = crate::perf_manifest::process_usage();
+                        let cpu_ms = after
+                            .cpu_since(before)
+                            .map(|s| format!("{:.1}", s * 1000.0));
+                        let peak_rss_mb = after
+                            .peak_rss_bytes
+                            .map(|b| format!("{:.1}", b as f64 / 1_048_576.0));
                         let response = match response {
                             Ok(response) => response,
                             Err(error) => {
@@ -854,15 +948,15 @@ fn semantic_pages() -> Result<()> {
                         };
                         let _ = writeln!(
                             out,
-                            "{group},{},{lexical_label},{step},{run},{:.2},{},{:.2},{:.2},{:.0},{:.0},{:.0},{:.2},{:.2},{:.2},{},{},{:?},{},{}",
+                            "{group},{},{lexical_label},{step},{run},{:.2},{},{:.2},{:.2},{},{},{},{:.2},{:.2},{:.2},{},{},{:?},{},{},{},{}",
                             csv_field(query),
                             timings.total_ms,
                             timings.expansions,
                             timings.lexical_ms,
                             timings.semantic_ms,
-                            timings.embed_ms,
-                            timings.scan_ms,
-                            timings.resolve_ms,
+                            csv_ms(timings.embed_ms),
+                            csv_ms(timings.scan_ms),
+                            csv_ms(timings.resolve_ms),
                             timings.fuse_ms,
                             timings.hydrate_ms,
                             timings.page_ms,
@@ -871,6 +965,8 @@ fn semantic_pages() -> Result<()> {
                             response.executed_mode,
                             response.total_count,
                             response.lexical_total_count,
+                            cpu_ms.unwrap_or_default(),
+                            peak_rss_mb.unwrap_or_default(),
                         );
                         if let (Some(dump), 0) = (dump.as_mut(), run) {
                             for (rank, result) in response.results.iter().enumerate() {
@@ -890,14 +986,14 @@ fn semantic_pages() -> Result<()> {
                         }
                         if run == 0 {
                             println!(
-                                "{group:<8} {lexical_label:<6} {step:<6} {:>8.1} ms  x{} lex {:>7.1} sem {:>7.1} (emb {:>4.0} scan {:>5.0} res {:>5.0}) fuse {:>6.1} hyd {:>6.1} page {:>6.1}  n={} more={} {:?}  {query}",
+                                "{group:<8} {lexical_label:<6} {step:<6} {:>8.1} ms  x{} lex {:>7.1} sem {:>7.1} (emb {:>4} scan {:>5} res {:>5}) fuse {:>6.1} hyd {:>6.1} page {:>6.1}  n={} more={} {:?}  {query}",
                                 timings.total_ms,
                                 timings.expansions,
                                 timings.lexical_ms,
                                 timings.semantic_ms,
-                                timings.embed_ms,
-                                timings.scan_ms,
-                                timings.resolve_ms,
+                                display_ms(timings.embed_ms),
+                                display_ms(timings.scan_ms),
+                                display_ms(timings.resolve_ms),
                                 timings.fuse_ms,
                                 timings.hydrate_ms,
                                 timings.page_ms,
@@ -941,17 +1037,21 @@ fn semantic_pages() -> Result<()> {
         let p50 = |field: fn(&SemanticTimings) -> f64| {
             percentile(&sorted(samples.iter().map(field).collect()), 50.0)
         };
+        let p50_reported = |field: fn(&SemanticTimings) -> Option<f64>| {
+            let measured = sorted(samples.iter().filter_map(field).collect());
+            display_ms((!measured.is_empty()).then(|| percentile(&measured, 50.0)))
+        };
         let total = sorted(samples.iter().map(|t| t.total_ms).collect());
         let _ = writeln!(
             table,
-            "{step:<6} {lexical:<7} {:>5} {:>9.2} {:>9.2} {:>8.2} {:>8.2} {:>8.0} {:>8.0} {:>8.2} {:>8.2} {:>8.2}",
+            "{step:<6} {lexical:<7} {:>5} {:>9.2} {:>9.2} {:>8.2} {:>8.2} {:>8} {:>8} {:>8.2} {:>8.2} {:>8.2}",
             samples.len(),
             percentile(&total, 50.0),
             percentile(&total, 95.0),
             p50(|t| t.lexical_ms),
             p50(|t| t.semantic_ms),
-            p50(|t| t.scan_ms),
-            p50(|t| t.resolve_ms),
+            p50_reported(|t| t.scan_ms),
+            p50_reported(|t| t.resolve_ms),
             p50(|t| t.fuse_ms),
             p50(|t| t.hydrate_ms),
             p50(|t| t.page_ms),
@@ -1036,6 +1136,7 @@ fn passage_highlights() -> Result<()> {
                 false,
                 None,
                 &SemanticCancellationToken::new(),
+                None,
             )
             .map_err(|error| anyhow::anyhow!("{query}: {error:?}"))?;
         let semantic: Vec<_> = response
@@ -1258,6 +1359,7 @@ fn semantic_page_in(
             false,
             ranking,
             &SemanticCancellationToken::new(),
+            None,
         )
         .map_err(|error| anyhow::anyhow!("{query} p{page}: {error:?}"))
 }
@@ -1780,7 +1882,15 @@ fn acronym_modes() -> Result<()> {
     for query in queries {
         let normalized = HebrewNormalizer::new().normalize(query);
         let features = analyze_query(&normalized);
-        let exact_count = engine.count_exact(query.to_string(), Vec::new(), false, false, None)?;
+        let exact_count = engine.count_exact(
+            query.to_string(),
+            Vec::new(),
+            false,
+            false,
+            None,
+            None,
+            None,
+        )?;
         for &(label, mode) in SEMANTIC_LEXICAL_MODES {
             engine.invalidate_semantic_sessions_for_bench();
             let r = semantic_page(&engine, query, config.limit, 1, mode, None)?;
@@ -1833,8 +1943,15 @@ fn facet_probe() -> Result<()> {
     let engine = open_engine(&config)?;
     let query = std::env::var("OTZ_FACET_QUERY").unwrap_or_else(|_| "שבת".into());
     let prefix = std::env::var("OTZ_FACET_PREFIX").unwrap_or_else(|_| "/".into());
-    let mut counts =
-        engine.get_facet_counts_exact(query.clone(), Vec::new(), prefix, false, false)?;
+    let mut counts = engine.get_facet_counts_exact(
+        query.clone(),
+        Vec::new(),
+        prefix,
+        false,
+        false,
+        None,
+        None,
+    )?;
     counts.sort_by_key(|c| c.count);
     for c in counts.iter().take(40) {
         println!("{:>8}  {}", c.count, c.path);

@@ -1,0 +1,422 @@
+[
+  {
+    "stage": "owned-normal-control",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "owned-timeout-control",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "owned-build-cleanup-control",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "owned-natural-child-control",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "install-zstandard",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "install-rust-toolchain",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "rust-version",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "build-release",
+    "measured": false,
+    "image_query_failure_events": 12,
+    "exit_confirmed_incomplete_samples": 12,
+    "exit_confirmed_process_identities": 12,
+    "total_exit_confirmation_wait_seconds": 0.025307200000384,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "list-exact-measurement",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "initial-index-build",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "uncounted-warmup",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "pilot-search",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "pilot-index-normal",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "pilot-mixed-normal",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "pilot-index-economy",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "pilot-mixed-economy",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-1-search",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-1-index-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-1-mixed-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-1-index-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-1-mixed-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-2-search",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-2-index-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-2-mixed-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-2-index-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-2-mixed-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-3-search",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-3-index-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-3-mixed-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-3-index-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-3-mixed-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-4-search",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-4-index-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-4-mixed-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-4-index-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-4-mixed-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-5-search",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-5-index-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-5-mixed-normal",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-5-index-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "round-5-mixed-economy",
+    "measured": true,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  },
+  {
+    "stage": "final-snapshot-and-result-control",
+    "measured": false,
+    "image_query_failure_events": 0,
+    "exit_confirmed_incomplete_samples": 0,
+    "exit_confirmed_process_identities": 0,
+    "total_exit_confirmation_wait_seconds": 0,
+    "missing_memory_not_imputed": true,
+    "all_short_lived_process_gaps_enumerated": false
+  }
+]

@@ -320,6 +320,8 @@ fn lexical_line_id(engine: &SearchEngine, label: u64) -> u64 {
             false,
             None,
             None,
+            None,
+            None,
         )
         .unwrap();
     assert_eq!(hits.len(), 1, "one lexical line for fixture {label}");
@@ -347,6 +349,7 @@ fn ranking(engine: &SearchEngine, query: &str) -> Vec<(u64, f32)> {
             false,
             None,
             &SemanticCancellationToken::new(),
+            None,
         )
         .unwrap();
     assert_eq!(response.executed_mode, SemanticExecutedMode::SemanticOnly);

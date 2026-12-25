@@ -155,6 +155,8 @@ fn advanced(e: &SearchEngine, query: &str, s: &Search) -> Vec<SearchResult> {
         s.count,
         Some(s.any_order),
         None,
+        None,
+        None,
     )
     .unwrap()
 }
@@ -180,6 +182,8 @@ fn count(e: &SearchEngine, query: &str, s: &Search) -> u32 {
         s.count,
         Some(s.any_order),
         None,
+        None,
+        None,
     )
     .unwrap()
 }
@@ -193,6 +197,8 @@ fn exact(e: &SearchEngine, query: &str) -> Vec<SearchResult> {
         ResultsOrder::Catalogue,
         false,
         false,
+        None,
+        None,
         None,
         None,
     )
@@ -287,7 +293,9 @@ fn layout_marker_phrases_apply_to_negative_queries_and_facets() {
             false,
             false,
             None,
-            None
+            None,
+            None,
+            None,
         )
         .unwrap()
         .is_empty());
@@ -375,7 +383,9 @@ fn layout_metadata_preserves_anchors_after_merge_and_reopen() {
                         assert_eq!(anchor, 0);
                         assert_eq!(values.len() % 2, 1);
                         assert!(values[1..]
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .all(|range| range[0] < range[1] && range[1] <= u64::from(u32::MAX)));
                     }
                 }
@@ -388,6 +398,8 @@ fn layout_metadata_preserves_anchors_after_merge_and_reopen() {
     }
     let dir = TempDir::new().unwrap();
     let mut e = SearchEngine::new(dir.path().to_str().unwrap());
+    // Keep the fixture's commits separate until the explicit merge being checked.
+    e.set_bulk_indexing(true).unwrap();
     for book in 0..10 {
         let pages = [
             (0, "ראש העמוד"),
@@ -838,4 +850,65 @@ fn a_page_of_one_long_line_shows_every_matched_word() {
     assert_eq!(pages(&results), [(0, false)]);
     assert_painted(&results[0], &["משה", "ישועת"]);
     assert!(results[0].text.contains(" … "), "{}", results[0].text);
+}
+
+#[test]
+fn whole_book_range_finds_every_pdf_page_past_empty_pages_without_facets() {
+    let dir = TempDir::new().unwrap();
+    let mut e = SearchEngine::new(dir.path().to_str().unwrap());
+    add_pdf(
+        &mut e,
+        &[&["מחט א"], &[], &["מחט ב", "שורה"], &[""], &["מחט ג"]],
+    );
+    e.commit().unwrap();
+    e.add_text_book_placed(
+        "ספר".into(),
+        "/t".into(),
+        "/b/0.txt".into(),
+        1,
+        5,
+        "מחט ד\nמחט ה".into(),
+        None,
+        TextStorage::InIndex,
+        None,
+    )
+    .unwrap();
+    e.commit().unwrap();
+    let search = |facets: Vec<String>, ranges: Option<Vec<BookLineRange>>| {
+        e.search_exact(
+            "מחט".into(),
+            facets,
+            100,
+            0,
+            ResultsOrder::Catalogue,
+            false,
+            false,
+            None,
+            None,
+            None,
+            ranges,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.file_path, r.segment, r.is_pdf, r.text))
+        .collect::<Vec<_>>()
+    };
+    let whole = Some(vec![BookLineRange {
+        file_path: "/b/book.pdf".into(),
+        start: 0,
+        end: None,
+    }]);
+    let expected: Vec<_> = search(vec!["/t".into()], None)
+        .into_iter()
+        .filter(|hit| hit.0 == "/b/book.pdf")
+        .collect();
+    assert_eq!(
+        expected
+            .iter()
+            .map(|hit| (hit.1, hit.2))
+            .collect::<Vec<_>>(),
+        [(0, true), (2, true), (4, true)]
+    );
+    assert_eq!(search(vec![], whole.clone()), expected);
+    assert_eq!(search(vec!["/t".into()], whole), expected);
 }
